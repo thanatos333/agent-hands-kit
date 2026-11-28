@@ -1,0 +1,103 @@
+{
+  "manifestVersion": 1,
+  "kit": "agent-hands-kit",
+  "kitVersion": "0.5.0",
+  "about": "Machine-readable capability list for AI agents. Read this instead of guessing from folder names. Human docs: README.md, SETUP.md, AGENTS.md.",
+  "whereToFindThisFile": [
+    "<repository root>/ahk-manifest.json",
+    "<home>/tools/ahk-manifest.json (copied there by the install step)"
+  ],
+  "selfCheck": {
+    "command": "powershell -NoProfile -ExecutionPolicy Bypass -File <tools>/doctor.ps1",
+    "resultLine": "DOCTOR_OK checks=<n> warn=<n> | DOCTOR_FAILED fail=<n> first=<check id> next: <what to do>",
+    "output": "one JSON object (checks[] with id, status ok|warn|fail|skip, detail, fix) followed by the result line"
+  },
+  "conventions": {
+    "resultLine": "The LAST line of every tool's output is <MARKER>_OK ... or <MARKER>_FAILED <reason> [next: <hint>]. Judge success by that line and the exit code, not by the text above it.",
+    "home": "Tools resolve their home folder from their own location: <home> = the folder above the script's folder (layout <home>/tools/<tool>.ps1). $env:AGENT_HOME, when set, overrides it. No tool falls back to a drive root.",
+    "state": "State lives in files, not in a conversation: jobs/, out-overflow/, fetched/, state/, scheduled/ under <home>. A run that dies can be resumed by reading them.",
+    "desktopErrors": "desktop-agent prints JSON. On failure: {\"ok\":false,\"error\":...} and, for coded failures, \"code\", \"hint\", \"detail\". See AGENTS.md, section 'Error codes'.",
+    "completion": "A task is done when its output files exist and check out, not when an agent says so. See AGENTS.md."
+  },
+  "components": [
+    {
+      "id": "desktop-agent",
+      "kind": "resident-exe",
+      "summary": "GUI hands and eyes: UIA snapshots, screenshots, input (type/paste/keys/mouse paths/virtual pen), pixel/histogram checks, find-image/OCR, sequences with checkpoints, focus lease.",
+      "source": "components/desktop-agent/",
+      "installedAt": "%USERPROFILE%/tools/desktop-agent/desktop-agent.exe",
+      "client": "components/desktop-agent/desktop.ps1 (passes arguments through)",
+      "version": { "minimum": "1.4.0", "command": "desktop-agent.exe version", "field": "data.clientVersion" },
+      "verify": [
+        "desktop-agent.exe status            -> ok:true, data.serverVersion, data.locked:false",
+        "desktop-agent.exe screenshot --scale 0.5  -> a PNG of the real screen under data.path"
+      ],
+      "startTask": "AronaDesktopAgent (Windows scheduled task, at logon, interactive session)",
+      "logs": "%USERPROFILE%/tools/desktop-agent/logs/agent-YYYYMMDD.log (one JSON line per action)",
+      "receipts": "%USERPROFILE%/tools/desktop-agent/shots/ (screenshots and sequence receipt crops)",
+      "docs": "components/desktop-agent/README.md",
+      "inputAdvice": "Prefer `paste --fallback type <text>` for text entry; `type <text>` never uses the clipboard."
+    },
+    {
+      "id": "powershell-tools",
+      "kind": "scripts",
+      "source": "components/powershell-tools/",
+      "installedAt": "<home>/tools/",
+      "docs": "components/powershell-tools/INDEX.md",
+      "tools": [
+        { "file": "doctor.ps1",            "marker": "DOCTOR",     "summary": "self-check of paths, versions, dependencies (JSON)" },
+        { "file": "tool-help.ps1",         "marker": "TOOL_HELP",  "summary": "detailed help of one tool; -List lists tools" },
+        { "file": "cap-output.ps1",        "marker": "OUTPUT",     "summary": "cap long output; full text saved under <home>/out-overflow" },
+        { "file": "job-start.ps1",         "marker": "JOB",        "summary": "detached background job; state under <home>/jobs/<id>" },
+        { "file": "job-status.ps1",        "marker": "JOB",        "summary": "status of background jobs" },
+        { "file": "job-tail.ps1",          "marker": "JOB",        "summary": "last lines of a job log" },
+        { "file": "read-doc.ps1",          "marker": "DOC",        "summary": "layout-preserved text from PDF/documents", "requires": ["poppler (optional, %USERPROFILE%/tools/bin/poppler)"] },
+        { "file": "web-read.ps1",          "marker": "WEB_READ",   "summary": "URL as readable text, paged and cached under <home>/fetched" },
+        { "file": "everything-search.ps1", "marker": "EVERYTHING", "summary": "instant file search", "requires": ["voidtools Everything es.exe (%USERPROFILE%/tools/everything/es.exe)"] },
+        { "file": "schedule-self.ps1",     "marker": "SCHEDULE",   "summary": "one-shot / repeating self-reminders as scheduled tasks" },
+        { "file": "strata-lock.ps1",       "marker": "LOCK",       "summary": "file lock for one shared local inference server" },
+        { "file": "delegate.ps1",          "marker": "DELEGATE",   "summary": "delegate a long task to a local LLM harness (author's setup; template)" },
+        { "file": "run-scheduled.ps1",     "marker": null,         "summary": "runner used by schedule-self (author's setup; template)" }
+      ]
+    },
+    {
+      "id": "app-wrappers",
+      "kind": "scripts",
+      "source": "components/app-wrappers/",
+      "installedAt": "<home>/tools/",
+      "docs": "components/app-wrappers/INDEX.md",
+      "rule": "Success is judged by the declared output files, not only the exit code.",
+      "tools": [
+        { "file": "img-peek.ps1",     "marker": "IMGPEEK",  "summary": "small preview of an image (no app needed)" },
+        { "file": "blender-run.ps1",  "marker": "BLENDER",  "summary": "headless Blender script run", "requires": ["Blender"] },
+        { "file": "inkscape-run.ps1", "marker": "INKSCAPE", "summary": "headless Inkscape export", "requires": ["Inkscape"] },
+        { "file": "gimp-run.ps1",     "marker": "GIMP",     "summary": "headless GIMP batch", "requires": ["GIMP"] },
+        { "file": "freecad-run.ps1",  "marker": "FREECAD",  "summary": "headless FreeCAD script -> STEP/STL", "requires": ["FreeCAD"] },
+        { "file": "kicad-run.ps1",    "marker": "KICAD",    "summary": "kicad-cli exports and checks", "requires": ["KiCad"] },
+        { "file": "ltspice-run.ps1",  "marker": "LTSPICE",  "summary": "batch LTspice simulation", "requires": ["LTspice"] }
+      ]
+    },
+    {
+      "id": "voicevox-harness",
+      "kind": "scripts",
+      "optional": true,
+      "source": "components/voicevox-harness/",
+      "installedAt": "<home>/tools/",
+      "docs": "components/voicevox-harness/README.md",
+      "tools": [
+        { "file": "vv-say.ps1", "marker": "VV", "summary": "Japanese speech via the VOICEVOX engine API, verified by F0", "requires": ["VOICEVOX", "Python 3 + numpy, soundfile"] }
+      ]
+    },
+    {
+      "id": "notification-watcher",
+      "kind": "source-only",
+      "optional": true,
+      "source": "components/notification-watcher/",
+      "docs": "components/notification-watcher/README.md"
+    }
+  ],
+  "install": {
+    "guide": "SETUP.md",
+    "offline": "If the kit is already on this PC (a clone, a ZIP, or another copy), install from that folder: SETUP.md, 'Installing without network'. git clone is not required."
+  }
+}

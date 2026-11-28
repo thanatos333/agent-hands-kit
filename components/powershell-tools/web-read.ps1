@@ -1,11 +1,11 @@
-﻿# web-read.ps1 - read a web page as extracted main text, in bounded chunks.
+# web-read.ps1 - read a web page as extracted main text, in bounded chunks.
 # Usage:
 #   web-read.ps1 -Url <url> [-Offset <char offset>] [-MaxChars <n, default 6000>] [-Refresh]
 #   web-read.ps1 -Url <source url> -Link <n>   (follow the n-th link of the source page, then read it)
 # Output: a header line (chars A-B / total, next offset), at most MaxChars of text,
 #         the links whose anchor text appears inside the returned range ([n] text -> url),
 #         and a final line "WEB_READ_OK next=<offset|END> total=<chars> cache=<file>".
-# The full extracted text and the link list are cached under $env:AGENT_HOME\fetched\
+# The full extracted text and the link list are cached under $AgentHome\fetched\
 # so continuation reads (-Offset) and link follows do NOT refetch the page.
 param(
     [Parameter(Mandatory = $true)][string]$Url,
@@ -18,6 +18,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Home folder (v0.5 rule): $env:AGENT_HOME overrides; otherwise the folder above this
+# script's folder (kit layout: <home>\tools\<tool>.ps1). Never falls back to a drive root.
+$AgentHome = if ($env:AGENT_HOME) { $env:AGENT_HOME.TrimEnd('\') } else { Split-Path -Parent $PSScriptRoot }
+if (-not $AgentHome -or $AgentHome -match '^([A-Za-z]:)?\\?$') { $AgentHome = $PSScriptRoot }
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -31,7 +35,7 @@ if ($MaxChars -lt 500) { $MaxChars = 500 }
 if ($MaxChars -gt 20000) { $MaxChars = 20000 }
 if ($Offset -lt 0) { $Offset = 0 }
 
-$cacheDir = "$env:AGENT_HOME\fetched"
+$cacheDir = "$AgentHome\fetched"
 New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
 
 function Get-Slug([string]$u) {

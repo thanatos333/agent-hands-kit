@@ -7,6 +7,10 @@ namespace DesktopAgent;
 
 internal static class Program
 {
+    /// <summary>Product version (from the csproj &lt;Version&gt;), reported by `version` and `status`.</summary>
+    public static readonly string Version =
+        typeof(Program).Assembly.GetName().Version is { } v ? $"{v.Major}.{v.Minor}.{v.Build}" : "unknown";
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -111,6 +115,25 @@ internal static class Program
             return 0;
         }
         string cmd = args[0].ToLowerInvariant();
+        if (cmd is "version" or "--version")
+        {
+            // Offline: works even when the server is not running (doctor / manifest checks).
+            Console.WriteLine(new JsonObject
+            {
+                ["ok"] = true,
+                ["data"] = new JsonObject
+                {
+                    ["clientVersion"] = Version,
+                    ["exe"] = Environment.ProcessPath,
+                    ["baseDir"] = Server.BaseDir,
+                    ["tokenPresent"] = File.Exists(Server.TokenPath),
+                    ["logDir"] = Server.LogDir,
+                    ["shotsDir"] = Server.ShotsDir,
+                    ["port"] = Server.Port,
+                },
+            }.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            return 0;
+        }
         var p = new ArgParser(args, 1);
         var req = new JsonObject();
         switch (cmd)
@@ -119,7 +142,11 @@ internal static class Program
             case "status": req["action"] = "status"; break;
             case "idle": req["action"] = "idle"; break;
             case "monitors": req["action"] = "monitors"; break;
-            case "windows": req["action"] = "windows"; break;
+            case "windows":
+                req["action"] = "windows";
+                if (p.Flag("process") is string wp) req["process"] = wp;
+                if (p.Flag("title") is string wt) req["title"] = wt;
+                break;
             case "stop-server": req["action"] = "stop-server"; break;
             case "screenshot":
             {
@@ -156,6 +183,14 @@ internal static class Program
             case "focus":
                 req["action"] = "focus";
                 req["window"] = p.Pos(0);
+                if (p.Switch("strict") || p.Flag("strict") == "true") req["strict"] = true;
+                break;
+            case "close":
+                req["action"] = "close";
+                req["window"] = p.Pos(0);
+                if (p.Flag("expect-process") is string cep) req["expectProcess"] = cep;
+                if (p.Flag("expect-title") is string cet) req["expectTitle"] = cet;
+                if (p.Flag("timeout") is string cto) req["timeoutMs"] = int.Parse(cto);
                 break;
             case "pixel":
                 req["action"] = "pixel";
@@ -173,6 +208,20 @@ internal static class Program
                     req["rect"] = new JsonArray(parts[0], parts[1], parts[2], parts[3]);
                 }
                 req["top"] = p.FlagInt("top", 8);
+                break;
+            }
+            case "wait-stable":
+            {
+                req["action"] = "wait-stable";
+                if (p.Flag("window") is string ws2) req["window"] = ws2;
+                if (p.Flag("rect") is string wr)
+                {
+                    var parts = wr.Split(',').Select(int.Parse).ToArray();
+                    if (parts.Length != 4) throw new InvalidOperationException("--rect needs x,y,w,h");
+                    req["rect"] = new JsonArray(parts[0], parts[1], parts[2], parts[3]);
+                }
+                req["stableMs"] = p.FlagInt("stable", 300);
+                req["timeoutMs"] = p.FlagInt("timeout", 5000);
                 break;
             }
             case "find-image":
@@ -277,12 +326,53 @@ internal static class Program
                     string tok;
                     try { tok = p.Pos(i); } catch { break; }
                     var xy = tok.Split(',').Select(int.Parse).ToArray();
-                    if (xy.Length != 2) throw new InvalidOperationException("path points must be x,y");
-                    pts.Add(new JsonArray(xy[0], xy[1]));
+                    if (xy.Length is < 2 or > 3) throw new InvalidOperationException("path points must be x,y or x,y,pressure");
+                    var pt = new JsonArray(xy[0], xy[1]);
+                    if (xy.Length == 3) pt.Add(xy[2]);
+                    pts.Add(pt);
                 }
                 if (pts.Count == 0) throw new InvalidOperationException("path needs at least one x,y point");
                 req["points"] = pts;
                 req["duration"] = p.FlagInt("duration", 500);
+                // Pressure options turn the path into a pen stroke (server-side).
+                if (p.Flag("profile") is string prof) req["pressureProfile"] = prof;
+                if (p.Flag("peak") is string pk) req["peakPressure"] = int.Parse(pk);
+                if (p.Flag("pressure") is string pr) req["pressure"] = int.Parse(pr);
+                break;
+            }
+            case "pen-down":
+                req["action"] = "pen-down";
+                req["x"] = int.Parse(p.Pos(0)); req["y"] = int.Parse(p.Pos(1));
+                req["pressure"] = p.FlagInt("pressure", 1024);
+                break;
+            case "pen-move":
+                req["action"] = "pen-move";
+                req["x"] = int.Parse(p.Pos(0)); req["y"] = int.Parse(p.Pos(1));
+                req["pressure"] = p.FlagInt("pressure", 1024);
+                break;
+            case "pen-up":
+                req["action"] = "pen-up";
+                break;
+            case "pen-stroke":
+            {
+                req["action"] = "pen-stroke";
+                var pts = new JsonArray();
+                for (int i = 0; ; i++)
+                {
+                    string tok;
+                    try { tok = p.Pos(i); } catch { break; }
+                    var xy = tok.Split(',').Select(int.Parse).ToArray();
+                    if (xy.Length is < 2 or > 3) throw new InvalidOperationException("pen-stroke points must be x,y or x,y,pressure");
+                    var pt = new JsonArray(xy[0], xy[1]);
+                    if (xy.Length == 3) pt.Add(xy[2]);
+                    pts.Add(pt);
+                }
+                if (pts.Count == 0) throw new InvalidOperationException("pen-stroke needs at least one x,y point");
+                req["points"] = pts;
+                req["duration"] = p.FlagInt("duration", 500);
+                if (p.Flag("profile") is string prof) req["pressureProfile"] = prof;
+                if (p.Flag("peak") is string pk) req["peakPressure"] = int.Parse(pk);
+                if (p.Flag("pressure") is string pr) req["pressure"] = int.Parse(pr);
                 break;
             }
             case "type":
@@ -347,6 +437,9 @@ internal static class Program
             case "paste":
                 req["action"] = "paste";
                 req["text"] = p.Flag("file") is string pf ? File.ReadAllText(pf) : p.Rest(0);
+                if (p.Flag("verify") is string pv) req["verify"] = pv;
+                if (p.Flag("fallback") is string pfb) req["fallback"] = pfb;
+                if (p.Flag("settle-ms") is string psm) req["settleMs"] = int.Parse(psm);   // tuning: default 80, 0 = v1.3 behaviour
                 break;
             default:
                 Console.WriteLine(new JsonObject { ["ok"] = false, ["error"] = $"unknown command '{cmd}' (try: help)" }.ToJsonString());
@@ -383,7 +476,12 @@ internal static class Program
 
         Usage: desktop-agent <command> [args]     (server: desktop-agent serve)
 
-          ping | status | idle | monitors | windows
+          version                                        client version and paths (works offline)
+          ping | status | idle | monitors
+          windows [--process name] [--title text]        visible top-level windows (filters: v1.4)
+          wait-stable [--rect x,y,w,h | --window w] [--stable ms] [--timeout ms]
+                     wait until the region stops changing (default 300 ms still,
+                     5000 ms timeout -> code WAIT_TIMEOUT); use instead of fixed sleeps
           pixel x y                                      color of one screen point (#RRGGBB)
           histogram [--rect x,y,w,h | --window w] [--top n]
                      dominant colors of a region (cheap fill/state verification)
@@ -399,7 +497,11 @@ internal static class Program
           snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff] [--full]
                      UIA tree pruned to interactive elements, compact fields, stable IDs.
                      --diff returns only added/changed/removed vs the previous snapshot.
-          focus <hwnd|title>
+          focus <hwnd|title> [--strict]                  --strict: error FOCUS_FAILED unless it is in front
+          close <hwnd|title> [--expect-process name] [--expect-title text] [--timeout ms]
+                     close that window by WM_CLOSE (no keyboard, so no focus needed and
+                     a focus change cannot redirect it). Unsaved-changes dialogs are
+                     reported (code CLOSE_BLOCKED, detail.dialogs), never answered.
           click <elementId> | click --xy x,y [--button left|right|middle] [--count n]
           click --anchor <hwnd|title> --rel dx,dy        window-relative (negative = from right/bottom edge)
           double_click <elementId|--xy x,y>
@@ -408,6 +510,15 @@ internal static class Program
           scroll x y [--delta n] [--horizontal]
           move x y [--rel]                               absolute, or relative delta with --rel
           path x,y x,y [x,y ...] [--duration ms]         smooth timed cursor path
+                     [--profile taper|taper-in|taper-out|constant] [--peak 0-1024]
+                     [--pressure n]  with any pressure option (or x,y,pressure
+                     points) the path is drawn with the virtual pen instead
+          pen-down x y [--pressure 0-1024]               virtual pen: press at x,y
+          pen-move x y [--pressure 0-1024]               move while down (pen-down first)
+          pen-up                                         release the pen
+          pen-stroke x,y [x,y,pressure ...] [--duration ms] [--profile name]
+                     [--peak 0-1024]                     one pen stroke through the
+                     points; per-point pressure wins over the profile
           type <text...>                                 Unicode text input
           key <chord>                                    e.g. ctrl+s, alt+tab, win+r
           keydown <key> | keyup <key>                    key = name, vk:0x41, or scan:0x1E
@@ -426,6 +537,11 @@ internal static class Program
           scrollintoview <elementId>
           launch <app> [--args "..."]
           clipboard get | clipboard set <text...>
+          paste <text...> | paste --file f.txt [--verify strict|lenient] [--fallback none|type]
+                     set clipboard, verify readback, then Ctrl+V. On refusal the error
+                     carries a "code" (PASTE_*) and nothing is pressed; --fallback type
+                     types the same text instead. lenient also accepts an unreadable
+                     or line-ending-only readback (a different text is still refused).
           stop-server
 
         All commands print JSON. Coordinates are physical pixels (see `monitors`).

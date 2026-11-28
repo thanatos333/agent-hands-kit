@@ -1,4 +1,4 @@
-﻿# job-start.ps1 - start a long-running command in the background and return immediately.
+# job-start.ps1 - start a long-running command in the background and return immediately.
 # The job is launched through WMI (Win32_Process.Create) so it fully detaches from
 # the caller's console/pipes; its output goes to a log you can check with
 # job-status / job-tail.
@@ -12,11 +12,15 @@ param(
     [string]$Command = ''
 )
 $ErrorActionPreference = 'Stop'
+# Home folder (v0.5 rule): $env:AGENT_HOME overrides; otherwise the folder above this
+# script's folder (kit layout: <home>\tools\<tool>.ps1). Never falls back to a drive root.
+$AgentHome = if ($env:AGENT_HOME) { $env:AGENT_HOME.TrimEnd('\') } else { Split-Path -Parent $PSScriptRoot }
+if (-not $AgentHome -or $AgentHome -match '^([A-Za-z]:)?\\?$') { $AgentHome = $PSScriptRoot }
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 if (-not $File -and -not $Command) { Write-Output 'JOB_FAILED give -File or -Command'; exit 1 }
 $id = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + ($Name -replace '[^a-zA-Z0-9\-]', '-')
-$jobDir = Join-Path "$env:AGENT_HOME\jobs" $id
+$jobDir = Join-Path "$AgentHome\jobs" $id
 New-Item -ItemType Directory -Force -Path $jobDir | Out-Null
 $outLog = Join-Path $jobDir 'out.log'
 $errLog = Join-Path $jobDir 'err.log'

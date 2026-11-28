@@ -9,6 +9,28 @@ internal static class NativeMethods
     public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     public static readonly IntPtr DPI_PER_MONITOR_V2 = new(-4);
 
+    // ---------- Clipboard diagnostics (v1.4 paste) ----------
+    [DllImport("user32.dll")]
+    public static extern uint GetClipboardSequenceNumber();
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetClipboardOwner();
+    [DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId")]
+    public static extern uint GetWindowPid(IntPtr hWnd, out uint processId);
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool OpenClipboard(IntPtr hWndNewOwner);
+    [DllImport("user32.dll")]
+    public static extern bool CloseClipboard();
+
+    // ---------- close (v1.4) ----------
+    [DllImport("user32.dll", EntryPoint = "PostMessageW")]
+    public static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", EntryPoint = "IsWindow")]
+    public static extern bool IsWindowAlive(IntPtr hWnd);
+    [DllImport("user32.dll", EntryPoint = "GetWindow")]
+    public static extern IntPtr GetRelatedWindow(IntPtr hWnd, uint cmd);
+    public const uint WM_CLOSE = 0x0010;
+    public const uint GW_OWNER = 4, GW_ENABLEDPOPUP = 6;
+
     // ---------- Console (client mode) ----------
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool AttachConsole(int dwProcessId);
@@ -205,6 +227,29 @@ internal static class NativeMethods
     [DllImport("shcore.dll")]
     public static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
     public const int MDT_EFFECTIVE_DPI = 0;
+
+    // ---------- Synthetic pointer (virtual pen tablet) ----------
+    // Driver-free pen injection: the device is created once per process and
+    // fed POINTER_TYPE_INFO buffers (hand-built 128-byte layout, see PenOps).
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr CreateSyntheticPointerDevice(uint pointerType, uint maxCount, int pointerFeedbackMode);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool InjectSyntheticPointerInput(IntPtr device, byte[] pointerInfo, uint count);
+
+    [DllImport("user32.dll")]
+    public static extern void DestroySyntheticPointerDevice(IntPtr device);
+
+    public const uint PT_PEN = 3;
+    public const int POINTER_FEEDBACK_DEFAULT = 1;
+
+    public const uint POINTER_FLAG_INRANGE = 0x00000002;
+    public const uint POINTER_FLAG_INCONTACT = 0x00000004;
+    public const uint POINTER_FLAG_DOWN = 0x00010000;
+    public const uint POINTER_FLAG_UPDATE = 0x00020000;
+    public const uint POINTER_FLAG_UP = 0x00040000;
+
+    public const uint PEN_MASK_PRESSURE = 0x00000001;
 
     // ---------- Timer resolution (precise sleeps for sequence/hold) ----------
     [DllImport("winmm.dll")]

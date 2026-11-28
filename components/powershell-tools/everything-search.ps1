@@ -1,4 +1,4 @@
-﻿# everything-search.ps1 - Everything command line (es.exe) wrapper
+# everything-search.ps1 - Everything command line (es.exe) wrapper
 # Usage: everything-search.ps1 <query / es options...>
 #   All arguments are passed through to es.exe as-is (do not pass -instance;
 #   this wrapper manages the instance selection itself).
@@ -25,6 +25,10 @@
 #      context, waits for the index, and retries.
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $ErrorActionPreference = 'Continue'
+# Home folder (v0.5 rule): $env:AGENT_HOME overrides; otherwise the folder above this
+# script's folder (kit layout: <home>\tools\<tool>.ps1). Never falls back to a drive root.
+$AgentHome = if ($env:AGENT_HOME) { $env:AGENT_HOME.TrimEnd('\') } else { Split-Path -Parent $PSScriptRoot }
+if (-not $AgentHome -or $AgentHome -match '^([A-Za-z]:)?\\?$') { $AgentHome = $PSScriptRoot }
 
 $es = "$env:USERPROFILE\tools\everything\es.exe"
 $ev = 'C:\Program Files\Everything\Everything.exe'
@@ -82,13 +86,13 @@ if ($shownLines -lt $totalLines) {
 
 if ($code -ne 0) {
     # Fallback (added 2026-11-13): for a plain filename-like query, fall back to a
-    # ripgrep file listing over $env:AGENT_HOME instead of failing outright when the
+    # ripgrep file listing over $AgentHome instead of failing outright when the
     # Everything IPC is unreachable from this logon context.
     $rgExe = "$env:USERPROFILE\tools\bin\rg.exe"
     if ($code -eq 8 -and $args.Count -eq 1 -and $args[0] -match '^[\w\.\-\*]+$' -and (Test-Path $rgExe)) {
         $pat = $args[0].Replace('*', '')
         if ($pat.Length -ge 3) {
-            $hits = @(& $rgExe --files "$env:AGENT_HOME" 2>$null | Where-Object { $_ -like "*$pat*" } | Select-Object -First 100)
+            $hits = @(& $rgExe --files "$AgentHome" 2>$null | Where-Object { $_ -like "*$pat*" } | Select-Object -First 100)
             if ($hits.Count -gt 0) {
                 $hits | ForEach-Object { Write-Output $_ }
                 Write-Output ("EVERYTHING_OK count=" + $hits.Count + ' (rg fallback)')

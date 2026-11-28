@@ -133,14 +133,17 @@ internal static class DesktopOps
         {
             var byHwnd = wins.FirstOrDefault(w => w.Hwnd == hwndVal);
             if (byHwnd != null) return byHwnd;
-            throw new InvalidOperationException($"no visible window with hwnd {hwndVal}");
+            throw new AgentError("WINDOW_NOT_FOUND", $"no visible window with hwnd {hwndVal}",
+                "the window may be closed already; run `windows` and pick a current hwnd");
         }
         var matches = wins.Where(w => w.Title.Contains(selector, StringComparison.OrdinalIgnoreCase)).ToList();
-        if (matches.Count == 0) throw new InvalidOperationException($"no window title matches '{selector}'");
+        if (matches.Count == 0) throw new AgentError("WINDOW_NOT_FOUND", $"no window title matches '{selector}'",
+            "run `windows` and use the numeric hwnd");
         if (matches.Count > 1)
         {
             var names = string.Join("; ", matches.Select(m => $"[{m.Hwnd}] {m.Title}"));
-            throw new InvalidOperationException($"window selector '{selector}' is ambiguous: {names}");
+            throw new AgentError("WINDOW_AMBIGUOUS", $"window selector '{selector}' is ambiguous: {names}",
+                "use the numeric hwnd of the one you mean");
         }
         return matches[0];
     }
@@ -148,8 +151,14 @@ internal static class DesktopOps
     public static bool FocusWindow(IntPtr hwnd)
     {
         if (NativeMethods.IsIconic(hwnd)) NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
-        // Classic workaround for foreground restrictions: tap Alt first.
-        SendKeyInput(0x12, false); SendKeyInput(0x12, true); // VK_MENU down/up
+        // v1.4: already in front -> send nothing. A bare Alt tap put the window in
+        // menu mode and the NEXT key was swallowed (first typed character lost,
+        // Ctrl+V ignored; reproduced 2026-11-28).
+        if (NativeMethods.GetForegroundWindow() == hwnd) return true;
+        // Classic workaround for foreground restrictions: an Alt press makes this
+        // process the last input source. An unassigned VK (0xE8) is pressed inside
+        // it, so the Alt release does not open menu mode in whichever window gets it.
+        SendKeyInput(0x12, false); SendKeyInput(0xE8, false); SendKeyInput(0xE8, true); SendKeyInput(0x12, true);
         NativeMethods.BringWindowToTop(hwnd);
         NativeMethods.SetForegroundWindow(hwnd);
         Thread.Sleep(120);

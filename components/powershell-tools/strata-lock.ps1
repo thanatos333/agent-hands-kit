@@ -1,7 +1,7 @@
-﻿# strata-lock.ps1 - mutual exclusion for the single local inference server (Strata, 127.0.0.1:8080).
+# strata-lock.ps1 - mutual exclusion for the single local inference server (Strata, 127.0.0.1:8080).
 # Entry points that start an inference session (harness run-task, wake, delegate, run-scheduled)
 # acquire this lock first so two sessions never collide on the single GPU server.
-# Lock file: $env:AGENT_HOME\state\strata.lock (JSON: owner, token, pid, started, expires).
+# Lock file: $AgentHome\state\strata.lock (JSON: owner, token, pid, started, expires).
 # A lock is stale when its expiry passed or its owner PID is gone; stale locks are broken automatically.
 # Usage:
 #   strata-lock.ps1 -Acquire -Owner <name> [-WaitMinutes 0] [-HoldMinutes 150]
@@ -19,10 +19,14 @@ param(
     [int]$HolderPid = 0
 )
 $ErrorActionPreference = 'Stop'
+# Home folder (v0.5 rule): $env:AGENT_HOME overrides; otherwise the folder above this
+# script's folder (kit layout: <home>\tools\<tool>.ps1). Never falls back to a drive root.
+$AgentHome = if ($env:AGENT_HOME) { $env:AGENT_HOME.TrimEnd('\') } else { Split-Path -Parent $PSScriptRoot }
+if (-not $AgentHome -or $AgentHome -match '^([A-Za-z]:)?\\?$') { $AgentHome = $PSScriptRoot }
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $utf8 = New-Object System.Text.UTF8Encoding($false)
-$stateDir = "$env:AGENT_HOME\state"
+$stateDir = "$AgentHome\state"
 $lockPath = Join-Path $stateDir 'strata.lock'
 New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
 

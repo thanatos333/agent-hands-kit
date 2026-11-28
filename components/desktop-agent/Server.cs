@@ -41,13 +41,16 @@ internal static class Server
     {
         "click", "drag", "scroll", "move", "path", "key", "keydown", "keyup", "hold",
         "raw", "sequence", "type", "setvalue", "scrollintoview", "paste", "focus", "launch",
+        "pen-down", "pen-move", "pen-up", "pen-stroke", "close",
     };
     /// <summary>Actions where a --hwnd binding is enforced (focus/launch are
-    /// exempt: changing the foreground is their job).</summary>
+    /// exempt: changing the foreground is their job; close is exempt because it
+    /// names its target window explicitly and sends no keyboard/mouse input).</summary>
     private static readonly HashSet<string> HwndBindActions = new(StringComparer.Ordinal)
     {
         "click", "drag", "scroll", "move", "path", "key", "keydown", "keyup", "hold",
         "raw", "sequence", "type", "setvalue", "scrollintoview", "paste",
+        "pen-down", "pen-move", "pen-up", "pen-stroke",
     };
 
     private static string CallerOwner(JsonObject req) => Opt(req, "owner") ?? "default";
@@ -60,8 +63,10 @@ internal static class Server
         {
             var now = DateTime.Now;
             if (_lease != null && _lease.Expires > now && _lease.Owner != owner)
-                throw new InvalidOperationException(
-                    $"desktop is leased by '{_lease.Owner}' for {(int)(_lease.Expires - now).TotalSeconds}s more; input '{action}' from '{owner}' refused (lease-acquire after it expires, or coordinate with the holder)");
+                throw new AgentError("DESKTOP_LEASED",
+                    $"desktop is leased by '{_lease.Owner}' for {(int)(_lease.Expires - now).TotalSeconds}s more; input '{action}' from '{owner}' refused (lease-acquire after it expires, or coordinate with the holder)",
+                    "wait for the lease to expire (lease status), or pass the same --owner as the holder if it is you",
+                    new JsonObject { ["holder"] = _lease.Owner, ["secondsLeft"] = (int)(_lease.Expires - now).TotalSeconds, ["you"] = owner });
             if (_lease == null || _lease.Owner == owner)
             {
                 if (_lease?.Explicit == true && _lease.Owner == owner) { /* keep explicit lease as-is */ }
@@ -79,8 +84,10 @@ internal static class Server
         if (fg != want)
         {
             var (_, _, proc, title) = DesktopOps.ForegroundInfo();
-            throw new InvalidOperationException(
-                $"focus binding: foreground is hwnd {fg} ({proc} \"{title}\"), not the bound hwnd {want}; input '{action}' was NOT sent");
+            throw new AgentError("WINDOW_NOT_FOREGROUND",
+                $"focus binding: foreground is hwnd {fg} ({proc} \"{title}\"), not the bound hwnd {want}; input '{action}' was NOT sent",
+                $"run: focus {want} --strict, then retry the same command (to close a window use: close {want}, which needs no focus)",
+                new JsonObject { ["bound"] = want, ["foreground"] = new JsonObject { ["hwnd"] = fg, ["process"] = proc, ["title"] = title } });
         }
     }
     private static Form? _trayForm;
@@ -244,6 +251,7 @@ internal static class Server
     private static void Handle(HttpListenerContext ctx)
     {
         string action = "";
+        JsonObject? reqForLog = null;
         try
         {
             string? token = ctx.Request.Headers["X-Token"];
@@ -256,6 +264,7 @@ internal static class Server
             using (var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8)) body = reader.ReadToEnd();
             var req = JsonNode.Parse(body)?.AsObject() ?? new JsonObject();
             action = req["action"]?.GetValue<string>() ?? "";
+            reqForLog = req;
 
             bool readOnly = action is "ping" or "status" or "idle";
             if (!readOnly && File.Exists(StopPath))
@@ -302,8 +311,18 @@ internal static class Server
         }
         catch (Exception ex)
         {
-            if (action.Length > 0) Log(action, "", false, ex.Message);
-            try { WriteJson(ctx, 200, new JsonObject { ["ok"] = false, ["error"] = ex.GetType().Name + ": " + ex.Message }); } catch { }
+            string detail = "";
+            try { if (reqForLog != null) detail = Summarize(reqForLog); } catch { }
+            if (action.Length > 0) Log(action, detail, false, ex is AgentError ae0 ? $"{ae0.Code}: {ex.Message}" : ex.Message);
+            var err = new JsonObject { ["ok"] = false, ["error"] = ex.GetType().Name + ": " + ex.Message };
+            if (ex is AgentError ae)
+            {
+                // v1.4: machine-readable failure (see AGENTS.md "error codes")
+                err["code"] = ae.Code;
+                if (ae.Hint != null) err["hint"] = ae.Hint;
+                if (ae.Detail != null) err["detail"] = ae.Detail;
+            }
+            try { WriteJson(ctx, 200, err); } catch { }
         }
     }
 
@@ -339,7 +358,13 @@ internal static class Server
                 var (locked, desk) = DesktopOps.GetLockState();
                 return new JsonObject
                 {
-                    ["serverVersion"] = "1.2.0",
+                    ["serverVersion"] = Program.Version,
+                    ["baseDir"] = BaseDir,
+                    ["logDir"] = LogDir,        // one JSON line per action, agent-YYYYMMDD.log
+                    ["shotsDir"] = ShotsDir,    // screenshots and sequence receipts
+                    // v1.4: input to an elevated (admin) window only works from an elevated server
+                    ["elevated"] = new System.Security.Principal.WindowsPrincipal(System.Security.Principal.WindowsIdentity.GetCurrent())
+                                       .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator),
                     ["pid"] = Environment.ProcessId,
                     ["sessionId"] = System.Diagnostics.Process.GetCurrentProcess().SessionId,
                     ["user"] = Environment.UserName,
@@ -508,10 +533,36 @@ internal static class Server
                 foreach (var m in DesktopOps.GetMonitors()) arr.Add(JsonNode.Parse(JsonSerializer.Serialize(m)));
                 return new JsonObject { ["monitors"] = arr };
             }
+            case "wait-stable":
+            {
+                // v1.4: wait until a screen region stops changing (replaces fixed
+                // sleeps after an action: app redraws, stabilizer tails, animations).
+                var (wx, wy, ww, wh) = ResolveRegion(req);
+                int stableMs = Math.Clamp(OptInt(req, "stableMs", 300), 50, 10000);
+                int timeoutMs = Math.Clamp(OptInt(req, "timeoutMs", 5000), 100, 30000);
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                ulong last = RegionHash(wx, wy, ww, wh); long lastChange = 0; int changes = 0;
+                while (sw.ElapsedMilliseconds - lastChange < stableMs)
+                {
+                    if (sw.ElapsedMilliseconds > timeoutMs)
+                        throw new AgentError("WAIT_TIMEOUT", $"region {wx},{wy},{ww},{wh} kept changing for {timeoutMs} ms ({changes} changes)",
+                            "something is animating there (cursor caret, video, progress); pick a smaller region or a longer --timeout",
+                            new JsonObject { ["changes"] = changes, ["waitedMs"] = sw.ElapsedMilliseconds });
+                    Thread.Sleep(50);
+                    ulong h2 = RegionHash(wx, wy, ww, wh);
+                    if (h2 != last) { last = h2; lastChange = sw.ElapsedMilliseconds; changes++; }
+                }
+                return new JsonObject { ["stable"] = true, ["waitedMs"] = sw.ElapsedMilliseconds, ["changes"] = changes,
+                                        ["x"] = wx, ["y"] = wy, ["width"] = ww, ["height"] = wh };
+            }
             case "windows":
             {
                 var arr = new JsonArray();
+                string? fp = Opt(req, "process"), ft = Opt(req, "title");   // v1.4 filters
                 foreach (var w in DesktopOps.GetWindows())
+                {
+                    if (fp != null && !string.Equals(w.ProcessName, fp, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (ft != null && !w.Title.Contains(ft, StringComparison.OrdinalIgnoreCase)) continue;
                     arr.Add(new JsonObject
                     {
                         ["hwnd"] = w.Hwnd, ["title"] = w.Title, ["className"] = w.ClassName,
@@ -519,6 +570,7 @@ internal static class Server
                         ["x"] = w.X, ["y"] = w.Y, ["width"] = w.Width, ["height"] = w.Height,
                         ["minimized"] = w.Minimized, ["foreground"] = w.Foreground, ["cloaked"] = w.Cloaked,
                     });
+                }
                 return new JsonObject { ["windows"] = arr };
             }
             case "screenshot":
@@ -591,7 +643,58 @@ internal static class Server
                 EnsureUnlocked(action);
                 var win = DesktopOps.ResolveWindow(Req(req, "window"));
                 bool okfg = DesktopOps.FocusWindow(new IntPtr(win.Hwnd));
-                return new JsonObject { ["hwnd"] = win.Hwnd, ["title"] = win.Title, ["foregroundNow"] = okfg };
+                if (!okfg) { Thread.Sleep(150); okfg = DesktopOps.FocusWindow(new IntPtr(win.Hwnd)); }   // v1.4: one retry
+                var (fh, _, fproc, ftitle) = DesktopOps.ForegroundInfo();
+                if (!okfg && OptBool(req, "strict", false))
+                    throw new AgentError("FOCUS_FAILED",
+                        $"window {win.Hwnd} (\"{win.Title}\") could not be brought to the front; foreground is {fh} ({fproc} \"{ftitle}\")",
+                        "Windows refused the foreground change (another window is being used, or a dialog/UAC is up); look at a screenshot, then retry. Do not send input meanwhile.",
+                        new JsonObject { ["target"] = win.Hwnd, ["foreground"] = new JsonObject { ["hwnd"] = fh, ["process"] = fproc, ["title"] = ftitle } });
+                return new JsonObject { ["hwnd"] = win.Hwnd, ["title"] = win.Title, ["process"] = win.ProcessName, ["foregroundNow"] = okfg };
+            }
+            case "close":
+            {
+                // v1.4: close ONE named window without keyboard input, so a focus
+                // change in between cannot redirect it to the wrong window (Alt+F4
+                // goes to whatever is in front). WM_CLOSE is the same request as the
+                // title-bar X: the app may still ask "save changes?" -- that dialog
+                // is reported, never answered here (unsaved work is never discarded).
+                EnsureUnlocked(action);
+                var win = DesktopOps.ResolveWindow(Req(req, "window"));
+                if (Opt(req, "expectProcess") is string ep && !string.Equals(win.ProcessName, ep, StringComparison.OrdinalIgnoreCase))
+                    throw new AgentError("WINDOW_MISMATCH", $"window {win.Hwnd} belongs to '{win.ProcessName}', not '{ep}'; nothing was closed",
+                        "list windows again and pick the right hwnd", WinJson(win));
+                if (Opt(req, "expectTitle") is string et && !win.Title.Contains(et, StringComparison.OrdinalIgnoreCase))
+                    throw new AgentError("WINDOW_MISMATCH", $"window {win.Hwnd} title \"{win.Title}\" does not contain \"{et}\"; nothing was closed",
+                        "list windows again and pick the right hwnd", WinJson(win));
+                int timeoutMs = OptInt(req, "timeoutMs", 5000);
+                var h = new IntPtr(win.Hwnd);
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                if (!NativeMethods.PostMessageW(h, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero))
+                    throw new AgentError("CLOSE_FAILED", $"WM_CLOSE could not be posted to {win.Hwnd} (an elevated window refuses a non-elevated sender)", null, WinJson(win));
+                while (sw.ElapsedMilliseconds < timeoutMs && NativeMethods.IsWindowAlive(h) && NativeMethods.IsWindowVisible(h))
+                    Thread.Sleep(100);
+                var res = WinJson(win);
+                if (!NativeMethods.IsWindowAlive(h) || !NativeMethods.IsWindowVisible(h))
+                {
+                    res["closed"] = true; res["waitedMs"] = sw.ElapsedMilliseconds;
+                    return res;
+                }
+                // still open: report the dialog that is most likely blocking it
+                var dialogs = new JsonArray();
+                IntPtr pop = NativeMethods.GetRelatedWindow(h, NativeMethods.GW_ENABLEDPOPUP);
+                foreach (var w in DesktopOps.GetWindows(false))
+                {
+                    if (w.Hwnd == win.Hwnd) continue;
+                    bool owned = NativeMethods.GetRelatedWindow(new IntPtr(w.Hwnd), NativeMethods.GW_OWNER) == h;
+                    if (owned || w.Hwnd == pop.ToInt64() || w.Pid == win.Pid)   // ownerless MessageBox: same process
+                        dialogs.Add(WinJson(w));
+                }
+                res["closed"] = false; res["waitedMs"] = sw.ElapsedMilliseconds; res["dialogs"] = dialogs;
+                throw new AgentError("CLOSE_BLOCKED",
+                    $"window {win.Hwnd} is still open after {timeoutMs} ms" + (dialogs.Count > 0 ? $"; {dialogs.Count} dialog(s) of the app are open (e.g. \"save changes?\")" : ""),
+                    "snapshot the dialog and choose its button explicitly (Save / Don't save / Cancel) -- never discard work without the user's say; then run close again",
+                    res);
             }
             case "click":
             {
@@ -662,16 +765,70 @@ internal static class Server
                 if (req["points"] is not JsonArray pts || pts.Count == 0)
                     throw new InvalidOperationException("path needs 'points': [[x,y],...]");
                 var list = new List<(int, int)>();
+                var plist = new List<(int X, int Y, int? Pressure)>();
+                bool anyPressure = false;
                 foreach (var pt in pts)
                 {
-                    var a = pt as JsonArray ?? throw new InvalidOperationException("path point must be [x,y]");
+                    var a = pt as JsonArray ?? throw new InvalidOperationException("path point must be [x,y] or [x,y,pressure]");
+                    if (a.Count < 2) throw new InvalidOperationException("path point must be [x,y] or [x,y,pressure]");
+                    int? pp = a.Count >= 3 ? a[2]!.GetValue<int>() : null;
+                    if (pp.HasValue) anyPressure = true;
                     list.Add((a[0]!.GetValue<int>(), a[1]!.GetValue<int>()));
+                    plist.Add((a[0]!.GetValue<int>(), a[1]!.GetValue<int>(), pp));
                 }
                 int duration = OptInt(req, "duration", 500);
+                // Pressure-carrying paths are drawn with the virtual pen
+                // instead of the mouse: a "pressureProfile" (preset name), a
+                // flat "pressure", or per-point pressures switch the step to
+                // pen-stroke semantics. No pressure anywhere = the classic
+                // mouse path, unchanged (backward compatible).
+                string? profile = Opt(req, "pressureProfile");
+                int peak = OptInt(req, "peakPressure", OptInt(req, "pressure", 1024));
+                if (profile != null || anyPressure || req["pressure"] != null)
+                {
+                    var (pn, pms) = PenOps.PenStroke(PenTarget(req), plist, duration, profile, peak);
+                    return new JsonObject { ["points"] = pn, ["durationMs"] = duration, ["actualMs"] = pms, ["pen"] = true, ["profile"] = profile ?? (anyPressure ? "per-point" : "constant"), ["peakPressure"] = peak };
+                }
                 var swp = System.Diagnostics.Stopwatch.StartNew();
                 DesktopOps.MousePath(list, duration);
                 swp.Stop();
                 return new JsonObject { ["points"] = list.Count, ["durationMs"] = duration, ["actualMs"] = swp.ElapsedMilliseconds };
+            }
+            case "pen-down":
+            {
+                EnsureUnlocked(action);
+                PenOps.PenDown(PenTarget(req), Req2(req, "x"), Req2(req, "y"), OptInt(req, "pressure", 1024));
+                return new JsonObject { ["pen"] = "down", ["x"] = Req2(req, "x"), ["y"] = Req2(req, "y"), ["pressure"] = OptInt(req, "pressure", 1024) };
+            }
+            case "pen-move":
+            {
+                EnsureUnlocked(action);
+                PenOps.PenMove(PenTarget(req), Req2(req, "x"), Req2(req, "y"), OptInt(req, "pressure", 1024));
+                return new JsonObject { ["pen"] = "move", ["x"] = Req2(req, "x"), ["y"] = Req2(req, "y"), ["pressure"] = OptInt(req, "pressure", 1024) };
+            }
+            case "pen-up":
+            {
+                EnsureUnlocked(action);
+                PenOps.PenUp(PenTarget(req));
+                return new JsonObject { ["pen"] = "up" };
+            }
+            case "pen-stroke":
+            {
+                EnsureUnlocked(action);
+                if (req["points"] is not JsonArray spts || spts.Count == 0)
+                    throw new InvalidOperationException("pen-stroke needs 'points': [[x,y] or [x,y,pressure],...]");
+                var slist = new List<(int X, int Y, int? Pressure)>();
+                foreach (var pt in spts)
+                {
+                    var a = pt as JsonArray ?? throw new InvalidOperationException("pen-stroke point must be [x,y] or [x,y,pressure]");
+                    if (a.Count < 2) throw new InvalidOperationException("pen-stroke point must be [x,y] or [x,y,pressure]");
+                    slist.Add((a[0]!.GetValue<int>(), a[1]!.GetValue<int>(), a.Count >= 3 ? a[2]!.GetValue<int>() : null));
+                }
+                int sduration = OptInt(req, "duration", 500);
+                string? sprofile = Opt(req, "pressureProfile");
+                int speak = OptInt(req, "peakPressure", OptInt(req, "pressure", 1024));
+                var (sn, sms) = PenOps.PenStroke(PenTarget(req), slist, sduration, sprofile, speak);
+                return new JsonObject { ["points"] = sn, ["durationMs"] = sduration, ["actualMs"] = sms, ["profile"] = sprofile ?? "per-point/constant", ["peakPressure"] = speak };
             }
             case "keydown":
             {
@@ -761,23 +918,208 @@ internal static class Server
                 // session, read it back to verify, and only then press Ctrl+V.
                 // (Clipboards are per-session; setting one from another session
                 // silently pastes stale content -- observed 2026-11-12.)
+                // v1.4: the readback is retried (a clipboard listener that opens
+                // the clipboard right after our write made the single immediate
+                // readback fail -- seen with several agents, 2026-11-19..28), the
+                // failure says WHY (unreadable / overwritten by another process /
+                // different text), and the caller can choose:
+                //   verify  = strict (default: exact readback required) |
+                //             lenient (also accept an unreadable or line-ending-only
+                //             readback; a DIFFERENT text is still refused)
+                //   fallback = none (default) | type (on refusal, type the text instead)
                 EnsureUnlocked(action);
                 string text = Req(req, "text");
-                InvokeOnUiThread<object?>(() =>
+                string verify = (Opt(req, "verify") ?? "strict").ToLowerInvariant();
+                string fallback = (Opt(req, "fallback") ?? "none").ToLowerInvariant();
+                if (verify is not ("strict" or "lenient"))
+                    throw new AgentError("BAD_ARGUMENT", "paste --verify must be 'strict' or 'lenient'");
+                if (fallback is not ("none" or "type"))
+                    throw new AgentError("BAD_ARGUMENT", "paste --fallback must be 'none' or 'type'");
+                int settleMs = req["settleMs"]?.GetValue<int>() ?? 80;
+                var chk = InvokeOnUiThread(() => ClipboardSetAndVerify(text));
+                bool proceed = chk.Kind == "exact" ||
+                               (verify == "lenient" && chk.Kind is "normalized" or "unreadable");
+                JsonObject? settle = null;
+                if (proceed && settleMs > 0)
                 {
-                    System.Windows.Forms.Clipboard.SetText(text);
-                    string back = System.Windows.Forms.Clipboard.ContainsText() ? System.Windows.Forms.Clipboard.GetText() : "";
-                    if (back != text) throw new InvalidOperationException("clipboard readback mismatch; refusing to paste");
-                    return null;
-                });
-                DesktopOps.PressChord("ctrl+v");
-                Log("paste", $"<{text.Length} chars>", true);
-                return new JsonObject { ["pasted"] = true, ["chars"] = text.Length, ["verified"] = true };
+                    // Clipboard listeners open the clipboard right after every change;
+                    // a Ctrl+V that lands meanwhile is silently ignored by the target
+                    // (reproduced 2026-11-28: readback exact, paste empty). Wait until
+                    // the clipboard is free, and re-check nobody replaced our text.
+                    settle = WaitClipboardSettled(settleMs, out _);
+                    if (verify == "strict" && settle["free"]?.GetValue<bool>() == false)
+                    {
+                        proceed = false;    // a Ctrl+V now would most likely be ignored
+                        chk = chk with { Kind = "busy", Owner = ClipboardOwnerProcess() };
+                    }
+                }
+                // Last guard right before Ctrl+V (both modes): if anyone wrote to the
+                // clipboard since OUR write, paste only when it still holds our text.
+                // (An unchanged sequence number proves the content is ours even when it
+                // could not be read back -- that is what makes lenient safe.)
+                if (proceed && NativeMethods.GetClipboardSequenceNumber() != chk.SeqAfterSet)
+                {
+                    string now = InvokeOnUiThread(() =>
+                    {
+                        try { return System.Windows.Forms.Clipboard.ContainsText() ? System.Windows.Forms.Clipboard.GetText() : ""; }
+                        catch { return ""; }
+                    });
+                    if (now != text && !(verify == "lenient" && NormClip(now) == NormClip(text)))
+                    {
+                        proceed = false;
+                        chk = chk with { Kind = "overwritten", SeqChanged = true, BackChars = now.Length, Owner = ClipboardOwnerProcess() };
+                    }
+                }
+                if (proceed)
+                {
+                    DesktopOps.PressChord("ctrl+v");
+                    var ok = new JsonObject
+                    {
+                        ["pasted"] = true, ["method"] = "paste", ["chars"] = text.Length,
+                        ["verified"] = chk.Kind == "exact", ["readback"] = chk.ToJson(),
+                    };
+                    if (settle != null) ok["settle"] = settle;
+                    if (chk.Kind != "exact") ok["warning"] = $"pasted with readback '{chk.Kind}' (verify=lenient)";
+                    return ok;
+                }
+                if (fallback == "type")
+                {
+                    DesktopOps.TypeText(text);
+                    return new JsonObject
+                    {
+                        ["pasted"] = false, ["typed"] = true, ["method"] = "type", ["chars"] = text.Length,
+                        ["fallbackReason"] = chk.Kind, ["readback"] = chk.ToJson(),
+                    };
+                }
+                string code = chk.Kind switch
+                {
+                    "set-failed" or "busy" => "PASTE_CLIPBOARD_BUSY",
+                    "unreadable" => "PASTE_READBACK_UNREADABLE",
+                    "overwritten" => "PASTE_CLIPBOARD_OVERWRITTEN",
+                    _ => "PASTE_READBACK_MISMATCH",
+                };
+                throw new AgentError(code,
+                    $"clipboard readback {chk.Kind}; refusing to paste (nothing was pressed)",
+                    "retry with --fallback type (types the same text instead), or use: type <text>" +
+                    (chk.Kind is "unreadable" or "normalized" ? "; --verify lenient would accept this readback" : ""),
+                    chk.ToJson());
             }
             default:
                 throw new InvalidOperationException($"unknown action '{action}'");
         }
     }
+
+    /// <summary>Result of a clipboard write + readback. Kind: exact | normalized
+    /// (equal after CRLF->LF and trailing-NUL trim) | unreadable (empty or the
+    /// clipboard could not be opened) | overwritten (another process wrote after
+    /// us) | different | set-failed | busy (still held by another process after
+    /// the settle wait, so a Ctrl+V would most likely be ignored).</summary>
+    private sealed record ClipCheck(string Kind, int Attempts, int BackChars, int FirstDiffAt,
+                                    string? Owner, bool SeqChanged, string? Error)
+    {
+        /// <summary>Clipboard sequence number right after our own write.</summary>
+        public uint SeqAfterSet { get; init; }
+        public JsonObject ToJson()
+        {
+            var o = new JsonObject { ["kind"] = Kind, ["attempts"] = Attempts, ["backChars"] = BackChars };
+            if (FirstDiffAt >= 0) o["firstDiffAt"] = FirstDiffAt;
+            if (Owner != null) o["clipboardOwner"] = Owner;
+            if (SeqChanged) o["changedByOther"] = true;
+            if (Error != null) o["error"] = Error;
+            return o;
+        }
+    }
+
+    /// <summary>Wait at least minMs, then until the clipboard can be opened (nobody
+    /// holds it), at most ~600 ms more. replaced = the clipboard changed meanwhile.</summary>
+    private static JsonObject WaitClipboardSettled(int minMs, out bool replaced)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        uint seq0 = NativeMethods.GetClipboardSequenceNumber();
+        Thread.Sleep(minMs);
+        int busy = 0; bool free = false;
+        while (sw.ElapsedMilliseconds < minMs + 600)
+        {
+            if (NativeMethods.OpenClipboard(IntPtr.Zero)) { NativeMethods.CloseClipboard(); free = true; break; }
+            busy++;
+            Thread.Sleep(20);
+        }
+        replaced = NativeMethods.GetClipboardSequenceNumber() != seq0;
+        var o = new JsonObject { ["waitedMs"] = sw.ElapsedMilliseconds, ["free"] = free };
+        if (busy > 0) o["busyPolls"] = busy;
+        if (replaced) o["changedMeanwhile"] = true;
+        return o;
+    }
+
+    private static string NormClip(string s) => s.Replace("\r\n", "\n").Replace('\r', '\n').TrimEnd('\0');
+
+    private static string? ClipboardOwnerProcess()
+    {
+        try
+        {
+            IntPtr h = NativeMethods.GetClipboardOwner();
+            if (h == IntPtr.Zero) return null;
+            NativeMethods.GetWindowPid(h, out uint pid);
+            return pid == 0 ? null : System.Diagnostics.Process.GetProcessById((int)pid).ProcessName;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Must run on the STA UI thread.</summary>
+    private static ClipCheck ClipboardSetAndVerify(string text)
+    {
+        try { System.Windows.Forms.Clipboard.SetText(text); }
+        catch (Exception ex) { return new ClipCheck("set-failed", 0, 0, -1, ClipboardOwnerProcess(), false, ex.Message); }
+        uint seq0 = NativeMethods.GetClipboardSequenceNumber();
+        string? back = null; string? err = null; int attempts = 0;
+        int[] waits = { 0, 30, 60, 120, 250, 400 };     // ~0.9 s worst case
+        foreach (int w in waits)
+        {
+            if (w > 0) Thread.Sleep(w);
+            attempts++;
+            try
+            {
+                back = System.Windows.Forms.Clipboard.ContainsText() ? System.Windows.Forms.Clipboard.GetText() : "";
+                err = null;
+            }
+            catch (Exception ex) { back = null; err = ex.Message; }
+            if (back == text) return new ClipCheck("exact", attempts, back.Length, -1, null, false, null) { SeqAfterSet = seq0 };
+        }
+        bool seqChanged = NativeMethods.GetClipboardSequenceNumber() != seq0;
+        string? owner = ClipboardOwnerProcess();
+        if (string.IsNullOrEmpty(back))
+            return new ClipCheck(seqChanged ? "overwritten" : "unreadable", attempts, 0, -1, owner, seqChanged, err) { SeqAfterSet = seq0 };
+        if (NormClip(back) == NormClip(text))
+            return new ClipCheck("normalized", attempts, back.Length, -1, owner, seqChanged, null) { SeqAfterSet = seq0 };
+        int d = 0;
+        while (d < back.Length && d < text.Length && back[d] == text[d]) d++;
+        return new ClipCheck(seqChanged ? "overwritten" : "different", attempts, back.Length, d, owner, seqChanged, null) { SeqAfterSet = seq0 };
+    }
+
+    /// <summary>FNV-1a over the region's pixels (wait-stable).</summary>
+    private static ulong RegionHash(int x, int y, int w, int h)
+    {
+        using var bmp = DesktopOps.CaptureBitmap(x, y, w, h);
+        var data = bmp.LockBits(new System.Drawing.Rectangle(0, 0, bmp.Width, bmp.Height),
+            System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try
+        {
+            ulong hash = 14695981039346656037UL;
+            var row = new byte[bmp.Width * 4];
+            for (int r = 0; r < bmp.Height; r++)
+            {
+                System.Runtime.InteropServices.Marshal.Copy(data.Scan0 + r * data.Stride, row, 0, row.Length);
+                foreach (byte b in row) { hash ^= b; hash *= 1099511628211UL; }
+            }
+            return hash;
+        }
+        finally { bmp.UnlockBits(data); }
+    }
+
+    private static JsonObject WinJson(DesktopOps.WinInfo w) => new()
+    {
+        ["hwnd"] = w.Hwnd, ["title"] = w.Title, ["process"] = w.ProcessName, ["pid"] = w.Pid, ["className"] = w.ClassName,
+    };
 
     private static JsonArray ToJsonArr(List<Dictionary<string, object>> items)
     {
@@ -895,8 +1237,35 @@ internal static class Server
         switch (doAction)
         {
             case "path":
-                DispatchDesktop("path", SubRequest(stepObj));
-                return "path traced (a path step presses nothing)";
+            {
+                // A pressure-carrying path would DRAW with the pen; in
+                // dry-run it must only trace, so strip the pressure keys and
+                // let it run as a plain mouse path.
+                var sub = SubRequest(stepObj);
+                bool hadPressure = sub.Remove("pressureProfile") | sub.Remove("peakPressure") | sub.Remove("pressure");
+                if (sub["points"] is JsonArray dpts)
+                {
+                    var stripped = new JsonArray();
+                    foreach (var dp in dpts)
+                    {
+                        if (dp is JsonArray dpa && dpa.Count >= 2)
+                        {
+                            if (dpa.Count >= 3) hadPressure = true;
+                            stripped.Add(new JsonArray(dpa[0]!.GetValue<int>(), dpa[1]!.GetValue<int>()));
+                        }
+                    }
+                    sub["points"] = stripped;
+                }
+                DispatchDesktop("path", sub);
+                return hadPressure
+                    ? "path traced with the mouse (pen pressure NOT applied in dry-run)"
+                    : "path traced (a path step presses nothing)";
+            }
+            case "pen-stroke":
+            case "pen-down":
+            case "pen-move":
+            case "pen-up":
+                return "skipped in dry-run (a pen step would draw)";
             case "raw":
             {
                 if (stepObj["events"] is not JsonArray evs) return "skipped in dry-run (no events)";
@@ -945,7 +1314,7 @@ internal static class Server
 
     private static void CollectReceiptPoints(JsonObject stepObj, string doAction, List<(int X, int Y)> pts)
     {
-        if (doAction == "path" && stepObj["points"] is JsonArray arr)
+        if ((doAction == "path" || doAction == "pen-stroke") && stepObj["points"] is JsonArray arr)
         {
             foreach (var pt in arr)
                 if (pt is JsonArray xy && xy.Count >= 2) pts.Add((xy[0]!.GetValue<int>(), xy[1]!.GetValue<int>()));
@@ -1063,6 +1432,14 @@ internal static class Server
         }
         finally { baseline?.Dispose(); }
         total.Stop();
+        // Safety net: a sequence that dies mid pen-stroke sequence (pen-down
+        // in one step, pen-up in a later one) must not leave the pen pressed
+        // against the canvas forever.
+        if (failedError != null && PenOps.IsDown)
+        {
+            try { PenOps.ForceUp(NativeMethods.GetForegroundWindow()); } catch { /* best effort */ }
+            failedError += " (pen was down; force-released)";
+        }
         Log("sequence", $"steps={steps.Count} executed={executed} totalMs={total.ElapsedMilliseconds:F1}" + (dryRun ? " (dry-run)" : "") + (failedError != null ? $" FAILED at {failedAt}: {failedError}" : ""), failedError == null, failedError);
         var result = new JsonObject
         {
@@ -1099,6 +1476,12 @@ internal static class Server
     private static int Req2(JsonObject req, string key) =>
         req[key]?.GetValue<int>() ?? throw new InvalidOperationException($"missing parameter '{key}'");
 
+    /// <summary>Window the synthetic pen addresses: the bound --hwnd when
+    /// given (HwndBindGate has already verified it is the foreground),
+    /// otherwise the current foreground window.</summary>
+    private static IntPtr PenTarget(JsonObject req) =>
+        req["hwnd"] != null ? new IntPtr(req["hwnd"]!.GetValue<long>()) : NativeMethods.GetForegroundWindow();
+
     private static void WriteJson(HttpListenerContext ctx, int status, JsonObject payload)
     {
         var bytes = Encoding.UTF8.GetBytes(payload.ToJsonString());
@@ -1108,4 +1491,16 @@ internal static class Server
         ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
         ctx.Response.Close();
     }
+}
+
+/// <summary>A failure with a stable machine-readable code (v1.4). The server
+/// returns it as {"ok":false,"error":..,"code":..,"hint":..,"detail":{..}} so an
+/// agent can branch on the code instead of parsing English text.</summary>
+internal sealed class AgentError : Exception
+{
+    public string Code { get; }
+    public string? Hint { get; }
+    public JsonObject? Detail { get; }
+    public AgentError(string code, string message, string? hint = null, JsonObject? detail = null) : base(message)
+    { Code = code; Hint = hint; Detail = detail; }
 }

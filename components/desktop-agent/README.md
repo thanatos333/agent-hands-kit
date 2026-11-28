@@ -1,4 +1,4 @@
-﻿# desktop-agent — デスクトップ GUI 操作エージェント
+# desktop-agent — デスクトップ GUI 操作エージェント
 
 ユーザーの Windows PC の実デスクトップ（ログイン中セッション）を、ブラウザツールのように
 「見て（screenshot / snapshot）→ 要素を指定して操作する」ための道具。
@@ -50,6 +50,46 @@ SSH セッションは Windows のセッション0で動くため、ユーザー
 | `paste <text> / paste --file <f>` | 【v1.1】設定→読み戻し検証→Ctrl+V を本体側で完結（セッション違いの事故防止） |
 | `click --ixy x,y --img WxH` | 【v1.1】画像（縮小スクショ）座標を指定すると本体が実ピクセルへ変換 |
 | `stop` | 本体の安全な終了（タスク再起動で復帰） |
+| `version` | 【v1.4】クライアントの版数・各パス（logs / shots / token の有無）。サーバー停止中でも答える |
+| `close <hwnd\|題名> [--expect-process p] [--expect-title t] [--timeout ms]` | 【v1.4】対象を名指しして WM_CLOSE で閉じる。キー入力を使わないので前面化不要・他ウィンドウに誤爆しない。保存確認ダイアログは `CLOSE_BLOCKED` で報告し、勝手に答えない |
+| `focus <hwnd> --strict` | 【v1.4】前面化できなかったら `FOCUS_FAILED`。既に前面なら何も送らない |
+| `wait-stable [--rect x,y,w,h \| --window w] [--stable ms] [--timeout ms]` | 【v1.4】領域の描画が止まるまで待つ（固定 sleep の代わり）。タイムアウトは `WAIT_TIMEOUT` |
+| `windows [--process p] [--title t]` | 【v1.4】一覧の絞り込み |
+| `paste ... [--verify strict\|lenient] [--fallback none\|type]` | 【v1.4】読み戻しの再試行・理由付きの拒否（`code`）・打鍵への自動切替。下記 |
+
+### v1.4（2026-11-28）どのエージェントでも同じ結果になるための修正
+
+別エージェント（Gemini）の実地テストと、作者側の再現試験から。ペン（v1.3）・sequence の処理には手を入れていない。
+
+- **貼り付けの拒否を減らし、理由を返す**：読み戻しを最大6回（約0.9秒）再試行する。拒否するときは
+  `code`（`PASTE_READBACK_UNREADABLE` / `PASTE_CLIPBOARD_OVERWRITTEN` / `PASTE_READBACK_MISMATCH` / `PASTE_CLIPBOARD_BUSY`）と、
+  `detail`（試行回数・読めた文字数・最初に食い違った位置・クリップボードの持ち主のプロセス名）を返し、キーは一切押さない。
+  `--fallback type` を付けると、拒否の代わりに同じ文字列を打鍵する。`--verify lenient` は「読めなかった」「改行コードだけ違う」を許す。
+  ただし**別の文字列に書き換えられた場合は、どのモードでも拒否する**（自分が書いた直後のクリップボード通番を Ctrl+V の直前に照合するため）。
+- **Ctrl+V の空振り対策**：クリップボードの変化に反応して一瞬開くプログラムがいると、直後の Ctrl+V は黙って無視される。
+  読み戻しは成功していても、入力欄は空のまま終わる（2026-11-28 に再現）。対策として、押す前にクリップボードが空くのを待つ（既定80ms、`--settle-ms`）。
+  実測：待ちなしでは45回中2回が空振り、待ちありでは45回中45回成功。
+- **focus が次の1打鍵を食べる不具合**：前面化の回避策として Alt を単押ししていたため、受け取った窓がメニューモードに入り、
+  次のキーが消えていた（打鍵の先頭1文字の欠落、Ctrl+V の無視）。修正内容は2点：
+  - 既に前面にある窓には何も送らない。
+  - 前面化が必要なときは、Alt を押している間に未割り当てのキー（VK 0xE8）を挟む。
+- **閉じる操作**：`close` を新設した。`key alt+f4` は前面の窓に届くため、直前にフォーカスが移ると拒否されるか、別の窓を閉じる危険がある。
+- **機械可読なエラー**：`{"ok":false,"error":..,"code":..,"hint":..,"detail":{..}}`。対象は次の場合：
+  - 束縛違反（`WINDOW_NOT_FOREGROUND`）。`detail.foreground` に、実際に前面にあった窓を返す。
+  - リース（`DESKTOP_LEASED`）
+  - 窓の解決（`WINDOW_NOT_FOUND` / `WINDOW_AMBIGUOUS`）
+  - 一覧と対処法：リポジトリ直下の `AGENTS.md`
+  - 失敗した操作も、ログに引数の要約（文字数など）を残すようにした。
+- **状態の機械可読化**：`status` に `serverVersion`（csproj の版数から）、`logDir` / `shotsDir`、`elevated` を追加した。
+
+### v1.3（2026-11-27）バーチャルペンタブ
+
+- Windows Synthetic Pointer API（`CreateSyntheticPointerDevice` / `InjectSyntheticPointerInput`、PT_PEN）。ドライバ不要・ユーザーモードのみ。デバイスは常駐プロセスで1回だけ生成して使い回す
+- 筆圧プリセットは `taper`（sin^0.7）/ `taper-in` / `taper-out` / `constant` の汎用形のみ。点ごとに筆圧を持たせることもでき、プリセットより点の値が優先される
+- pen と mouse は排他：`pen-move` は `pen-down` が先行していないとエラー、二重の `pen-down` もエラー。sequence がペンを下げたまま失敗したら自動で強制リリースする
+- 検証（メディバン＋ペンブラシ25px、2026-11-27）：筆圧 512 → 線幅 13px、1024 → 25px でプロトタイプ実測と一致。taper の山も再現
+- 注意：`pen-down`/`pen-move`/`pen-up` を疎な間隔で呼ぶと、アプリ側のストローク取り込みの都合で描き始めが欠けたり細くなったりする。描画には `pen-stroke` か筆圧付き `path`（sequence 内で一括実行）が確実。ペンを下げたまま長置きするとメディバンの長押しカラーピッカーが開き、前面ウィンドウが移って後続の入力が弾かれることがある
+- 実装メモ：POINTER_TYPE_INFO の dwTime は 0 のままにすること（実時刻を入れると速い連射で `InjectSyntheticPointerInput` が win32 error 87 を返す）
 
 ### v1.2（2026-11-26、メディバン実演 exp4 の実地フィードバックから）
 

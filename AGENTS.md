@@ -1,0 +1,97 @@
+# AGENTS.md — operating guide for AI agents using Agent Hands Kit
+
+Written for any agent (Claude, Gemini, GPT, a local LLM, a future model) that picks up this kit
+for the first time. Follow it as a procedure: the same steps should give the same result on any PC.
+
+> 日本語：初めてこのキットを使うAIエージェント向けの手順書です。モデルが違っても同じ手順で同じ結果になることを目標にしています。
+
+## 1. First five minutes
+
+1. **Read the manifest, not the folder names.** `ahk-manifest.json` (repository root, or `<home>\tools\` after install)
+   lists every tool, its result marker, what it needs and how to verify it.
+2. **Run the self-check.**
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File <tools>\doctor.ps1
+   ```
+   It prints one JSON object (`checks[]` with `id`, `status` ok|warn|fail|skip, `detail`, `fix`) and a last line
+   `DOCTOR_OK ...` or `DOCTOR_FAILED fail=<n> first=<id> next: <fix>`. Act on `fix`; do not guess.
+   Add `-Deep` to also prove the eyes work (a real screenshot is taken and checked).
+3. **Always call scripts the same way:** `powershell -NoProfile -ExecutionPolicy Bypass -File <script> ...`.
+   Profiles, execution policy and the current directory then cannot change the result.
+
+## 2. Rules that make results reproducible
+
+| Rule | Why |
+|---|---|
+| **Judge success by the last line** (`<MARKER>_OK` / `<MARKER>_FAILED <reason> [next: ...]`) and the exit code, never by prose above it. | Output above the last line is for humans and changes between versions. |
+| **desktop-agent prints JSON.** `ok:true` = done. `ok:false` = nothing more happened than the error says; read `code`, `hint`, `detail` (section 5). | Branch on `code`, not on English text. |
+| **Done means the artifact exists and checks out**, not that an agent (you included) said "done". Check the output file, the window state, the pixel. | A transcript that ends in "OK" proved nothing in a real test: the run had stopped 11 hours earlier, waiting for approval. |
+| **If you are waiting for a human approval, say so as your last line**: `WAITING_FOR_APPROVAL <what>`. Batch the steps that need approval so you ask once. | A silent wait looks exactly like success from outside. |
+| **Keep state in files, not in your context.** Long work goes through `job-start.ps1` (state in `<home>\jobs\<id>`); resume with `job-status.ps1` / `job-tail.ps1`. | Agents die (quota, crash, context limit). The next one must be able to pick up from the files. |
+| **Make each step safe to repeat.** Check before you act (does the file exist? is the window already open?), and use sequence `checkpoint` steps for GUI work. | Re-running after a crash must not double the work or break it. |
+| **Tools never write to a drive root.** Home = the folder above the tool's folder; `AGENT_HOME` only overrides it. If you see `C:\fetched`, `C:\state` etc., report it (doctor lists them). | Older versions fell back to `C:\` when `AGENT_HOME` was unset. |
+
+## 3. Driving a GUI app (desktop-agent)
+
+The reliable loop is **find → focus → act → wait → verify**:
+
+```text
+desktop-agent windows --process notepad              # find: pick the numeric hwnd (titles are ambiguous)
+desktop-agent lease acquire --ttl 300 --owner me     # optional: keep other agents off the desktop
+desktop-agent focus <hwnd> --strict --owner me       # focus: error FOCUS_FAILED if it did not come to the front
+desktop-agent type "hello" --hwnd <hwnd> --owner me  # act: --hwnd refuses the input if <hwnd> is not in front
+desktop-agent wait-stable --window <hwnd>            # wait: until the window stops redrawing (no fixed sleeps)
+desktop-agent screenshot --window <hwnd> --scale 0.5 # verify: look, or check pixel / histogram / snapshot
+```
+
+- **Always pass `--hwnd <target>` on input** and the same `--owner <name>` on every call. Input to the wrong window is
+  then impossible: it is refused before anything is sent (`WINDOW_NOT_FOREGROUND`), and you just focus and retry.
+- **Text entry:** `paste --fallback type <text>` is the robust default. It pastes through the clipboard when the readback
+  proves the clipboard holds your text, and types the same text otherwise. `type <text>` never touches the clipboard
+  (slower for long text). Note that `paste` leaves your text on the clipboard: the user's previous clipboard content is gone.
+- **Closing a window:** `close <hwnd> [--expect-process name]`. It sends the window's own close request (like the title-bar X),
+  needs no focus, and cannot hit another window. Do **not** use `key alt+f4`: it goes to whatever is in front.
+  If the app asks "save changes?", `close` returns `CLOSE_BLOCKED` with the dialog in `detail.dialogs`;
+  decide that dialog explicitly (never discard the user's work without their say), then `close` again.
+- **Coordinates are physical pixels** of the virtual screen (`monitors` shows layout and scaling). A screenshot taken with
+  `--scale 0.5` has half the coordinates; use `click --ixy x,y --img WxH` to click in image coordinates.
+- **Long GUI work:** put the steps in a `sequence` file with `checkpoint` steps; try it once with `--dry-run`.
+- **Logs and receipts:** every action is a JSON line in `logs\agent-YYYYMMDD.log`; screenshots and sequence receipt crops go to
+  `shots\` (paths: `desktop-agent version` or `status`). A supervisor can follow your progress from there.
+
+## 4. Environment facts to check, not assume
+
+| Fact | How to see it | What it changes |
+|---|---|---|
+| Interactive session vs session 0 (SSH, service) | doctor `session` | GUI calls must go through the resident server; it already runs in the user's session. |
+| Desktop locked / UAC prompt | `status` → `locked`, `inputDesktop` | All input is refused until a human unlocks. Do not retry in a loop. |
+| Server elevated (admin) | `status` → `elevated` | A non-elevated server cannot send input to elevated windows. |
+| Version of the running server | `status` → `serverVersion`; doctor compares it with the exe on disk | After an update the server must be restarted. |
+| Screen layout / DPI | `monitors` | Never hard-code coordinates from another PC; find them by `snapshot`, `find-image`, `find-text`. |
+| UI language | `snapshot` / `find-text --lang` | Button names differ (`保存` / `Save`); prefer UIA element IDs or `--lang` to match. |
+| STOP file | doctor `desktop-agent:stopfile` | A human stopped the agent on purpose. Never remove it yourself. |
+
+## 5. Error codes (desktop-agent, v1.4)
+
+| `code` | Meaning | What to do |
+|---|---|---|
+| `WINDOW_NOT_FOREGROUND` | `--hwnd` target was not in front; **nothing was sent**. `detail.foreground` says what was. | `focus <hwnd> --strict`, then retry the same command. To close a window use `close`. |
+| `FOCUS_FAILED` | `focus --strict` could not bring the window to the front. | Look at a screenshot (dialog? UAC? another app holding focus?). Do not send input meanwhile. |
+| `WINDOW_NOT_FOUND` / `WINDOW_AMBIGUOUS` | Selector matched no / several windows. | `windows --process ...`, then use the numeric hwnd. |
+| `WINDOW_MISMATCH` | `close --expect-process/--expect-title` did not match; nothing closed. | Re-list windows; the hwnd may have been reused. |
+| `CLOSE_BLOCKED` | The window is still open after the timeout; `detail.dialogs` lists the app's open dialogs. | Handle the dialog explicitly, then `close` again. |
+| `CLOSE_FAILED` | The close request could not be delivered (an elevated window refuses a non-elevated sender). | Check `status.elevated`; ask the user. |
+| `DESKTOP_LEASED` | Another owner holds the desktop lease (`detail.holder`, `secondsLeft`). | Wait and retry, or coordinate with the holder. Use the same `--owner` on all your calls. |
+| `PASTE_READBACK_UNREADABLE` | The clipboard could not be read back (another program kept it open). Nothing was pressed. | Retry with `--fallback type`, or use `type`. `--verify lenient` would accept this case. |
+| `PASTE_CLIPBOARD_OVERWRITTEN` | Another program replaced the clipboard after the write. Nothing was pressed. | `--fallback type` or `type`. (Refused in every mode: pasting would insert someone else's text.) |
+| `PASTE_READBACK_MISMATCH` | The readback differs from the text. Nothing was pressed. | `--fallback type` or `type`. |
+| `PASTE_CLIPBOARD_BUSY` | The clipboard could not be written, or stayed locked so a Ctrl+V would be ignored. | Retry once, then `--fallback type`. |
+| `WAIT_TIMEOUT` | `wait-stable` region kept changing (cursor, caret, animation). | Smaller region, longer `--timeout`, or move the cursor away first. |
+| `BAD_ARGUMENT` | An option value is invalid. | Fix the command (`desktop-agent help`). |
+
+Errors without a `code` are older plain messages; read `error`. The client's exit code is 1 whenever `ok` is false.
+
+## 6. Installing on a PC without network
+
+If the kit is already somewhere on the PC (a clone, a ZIP, another copy), `git clone` is not needed:
+see SETUP.md, "Installing without network". The install is complete when `doctor.ps1 -Deep` ends with `DOCTOR_OK`.

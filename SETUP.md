@@ -102,6 +102,7 @@ You only need the parts you will use. The Desktop Agent is the core; everything 
 
 - **With git:** `git clone https://github.com/thanatos333/agent-hands-kit.git`
 - **Without git (beginner-friendly):** open the repository page, click **Code → Download ZIP**, and unzip it anywhere (for example `C:\agent-hands-kit`).
+- **Installing without network** (an agent in a sandbox, an offline PC): if the kit is already on the PC — a clone, an unzipped ZIP, or another installed copy — copy that folder instead, e.g. `robocopy D:\path\to\agent-hands-kit C:\agent-hands-kit /E /XD .git`. Every later step works from that local folder; nothing below downloads anything except the .NET SDK, which must already be installed for Step 1 (check: `dotnet --version`). If a sandbox blocks the copy or the build, run those commands outside the sandbox — they only read the kit folder and write to `%USERPROFILE%\tools\` and your home folder.
 
 ### Step 1 — Desktop Agent (the GUI hands)
 
@@ -146,19 +147,23 @@ Full command list and design notes: `components/desktop-agent/README.md`.
 
 ### Step 2 — PowerShell tools
 
-A folder of single-purpose tools (background jobs, output capping, document text extraction, web reading, file search, delegation helpers). They expect one environment variable, `AGENT_HOME`, pointing at a home folder for the tools; some tools look for siblings under `$env:AGENT_HOME\tools\`.
+A folder of single-purpose tools (background jobs, output capping, document text extraction, web reading, file search, delegation helpers, and the self-check `doctor.ps1`). Since v0.5 they need **no environment variable**: each tool takes its home folder from its own location (`<home>\tools\<tool>.ps1` → home is `<home>`). The optional variable `AGENT_HOME` overrides that. No tool ever falls back to the drive root.
 
-1. Pick a home folder, for example `C:\agent-home`, and copy the contents of `components\powershell-tools\` and `components\app-wrappers\` into `C:\agent-home\tools\`.
-2. Set the variable (once, for your user account):
+1. Pick a home folder, for example `C:\agent-home`, and copy the contents of `components\powershell-tools\` and `components\app-wrappers\`, plus `ahk-manifest.json` from the kit root, into `C:\agent-home\tools\`:
 
 ```powershell
-[Environment]::SetEnvironmentVariable('AGENT_HOME', 'C:\agent-home', 'User')
+robocopy components\powershell-tools C:\agent-home\tools /E
+robocopy components\app-wrappers    C:\agent-home\tools /E
+copy ahk-manifest.json C:\agent-home\tools\
 ```
 
-3. Open a **new** PowerShell window (so it picks up the variable) and try one:
+2. (Optional) only if you want the home somewhere else than the folder above `tools\`: `[Environment]::SetEnvironmentVariable('AGENT_HOME', 'D:\somewhere', 'User')`, then open a new PowerShell window.
+3. Verify the whole install with the self-check (it changes nothing):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File C:\agent-home\tools\tool-help.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\agent-home\tools\doctor.ps1 -Deep
+# last line: DOCTOR_OK checks=<n> warn=<n>   (or DOCTOR_FAILED ... next: <what to do>)
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\agent-home\tools\tool-help.ps1 -List
 ```
 
 Notes for beginners:
@@ -220,13 +225,14 @@ A small helper that turns Windows notifications into an event source for agents.
 
 ## Connecting your AI to the kit
 
-- **AI running on the same PC** (Claude Code, a local LLM, etc.): it just runs the commands above — `desktop.ps1` for the desktop, the wrappers for apps, `vv-say.ps1` for speech. Point it at the component READMEs and INDEX files; they are written to be read by AIs.
+- **AI running on the same PC** (Claude Code, a local LLM, etc.): it just runs the commands above — `desktop.ps1` for the desktop, the wrappers for apps, `vv-say.ps1` for speech. Point it at **[AGENTS.md](AGENTS.md)** (the operating procedure for agents) and `ahk-manifest.json` (the machine-readable tool list); the component READMEs and INDEX files have the details.
 - **AI running elsewhere** (a cloud assistant): it needs a way to reach your PC. The author's setup uses SSH over a private network (Tailscale) for commands, plus a shared folder as a "file mailbox" for instructions and results — see `mailbox/` and `patterns/` in this repository. The desktop agent itself is never exposed to the network; the AI talks to the PC, and the PC talks to the agent on localhost.
 
 ## Final check — the two-minute drill
 
 Whichever way you installed, finish with this end-to-end test. Ask your AI (or run it yourself):
 
+0. Run `doctor.ps1 -Deep` and confirm the last line is `DOCTOR_OK ...` (it checks paths, versions, the running server and that a real screenshot is not blank).
 1. Take a screenshot with the desktop agent and describe what is on screen.
 2. Run `img-peek.ps1` on that screenshot and confirm the last line is `IMGPEEK_OK ...`.
 3. If you installed the VOICEVOX harness, synthesize one line and confirm `VV_OK`.
@@ -239,6 +245,11 @@ If all three pass, your AI has eyes, hands, and a voice. 🎉
 
 | Symptom | What it means / what to do |
 |---|---|
+| Not sure what is missing | Run `doctor.ps1` (Step 2). Each failed check names its `fix`. |
+| A desktop-agent call returns `"ok": false` with a `"code"` | Look the code up in [AGENTS.md](AGENTS.md), section 5 "Error codes". Nothing beyond the error happened (e.g. a refused paste pressed nothing). |
+| `paste` is refused ("clipboard readback …") | Another program is using the clipboard. Use `paste --fallback type <text>` (types the text when the clipboard cannot be trusted) or `type <text>`. |
+| Closing an app fails because focus moved | Use `desktop-agent close <hwnd>` instead of `key alt+f4`: it needs no focus and only closes that window. |
+| Folders like `C:\fetched`, `C:\state`, `C:\out-overflow` appeared | Left over from kit versions before v0.5, when `AGENT_HOME` was unset. v0.5 tools never write there; doctor lists them. A human can move or delete them. |
 | `dotnet` not recognized | The .NET SDK is not installed, or the PowerShell window predates the install. Install the SDK and open a new window. |
 | "running scripts is disabled on this system" | Use `-ExecutionPolicy Bypass` per run (as in the examples), or `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once. |
 | Desktop agent client says "token file not found" or "cannot reach the server" | The resident server is not running. Start it with `Start-ScheduledTask -TaskName "AronaDesktopAgent"`, then retry. |

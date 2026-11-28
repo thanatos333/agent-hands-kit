@@ -22,6 +22,8 @@
 
 > 日本語：導入は **[導入ガイド (SETUP.md)](SETUP.md)** が入口です。AIに任せる方法（リンクを貼って「これを適用して」で完了）から、手順通りの手動セットアップまで、初心者向けに図解付きで書いてあります。
 
+> **For AI agents:** start with [AGENTS.md](AGENTS.md) (operating procedure, error codes), the machine-readable tool list [`ahk-manifest.json`](ahk-manifest.json), and the self-check `components/powershell-tools/doctor.ps1`. ／ AIエージェントは AGENTS.md・ahk-manifest.json・doctor.ps1 から。
+
 ## 解く問題
 
 クラウド型パーソナルAI（例：Muse）の実行環境（VM）は、外へは接続できても、外から直接接続を受ける入り口がない。そのため、別のAIやPCからそのAIへ MCP 等で直接指示を出す構成は成立しない。
@@ -39,7 +41,7 @@
 | フォルダ | 内容 | 状態 |
 |---|---|---|
 | `components/desktop-agent/` | C# / .NET デスクトップGUIエージェント本体＋詳細README＋素通しクライアント `desktop.ps1` | ソース一式あり（パス汎用化済み） |
-| `components/powershell-tools/` | PowerShell道具群（委任・ジョブ・ロック・Web読み・文書抽出・全文検索・自己スケジュール等）＋ `INDEX.md` | 12本（`$env:AGENT_HOME` へ汎用化済み） |
+| `components/powershell-tools/` | PowerShell道具群（委任・ジョブ・ロック・Web読み・文書抽出・全文検索・自己スケジュール等）＋ `INDEX.md` | 13本（自己診断 `doctor.ps1` を含む。v0.5 からホームはスクリプト位置基準、`$env:AGENT_HOME` は上書き用） |
 | `components/app-wrappers/` | 制作アプリのバッチ実行ラッパー（Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice）＋画像プレビュー `img-peek` | 7本＋ `INDEX.md`。実アプリをヘッドレス実行し、成果物で成否判定 |
 | `components/voicevox-harness/` | VOICEVOXをGUIなし（エンジンAPI）で操作する音声合成ハーネス。アクセント/ピッチ計画の表示と、出力WAVのF0実測検証付き | `vv_harness.py`＋`vv-say.ps1`。VOICEVOX本体とPython（numpy/soundfile）が必要 |
 | `components/notification-watcher/` | Windows通知をイベント入口にする補助ツール | ソースあり（保存先は環境変数で変更可） |

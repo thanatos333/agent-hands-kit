@@ -1,4 +1,4 @@
-﻿# delegate.ps1 - delegate a bounded sub-task to a fresh session of the resident AI and always get a report back.
+# delegate.ps1 - delegate a bounded sub-task to a fresh session of the resident AI and always get a report back.
 # The pattern mirrors the outer harness: fixed premises in a scaffold folder, work confined to that
 # folder, and a closing report (REPORT.md) that is enforced, not requested.
 # Invocation mirrors wake.ps1 (the proven pattern for her own tasks): Start-Process with stdin
@@ -17,11 +17,15 @@ param(
     [switch]$ReadOnly
 )
 $ErrorActionPreference = 'Stop'
+# Home folder (v0.5 rule): $env:AGENT_HOME overrides; otherwise the folder above this
+# script's folder (kit layout: <home>\tools\<tool>.ps1). Never falls back to a drive root.
+$AgentHome = if ($env:AGENT_HOME) { $env:AGENT_HOME.TrimEnd('\') } else { Split-Path -Parent $PSScriptRoot }
+if (-not $AgentHome -or $AgentHome -match '^([A-Za-z]:)?\\?$') { $AgentHome = $PSScriptRoot }
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $script:lockToken = $null
-$lockTool = "$env:AGENT_HOME\tools\strata-lock.ps1"
+$lockTool = (Join-Path $PSScriptRoot 'strata-lock.ps1')
 function Release-Lock {
     if ($script:lockToken) {
         try { & powershell -NoProfile -ExecutionPolicy Bypass -File $lockTool -Release -Token $script:lockToken 2>$null | Out-Null } catch {}
@@ -31,7 +35,7 @@ function Release-Lock {
 function Fail([string]$r) { Release-Lock; Write-Output "DELEGATE_FAILED $r"; exit 1 }
 
 if ($Slug -notmatch '^[a-z0-9][a-z0-9\-]*$') { Fail 'slug must be lowercase letters, digits, hyphens' }
-$friendDir = "$env:AGENT_HOME"
+$friendDir = "$AgentHome"
 $workDir = Join-Path $friendDir ('work\' + $Slug)
 $doneMark = Join-Path $workDir 'delegate-done.json'
 if (Test-Path $doneMark) { Fail "slug already completed: $Slug (pick a new slug, or delete delegate-done.json to rerun)" }
@@ -144,12 +148,12 @@ function Invoke-OpenCode([string]$msg, [int]$timeoutSec, [string]$logName) {
 }
 
 # Autonomous-run guard: deny catastrophic shell commands for unattended runs.
-$env:OPENCODE_CONFIG = "$env:AGENT_HOME\autonomous-config.json"
+$env:OPENCODE_CONFIG = "$AgentHome\autonomous-config.json"
 if ($ReadOnly) {
     # Read-only delegation (research / investigation): the child may look but
     # not modify anything outside its own report. Combine the autonomous guard
     # with edit/write denies into one overlay config.
-    $roCfg = [IO.File]::ReadAllText("$env:AGENT_HOME\autonomous-config.json", [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $roCfg = [IO.File]::ReadAllText("$AgentHome\autonomous-config.json", [Text.Encoding]::UTF8) | ConvertFrom-Json
     $rel = "work/$Slug/**"
     $rel2 = "**/work/$Slug/**"
     $roPerm = [ordered]@{ '*' = 'deny'; $rel = 'allow'; $rel2 = 'allow' }

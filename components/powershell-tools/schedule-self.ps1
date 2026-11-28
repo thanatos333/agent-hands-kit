@@ -1,9 +1,9 @@
-﻿# schedule-self.ps1 - The resident AI schedules its own future work (one-shot or repeating).
+# schedule-self.ps1 - The resident AI schedules its own future work (one-shot or repeating).
 # Usage:
 #   ...\schedule-self.ps1 -Add -Text <instruction> (-At 'yyyy-MM-dd HH:mm' | -InMinutes <n>) [-RepeatHours <n>]
 #   ...\schedule-self.ps1 -List
 #   ...\schedule-self.ps1 -Remove -Id <id>
-# Jobs live in $env:AGENT_HOME\scheduled\<id>.md and run via the Windows task AgentSelf-<id>,
+# Jobs live in $AgentHome\scheduled\<id>.md and run via the Windows task AgentSelf-<id>,
 # which invokes scripts\run-scheduled.ps1 (opencode run, local model pinned). Logs: scheduled\logs\.
 # Final lines: SCHEDULED <id> at=<when> | SCHEDULE_LIST <n> | SCHEDULE_REMOVED <id> | SCHEDULE_FAILED <reason>
 param(
@@ -13,16 +13,20 @@ param(
     [string]$Id, [string]$Purpose = ''
 )
 $ErrorActionPreference = 'Stop'
+# Home folder (v0.5 rule): $env:AGENT_HOME overrides; otherwise the folder above this
+# script's folder (kit layout: <home>\tools\<tool>.ps1). Never falls back to a drive root.
+$AgentHome = if ($env:AGENT_HOME) { $env:AGENT_HOME.TrimEnd('\') } else { Split-Path -Parent $PSScriptRoot }
+if (-not $AgentHome -or $AgentHome -match '^([A-Za-z]:)?\\?$') { $AgentHome = $PSScriptRoot }
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 function Fail([string]$r) { Write-Output "SCHEDULE_FAILED $r"; exit 1 }
 
-$dir = "$env:AGENT_HOME\scheduled"
+$dir = "$AgentHome\scheduled"
 $logDir = Join-Path $dir 'logs'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-$runner = "$env:AGENT_HOME\scripts\run-scheduled.ps1"
+$runner = if (Test-Path (Join-Path $PSScriptRoot 'run-scheduled.ps1')) { Join-Path $PSScriptRoot 'run-scheduled.ps1' } else { "$AgentHome\scripts\run-scheduled.ps1" }
 
 if ($List) {
     $jobs = Get-ChildItem $dir -Filter '*.md' -File -ErrorAction SilentlyContinue
