@@ -110,7 +110,8 @@ def t04():
 
 
 def t05():
-    st = open_app("canvas", seed=int(time.time()) % 1000)
+    # AHK_T05_SEED fixes the code (seed 7 -> "JW-6947", which the Japanese OCR engine misreads as "] W -6947")
+    st = open_app("canvas", seed=int(os.environ.get("AHK_T05_SEED") or int(time.time()) % 1000))
     return dict(prompt="In the window 'AHK Bench - Launcher', press the START button. A code appears; reply with that code.",
                 grade=lambda ans, ctx: (lambda s: (s.get("started") is True and s.get("code", "?") in (ans or "").replace(" ", ""), f"code={s.get('code')} started={s.get('started')} answer={ans.strip()[:40]}"))(state(st)))
 

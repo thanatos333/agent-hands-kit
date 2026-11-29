@@ -53,12 +53,22 @@ The server therefore limits what a misled model can do:
   "observeAfterAction": true,
   "maxItems": 60,
   "logFile": "C:\\path\\desktop-mcp.jsonl",
+  "ocrLang": "auto",
   "denyLabels": ["\\bfinalize\\b"],
   "denyKeys": ["ctrl+enter"]
 }
 ```
 
 `logFile` (or `DESKTOP_MCP_LOG`) gets one JSON line per tool call: tool, arguments, ok, milliseconds, characters returned, image bytes.
+
+`ocrLang`: `"auto"` (default) reads with the user's language and, when the en-US OCR pack is installed, re-reads
+Latin-looking lines with en-US (a Japanese recognizer misreads Latin text such as codes). Or a tag (`"en-US"`, `"ja"`)
+for one pass. The server prints the installed OCR languages to stderr at start. Install en-US (administrator):
+`Add-WindowsCapability -Online -Name "Language.OCR~~~en-US~0.0.1.0"`.
+
+Perception rules for weak models (from the benchmark): a label that only names a field is folded into the field; a
+combo box is set by clicking the entry in its list; the window's own title-bar close button and a combo box's
+drop-down button are not listed; a double-click on a check box or radio button is done as one click.
 
 ## Connecting a client
 

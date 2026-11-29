@@ -5,7 +5,8 @@
          local-LLM harnesses) gets numbered-element perception and guarded actions.
          It holds no GUI logic of its own: every action goes to the desktop-agent server. -->
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <!-- versioned Windows TFM: only to ask Windows which OCR languages are installed -->
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>desktop-mcp</AssemblyName>

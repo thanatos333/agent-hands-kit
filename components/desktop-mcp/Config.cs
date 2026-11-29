@@ -25,6 +25,10 @@ internal sealed class Config
     public string Owner { get; private set; } = "desktop-mcp";
     public string? LogFile { get; private set; }
     public string Source { get; private set; } = "(none: read-only)";
+    /// <summary>OCR language. "auto" (default): the user's language, plus a second en-US pass
+    /// for Latin-looking lines when the en-US OCR pack is installed. Or a tag such as
+    /// "en-US" / "ja" for one pass in that language.</summary>
+    public string OcrLang { get; private set; } = "auto";
 
     public static readonly string[] DefaultDeny =
     {
@@ -53,6 +57,7 @@ internal sealed class Config
         c.MaxItems = j["maxItems"]?.GetValue<int>() ?? 60;
         c.Owner = j["owner"]?.GetValue<string>() ?? "desktop-mcp";
         c.LogFile = j["logFile"]?.GetValue<string>();
+        c.OcrLang = j["ocrLang"]?.GetValue<string>() ?? "auto";
         if (j["allowProcesses"] is JsonArray ap) foreach (var p in ap) c.AllowProcesses.Add(p!.GetValue<string>().Replace(".exe", "", StringComparison.OrdinalIgnoreCase));
         if (j["denyLabels"] is JsonArray dl) foreach (var p in dl) c.DenyLabels.Add(new Regex(p!.GetValue<string>(), RegexOptions.IgnoreCase));
         if (j["denyKeys"] is JsonArray dk) foreach (var p in dk) c.DenyKeys.Add(p!.GetValue<string>());

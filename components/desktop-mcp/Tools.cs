@@ -15,7 +15,73 @@ internal sealed class Tools
     private readonly Config _cfg;
     private readonly Agent _agent;
 
-    private sealed record Item(int N, string Kind, string Label, string Type, string? ElementId, int[]? Rect, long Hwnd);
+    private sealed record Item(int N, string Kind, string Label, string Type, string? ElementId, int[]? Rect, long Hwnd, string? Lang = null);
+
+    // ------------------------------------------------------------------ OCR language
+    /// <summary>Installed Windows OCR recognizer languages (e.g. "ja", "en-US").</summary>
+    private static readonly Lazy<string[]> OcrLanguages = new(() =>
+    {
+        try { return Windows.Media.Ocr.OcrEngine.AvailableRecognizerLanguages.Select(l => l.LanguageTag).ToArray(); }
+        catch { return Array.Empty<string>(); }
+    });
+
+    /// <summary>English recognizer for the second pass, or null when it is not installed
+    /// (desktop-agent silently falls back to the user's language for a missing one, so
+    /// asking for en-US without the pack would only repeat the first pass).</summary>
+    private static string? EnglishOcr() => OcrLanguages.Value.FirstOrDefault(l => l.StartsWith("en", StringComparison.OrdinalIgnoreCase));
+
+    public static string OcrStatus(Config cfg) =>
+        $"OCR languages installed: {string.Join(", ", OcrLanguages.Value)}; ocrLang={cfg.OcrLang}" +
+        (cfg.OcrLang == "auto" && EnglishOcr() == null ? " (no English OCR pack: Latin text is read by the user's language engine only)" : "");
+
+    private static bool LooksLatin(string s)
+    {
+        int letters = s.Count(c => !char.IsWhiteSpace(c));
+        int cjk = s.Count(c => c >= 0x3000);
+        return letters > 0 && cjk * 10 < letters * 3;   // under 30 % CJK
+    }
+
+    /// <summary>OCR lines of a window as (x, y, text, language used). Benchmark T05 (Qwen3-8B):
+    /// the Japanese engine read the code "FJ-3828" as "F ] - 3828". In "auto" mode a second
+    /// en-US pass replaces the Latin-looking lines when the en-US pack is installed.</summary>
+    private List<(int X, int Y, string Text, string? Lang)> ReadOcr(long hwnd)
+    {
+        List<(int, int, string, string?)> Pass(string? lang)
+        {
+            var req = new JsonObject { ["action"] = "look", ["window"] = hwnd.ToString(), ["ocr"] = true, ["elements"] = 0, ["windows"] = 0, ["maxLines"] = 60 };
+            if (lang != null) req["lang"] = lang;
+            var res = new List<(int, int, string, string?)>();
+            if (_agent.Call(req)["ocr"] is JsonArray ol)
+                foreach (var l in ol)
+                {
+                    string s = l!.GetValue<string>();
+                    int sp = s.IndexOf(' ');
+                    if (sp < 0) continue;
+                    var xy = s[..sp].Split(',');
+                    if (xy.Length == 2 && int.TryParse(xy[0], out int x) && int.TryParse(xy[1], out int y))
+                        res.Add((x, y, s[(sp + 1)..].Trim(), lang));
+                }
+            return res;
+        }
+        if (_cfg.OcrLang != "auto") return Pass(_cfg.OcrLang);
+        var first = Pass(null);
+        string? en = EnglishOcr();
+        bool userIsEnglish = OcrLanguages.Value.FirstOrDefault()?.StartsWith("en", StringComparison.OrdinalIgnoreCase) == true;
+        if (en == null || userIsEnglish || !first.Any(l => LooksLatin(l.Item3))) return first;
+        var second = Pass(en);
+        var merged = new List<(int, int, string, string?)>();
+        foreach (var l in first)
+        {
+            if (LooksLatin(l.Item3))
+            {
+                var m = second.Where(s => Math.Abs(s.Item2 - l.Item2) <= 10 && Math.Abs(s.Item1 - l.Item1) <= 60)
+                              .OrderBy(s => Math.Abs(s.Item2 - l.Item2) + Math.Abs(s.Item1 - l.Item1)).FirstOrDefault();
+                if (m.Item3 != null) { merged.Add(m); continue; }
+            }
+            merged.Add(l);
+        }
+        return merged;
+    }
     private readonly Dictionary<int, Item> _items = new();
     private readonly Dictionary<string, long> _windows = new(StringComparer.OrdinalIgnoreCase);
 
@@ -189,6 +255,7 @@ internal sealed class Tools
             string rootTitle = snap["window"]?["Title"]?.GetValue<string>() ?? snap["window"]?["title"]?.GetValue<string>() ?? fgTitle;
             if (snap["elements"] is JsonArray els)
             {
+                var cands = new List<Cand>();
                 foreach (var e in els.OfType<JsonObject>())
                 {
                     string t = e["t"]?.GetValue<string>() ?? "";
@@ -198,19 +265,26 @@ internal sealed class Tools
                     if (e["off"] != null || SkipTypes.Contains(t) || SkipNames.Contains(name)) continue;
                     if (t == "Window" && name == rootTitle) continue;
                     if (name.Length == 0 && aid.Length == 0 && val.Length == 0) continue;
-                    bool isInteractive = e["pat"] is JsonArray pa && pa.Count > 0 || t is "Edit" or "Button" or "CheckBox" or "ComboBox" or "ListItem" or "MenuItem" or "TabItem" or "Hyperlink" or "RadioButton";
-                    if (n > _cfg.MaxItems) { hidden++; continue; }
                     int[]? rect = e["r"] is JsonArray ra && ra.Count == 4 ? ra.Select(v => v!.GetValue<int>()).ToArray() : null;
-                    string label = name.Length > 0 ? name : $"({aid})";
-                    var sbl = new StringBuilder($"[{n}] {t} \"{Trunc(label, 70)}\"");
-                    if (val.Length > 0 && val != name) sbl.Append($" = \"{Trunc(val, 60)}\"");
+                    cands.Add(new Cand(e, t, name, aid, val, rect));
+                }
+                FoldLabels(cands);
+                foreach (var c in cands.Where(c => !c.Dropped))
+                {
+                    var e = c.E;
+                    bool isInteractive = e["pat"] is JsonArray pa && pa.Count > 0 || c.T is "Edit" or "Button" or "CheckBox" or "ComboBox" or "ListItem" or "MenuItem" or "TabItem" or "Hyperlink" or "RadioButton";
+                    if (n > _cfg.MaxItems) { hidden++; continue; }
+                    string label = c.Name.Length > 0 ? c.Name : c.Label ?? $"({c.Aid})";
+                    var sbl = new StringBuilder($"[{n}] {c.T} \"{Trunc(label, 70)}\"");
+                    if (c.Val.Length > 0 && c.Val != c.Name) sbl.Append($" = \"{Trunc(c.Val, 60)}\"");
+                    else if (c.T is "Edit" or "ComboBox") sbl.Append(" (empty)");
                     if (e["tog"]?.GetValue<string>() is { } tog) sbl.Append($" [{tog.ToLowerInvariant()}]");
                     if (e["sel"] != null) sbl.Append(" (selected)");
                     if (e["foc"] != null) sbl.Append(" (focused)");
                     if (e["en"] != null) sbl.Append(" (disabled)");
                     lines.Add(sbl.ToString());
-                    _items[n] = new Item(n, "uia", label, t, e["id"]?.GetValue<string>(), rect, target);
-                    labels.Add(name);
+                    _items[n] = new Item(n, "uia", label, c.T, e["id"]?.GetValue<string>(), c.Rect, target);
+                    labels.Add(label);
                     if (isInteractive) interactive++;
                     n++;
                 }
@@ -222,21 +296,15 @@ internal sealed class Tools
         {
             try
             {
-                var o = _agent.Call(new JsonObject { ["action"] = "look", ["window"] = target.ToString(), ["ocr"] = true, ["elements"] = 0, ["windows"] = 0, ["maxLines"] = 40 });
-                if (o["ocr"] is JsonArray ol && ol.Count > 0)
+                var ocrLines = ReadOcr(target);
+                if (ocrLines.Count > 0)
                 {
                     lines.Add("Text read from the window (OCR), also clickable by number:");
-                    foreach (var l in ol)
+                    foreach (var (x, y, txt, lang) in ocrLines)
                     {
-                        string s = l!.GetValue<string>();
-                        int sp = s.IndexOf(' ');
-                        if (sp < 0) continue;
-                        string txt = s[(sp + 1)..].Trim();
                         if (txt.Length < 2 || labels.Contains(txt)) continue;
-                        var xy = s[..sp].Split(',');
-                        int[]? rect = xy.Length == 2 && int.TryParse(xy[0], out int ox) && int.TryParse(xy[1], out int oy) ? new[] { ox, oy, 0, 0 } : null;
                         lines.Add($"[{n}] text \"{Trunc(txt, 80)}\"");
-                        _items[n] = new Item(n, "ocr", txt, "text", null, rect, target);
+                        _items[n] = new Item(n, "ocr", txt, "text", null, new[] { x, y, 0, 0 }, target, lang);
                         n++;
                     }
                 }
@@ -248,6 +316,59 @@ internal sealed class Tools
         if (lines.Count == 0) sb.Append("(no items found; try observe with ocr=true, or screenshot)").Append('\n');
         if (hidden > 0) sb.Append($"({hidden} more items not shown; scroll or observe a smaller window)").Append('\n');
         return sb.ToString().TrimEnd();
+    }
+
+    private sealed class Cand(JsonObject e, string t, string name, string aid, string val, int[]? rect)
+    {
+        public JsonObject E { get; } = e;
+        public string T { get; } = t;
+        public string Name { get; } = name;
+        public string Aid { get; } = aid;
+        public string Val { get; } = val;
+        public int[]? Rect { get; } = rect;
+        public string? Label { get; set; }
+        public bool Dropped { get; set; }
+    }
+
+    private static readonly HashSet<string> TitleCloseNames = new(StringComparer.OrdinalIgnoreCase) { "閉じる", "Close" };
+    private static readonly HashSet<string> InputTypes = new(StringComparer.OrdinalIgnoreCase) { "Edit", "ComboBox", "Spinner", "Document" };
+
+    /// <summary>Benchmark T02 (Qwen3-8B): `[1] Text "Name"` next to `[2] Edit "Name"` made a
+    /// weak model type into the label. A static text that only names an input field is
+    /// removed from the list; when the field itself has no name, the label is folded into
+    /// it (`[n] Edit "Name"`). Texts inside an input (a combo box's own text) go too.</summary>
+    private static void FoldLabels(List<Cand> cands)
+    {
+        static string Norm(string s) => s.Trim().TrimEnd(':', '：').Trim();
+        // Benchmark rerun (Qwen3-8B): the combo box's own drop-down button ("開く") swallowed
+        // the next click, and the title bar's close button listed as [1] got clicked and
+        // closed the app. Neither is needed: type_text selects a combo entry, and closing a
+        // window is the user's call.
+        int top = cands.Where(c => c.Rect is { Length: 4 }).Select(c => c.Rect![1]).DefaultIfEmpty(0).Min();
+        foreach (var b in cands.Where(c => c.T == "Button" && c.Rect is { Length: 4 }))
+        {
+            var r = b.Rect!;
+            if (TitleCloseNames.Contains(b.Name) && r[1] <= top + 8) { b.Dropped = true; continue; }
+            if (cands.Any(c => c.T == "ComboBox" && c.Rect is { Length: 4 } q && r[0] >= q[0] && r[1] >= q[1] && r[0] + r[2] <= q[0] + q[2] + 2 && r[1] + r[3] <= q[1] + q[3] + 2))
+                b.Dropped = true;
+        }
+        var inputs = cands.Where(c => InputTypes.Contains(c.T)).ToList();
+        if (inputs.Count == 0) return;
+        foreach (var txt in cands.Where(c => c.T == "Text" && c.Name.Length > 0))
+        {
+            string tn = Norm(txt.Name);
+            // 1) the same name as an input field (WinForms/most frameworks name a field after its label)
+            if (inputs.Any(i => Norm(i.Name).Equals(tn, StringComparison.OrdinalIgnoreCase))) { txt.Dropped = true; continue; }
+            if (txt.Rect is not { Length: 4 } r || r[2] <= 0) continue;
+            // 2) a text drawn inside an input (e.g. a combo box's display text)
+            if (inputs.Any(i => i.Rect is { Length: 4 } q && r[0] >= q[0] && r[1] >= q[1] && r[0] + r[2] <= q[0] + q[2] + 2 && r[1] + r[3] <= q[1] + q[3] + 2))
+            { txt.Dropped = true; continue; }
+            // 3) a label just left of / above an unnamed field: fold it into the field
+            var target = inputs.FirstOrDefault(i => i.Name.Length == 0 && i.Label == null && i.Rect is { Length: 4 } q && (
+                (Math.Abs((r[1] + r[3] / 2) - (q[1] + q[3] / 2)) <= Math.Max(r[3], q[3]) / 2 + 4 && q[0] - (r[0] + r[2]) is >= -4 and <= 120) ||
+                (q[1] - (r[1] + r[3]) is >= -2 and <= 24 && Math.Abs(r[0] - q[0]) <= 40)));
+            if (target != null) { target.Label = tn; txt.Dropped = true; }
+        }
     }
 
     private static string Trunc(string s, int max)
@@ -348,7 +469,9 @@ internal sealed class Tools
         // "START" matched the heading "Press START to ..." above the button). Use its
         // center only when that line is exactly the item; otherwise click into the start
         // of the line recorded by observe.
-        var ft = _agent.Call(new JsonObject { ["action"] = "find-text", ["text"] = it.Label, ["window"] = it.Hwnd.ToString() });
+        var ftReq = new JsonObject { ["action"] = "find-text", ["text"] = it.Label, ["window"] = it.Hwnd.ToString() };
+        if (it.Lang != null) ftReq["lang"] = it.Lang;   // read it again with the engine that produced it
+        var ft = _agent.Call(ftReq);
         bool exact = ft["found"]?.GetValue<bool>() == true &&
                      string.Equals((ft["line"]?.GetValue<string>() ?? "").Replace(" ", ""), it.Label.Replace(" ", ""), StringComparison.OrdinalIgnoreCase);
         if (exact) { req["x"] = ft["centerX"]!.GetValue<int>(); req["y"] = ft["centerY"]!.GetValue<int>(); }
@@ -361,8 +484,12 @@ internal sealed class Tools
     {
         var it = GetItem(n);
         GuardLabel(it.Label);
+        // A double-click on a check box toggles it twice (benchmark T02, Qwen3-8B: 4 of 5 runs
+        // double-clicked "I agree" and left it off). It never means more than one press.
+        string note = "";
+        if (dbl && it.Type is "CheckBox" or "RadioButton") { dbl = false; note = " (a double-click on a check box would undo itself, so it was clicked once)"; }
         ClickItem(it, dbl, right);
-        return After($"{(dbl ? "Double-clicked" : right ? "Right-clicked" : "Clicked")} [{n}] {it.Type} \"{Trunc(it.Label, 60)}\".");
+        return After($"{(dbl ? "Double-clicked" : right ? "Right-clicked" : "Clicked")} [{n}] {it.Type} \"{Trunc(it.Label, 60)}\"{note}.");
     }
 
     private string TypeTool(string text, int? n, bool? clear, bool enter)
@@ -382,9 +509,35 @@ internal sealed class Tools
             fg = GuardInput();
             if (clear == true) _agent.Call(new JsonObject { ["action"] = "key", ["chord"] = "ctrl+a", ["hwnd"] = fg.Hwnd });
         }
+        // Combo box: the click above dropped its list down. Choose the entry the way a person
+        // does: click it in the list (commits and closes). Typing into an open list only
+        // highlights, and the next click elsewhere merely closes the list (benchmark T02:
+        // the check box click was swallowed, and a second click on the box dropped the choice).
+        if (n is int kc && GetItem(kc).Type == "ComboBox" && PickFromList(fg.Hwnd, text))
+            return After($"Selected \"{text}\" in [{kc}] \"{Trunc(GetItem(kc).Label, 40)}\".");
         _agent.Call(new JsonObject { ["action"] = "type", ["text"] = text, ["hwnd"] = fg.Hwnd });
         if (enter) _agent.Call(new JsonObject { ["action"] = "key", ["chord"] = "enter", ["hwnd"] = fg.Hwnd });
         return After($"Typed {text.Length} characters into {where}{(enter ? " and pressed Enter" : "")}.");
+    }
+
+    /// <summary>Click the visible list entry named <paramref name="text"/> (exact, else prefix,
+    /// else contains; case-insensitive). False when no such entry is on screen.</summary>
+    private bool PickFromList(long hwnd, string text)
+    {
+        Thread.Sleep(250);
+        var snap = _agent.Call(new JsonObject { ["action"] = "snapshot", ["window"] = hwnd.ToString(), ["max"] = 400, ["depth"] = 14 });
+        if (snap["elements"] is not JsonArray els) return false;
+        var items = els.OfType<JsonObject>()
+            .Where(e => e["t"]?.GetValue<string>() == "ListItem" && e["off"] == null && e["r"] is JsonArray r && r.Count == 4 && r[2]!.GetValue<int>() > 0)
+            .Select(e => (Name: e["n"]?.GetValue<string>() ?? "", R: ((JsonArray)e["r"]!).Select(v => v!.GetValue<int>()).ToArray()))
+            .ToList();
+        string want = text.Trim();
+        var hit = items.FirstOrDefault(i => i.Name.Equals(want, StringComparison.OrdinalIgnoreCase));
+        if (hit.Name == null) hit = items.FirstOrDefault(i => i.Name.StartsWith(want, StringComparison.OrdinalIgnoreCase));
+        if (hit.Name == null) hit = items.FirstOrDefault(i => i.Name.Contains(want, StringComparison.OrdinalIgnoreCase));
+        if (hit.Name == null) return false;
+        _agent.Call(new JsonObject { ["action"] = "click", ["x"] = hit.R[0] + hit.R[2] / 2, ["y"] = hit.R[1] + hit.R[3] / 2, ["hwnd"] = hwnd });
+        return true;
     }
 
     private string KeyTool(string keys)

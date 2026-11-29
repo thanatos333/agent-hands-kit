@@ -20,6 +20,7 @@ internal static class Program
         {
             cfg = Config.Load(args);
             tools = new Tools(cfg);
+            Console.Error.WriteLine($"desktop-mcp {Version}: config {cfg.Source}; {Tools.OcrStatus(cfg)}");
         }
         catch (Exception ex)
         {

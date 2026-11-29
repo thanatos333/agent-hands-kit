@@ -42,6 +42,51 @@ alone (T01, T06, T10 also check the answer).
   - T05: the OCR engine follows the user's language (Japanese) and misreads Latin text ("FJ-3828" → "F ] - 3828").
     Idea: an `ocrLang` option / a second OCR pass with en-US for lines that look Latin.
 
+## Round 2 (2026-11-29): perception-layer fixes for the small model
+
+Changes in desktop-mcp (same branch):
+
+1. **Label folding (T02).** A static text that only names an input field is removed from the list; an unnamed field takes
+   the label next to / above it; texts inside an input go too. The form went from 12 items to 6, fields first.
+   Repeated runs then showed two more traps of the same kind, also fixed:
+   - a **combo box** is now set by opening its list and clicking the matching entry (typing into the open list only
+     highlighted it, and the next click elsewhere was swallowed closing the list);
+   - the combo box's own drop-down button and the window's **title-bar close button** are no longer listed
+     (a weak model clicked `[1] Button "閉じる"` and closed the app; the guard then refused its input to Notepad);
+   - a **double-click on a check box / radio button is done as one click** (4 of 5 runs double-clicked "I agree",
+     which toggles it twice). The tool says so in its answer.
+2. **OCR language (T05).** `ocrLang` option ("auto" default, or a tag). In "auto", Latin-looking lines are read again
+   with the en-US recognizer and replaced, when the en-US OCR pack is installed; OCR-item clicks re-read with the same
+   language. The server logs the installed OCR languages at start.
+   - **On this PC only `ja` and `ko` are installed, so the second pass cannot run here.** Installing it needs
+     administrator rights: `Add-WindowsCapability -Online -Name "Language.OCR~~~en-US~0.0.1.0"`.
+   - Tried and rejected: re-reading an enlarged strip of the line with the Japanese engine. Measured on 15 codes:
+     whole-window OCR 12/15 correct, strip re-read 7/15 (worse).
+   - Note: desktop-agent's `find-text` / `look --lang` silently fall back to the user's language when the requested
+     recognizer is missing.
+
+### Results
+
+T05's code is random per run; some codes are read correctly by the Japanese engine and some are not. For a fair test
+the code was fixed (`AHK_T05_SEED`): seed 7 = "JW-6947" (misread as "] W -6947"), seed 2 = "UK-2493" (read correctly).
+
+| Check | Before (round 1) | After |
+|---|---|---|
+| Qwen3-8B T02 (form) | 0/1, and 0/3 after label folding alone | **5/5** repeats + pass in the final full run |
+| Qwen3-8B T05, easy code | — | 3/3 |
+| Qwen3-8B T05, hard code | 0/1 | 0/4 (OCR misread: needs the en-US pack) |
+| Qwen3-8B, full 10 (final build, hard T05 code) | 5/10 | **6/10** (T01 Calculator, T05 OCR, T07 Explorer, T08 two apps fail) |
+| Sumika (Gyro-M), full 10 | 10/10 | **10/10** on the final build (also 10/10 on the intermediate build): no regression |
+
+Sumika passes the hard T05 code because it is a vision model: when the OCR text looked wrong it took one screenshot
+and read the code from the image (the only screenshot in its run).
+
+Single runs vary: Qwen3-8B T01 passed in 2 of 4 full runs. The remaining Qwen3-8B failures (T01, T07, T08) are planning
+errors (operation order in Calculator, not finding "New folder", no × between the numbers), not perception.
+
+Recordings: `rec/qwen3-8b-final.mp4`, `rec/sumika-final.mp4` (task start times in `results/*.jsonl`, field `video_at`).
+They show the whole desktop: blur other windows before publishing.
+
 ## Reproduce
 
 `bench/app` (dotnet build), `desktop-mcp` (dotnet build), a desktop-mcp config allowing `ahk-bench`, `CalculatorApp`,
