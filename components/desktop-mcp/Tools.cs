@@ -18,36 +18,118 @@ internal sealed class Tools
     private sealed record Item(int N, string Kind, string Label, string Type, string? ElementId, int[]? Rect, long Hwnd, string? Lang = null);
 
     // ------------------------------------------------------------------ OCR language
-    /// <summary>Installed Windows OCR recognizer languages (e.g. "ja", "en-US").</summary>
+    // Language-neutral: nothing here prefers Japanese or English. The window is read once per script
+    // among the installed recognizers; for each line the reading by the recognizer that fits the text's
+    // script wins, unless it shows a visible defect and another reading does not. Works with any set of
+    // installed packs (en-US only, ja only, both, others). For tests, DESKTOP_MCP_OCR_LANGS ("en-US,ja") limits the
+    // installed set and DESKTOP_MCP_OCR_USER sets the user's language, to simulate other PCs.
+
+    /// <summary>Installed Windows OCR recognizer languages (e.g. "en-US", "ja").</summary>
     private static readonly Lazy<string[]> OcrLanguages = new(() =>
     {
-        try { return Windows.Media.Ocr.OcrEngine.AvailableRecognizerLanguages.Select(l => l.LanguageTag).ToArray(); }
-        catch { return Array.Empty<string>(); }
+        string[] all;
+        try { all = Windows.Media.Ocr.OcrEngine.AvailableRecognizerLanguages.Select(l => l.LanguageTag).ToArray(); }
+        catch { all = Array.Empty<string>(); }
+        var only = Environment.GetEnvironmentVariable("DESKTOP_MCP_OCR_LANGS");
+        if (!string.IsNullOrWhiteSpace(only))
+        {
+            var want = only.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            all = all.Where(l => want.Any(w => SameLang(w, l))).ToArray();
+        }
+        return all;
     });
 
-    /// <summary>English recognizer for the second pass, or null when it is not installed
-    /// (desktop-agent silently falls back to the user's language for a missing one, so
-    /// asking for en-US without the pack would only repeat the first pass).</summary>
-    private static string? EnglishOcr() => OcrLanguages.Value.FirstOrDefault(l => l.StartsWith("en", StringComparison.OrdinalIgnoreCase));
+    /// <summary>The user's recognizer: the one Windows picks from the user's profile languages (the
+    /// installed list is alphabetical, so its first entry is not the user's language).</summary>
+    private static readonly Lazy<string?> UserOcrLanguage = new(() =>
+    {
+        var forced = Environment.GetEnvironmentVariable("DESKTOP_MCP_OCR_USER");
+        string? u = null;
+        if (!string.IsNullOrWhiteSpace(forced)) u = forced.Trim();
+        else
+            try { u = Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages()?.RecognizerLanguage.LanguageTag; }
+            catch { }
+        var inst = OcrLanguages.Value;
+        return inst.FirstOrDefault(l => u != null && SameLang(u, l)) ?? inst.FirstOrDefault();
+    });
+
+    private static bool SameLang(string a, string b) =>
+        string.Equals(a, b, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(a.Split('-')[0], b.Split('-')[0], StringComparison.OrdinalIgnoreCase);
 
     public static string OcrStatus(Config cfg) =>
-        $"OCR languages installed: {string.Join(", ", OcrLanguages.Value)}; ocrLang={cfg.OcrLang}" +
-        (cfg.OcrLang == "auto" && EnglishOcr() == null ? " (no English OCR pack: Latin text is read by the user's language engine only)" : "");
+        $"OCR languages installed: {(OcrLanguages.Value.Length > 0 ? string.Join(", ", OcrLanguages.Value) : "none")} " +
+        $"(user: {UserOcrLanguage.Value ?? "none"}); ocrLang={cfg.OcrLang}" +
+        (OcrLanguages.Value.Length == 0 ? " (no recognizer installed: OCR unavailable)" : cfg.OcrLang == "auto" && OcrLanguages.Value.Length < 2 ? " (one recognizer: no second reading)" : "");
 
-    private static bool LooksLatin(string s)
+    /// <summary>The script a recognizer language writes in (ISO 15924), by its primary subtag.</summary>
+    private static string ScriptOfLang(string tag)
     {
-        int letters = s.Count(c => !char.IsWhiteSpace(c));
-        int cjk = s.Count(c => c >= 0x3000);
-        return letters > 0 && cjk * 10 < letters * 3;   // under 30 % CJK
+        string p = tag.Split('-')[0].ToLowerInvariant();
+        if (tag.Contains("Cyrl", StringComparison.OrdinalIgnoreCase)) return "Cyrl";
+        return p switch
+        {
+            "ja" => "Jpan", "ko" => "Kore", "zh" => "Hani",
+            "ru" or "uk" or "bg" or "sr" or "be" or "mk" or "kk" => "Cyrl",
+            "el" => "Grek", "ar" or "fa" or "ur" => "Arab", "he" => "Hebr", "th" => "Thai", "hi" => "Deva",
+            _ => "Latn",
+        };
     }
 
-    /// <summary>OCR lines of a window as (x, y, text, language used). Benchmark T05 (Qwen3-8B):
-    /// the Japanese engine read the code "FJ-3828" as "F ] - 3828". In "auto" mode a second
-    /// en-US pass replaces the Latin-looking lines when the en-US pack is installed.</summary>
+    /// <summary>The script of an OCR line: kana means Japanese, hangul Korean, other ideographs Han;
+    /// otherwise the script most of its letters are in (Latin when none stands out).</summary>
+    private static string ScriptOfLine(string s)
+    {
+        if (s.Any(c => c is >= '\u3040' and <= '\u30FF')) return "Jpan";
+        if (s.Any(c => c is >= '\uAC00' and <= '\uD7AF' or >= '\u1100' and <= '\u11FF' or >= '\u3130' and <= '\u318F')) return "Kore";
+        int han = s.Count(c => c is >= '\u4E00' and <= '\u9FFF' or >= '\u3400' and <= '\u4DBF');
+        int letters = s.Count(char.IsLetter);
+        if (letters == 0) return "Latn";
+        if (han * 10 >= letters * 3) return "Hani";
+        foreach (var (sc, lo, hi) in new[] { ("Cyrl", '\u0400', '\u04FF'), ("Grek", '\u0370', '\u03FF'), ("Arab", '\u0600', '\u06FF'),
+                                             ("Hebr", '\u0590', '\u05FF'), ("Thai", '\u0E00', '\u0E7F'), ("Deva", '\u0900', '\u097F') })
+            if (s.Count(c => c >= lo && c <= hi) * 2 > letters) return sc;
+        return "Latn";
+    }
+
+    private static bool Fits(string lang, string script)
+    {
+        string ls = ScriptOfLang(lang);
+        return ls == script || (script == "Hani" && ls is "Jpan" or "Kore");   // Japanese and Korean engines read kanji/hanja
+    }
+
+    /// <summary>Share of a line's letters in a script only one recognizer family writes (kana, hangul,
+    /// Cyrillic ...): high means the recognizer read text of its own kind, not a misread of another script.</summary>
+    private static bool OwnScript(string lang, string s)
+    {
+        string ls = ScriptOfLang(lang);
+        if (ls is "Latn" or "Hani") return false;
+        int letters = s.Count(char.IsLetter);
+        return letters > 0 && ScriptOfLine(s) == ls && s.Count(c => ScriptOfLine(c.ToString()) == ls) * 10 >= letters * 3;
+    }
+    /// <summary>A slashed zero (common in UI and code fonts) inside a token with digits is read as Ø/ø.</summary>
+    private static string FixZero(string s) =>
+        string.Join(' ', s.Split(' ').Select(t => t.Any(char.IsAsciiDigit) ? t.Replace('Ø', '0').Replace('ø', '0') : t));
+
+    /// <summary>A visible sign of a misread in a Latin line: a character from another script or a
+    /// full-width form ("] W" from a recognizer for another script, "「"), a stray symbol ("81<"), or a
+    /// lowercase letter inside a token with digits ("52e2", "vz-6075"). Accented Latin letters are not defects.
+    /// No rule for other scripts (a line in them is never re-read).</summary>
+    private static bool Defect(string s, string script) =>
+        script == "Latn" &&
+        (s.Any(c => c >= '\u0250' || "[]<>{}|'`".Contains(c)) ||
+         s.Split(' ', StringSplitOptions.RemoveEmptyEntries).Any(t => t.Any(char.IsDigit) && t.Any(char.IsLower)));
+
+    /// <summary>OCR lines of a window as (x, y, text, language used). See RESULTS.md (rounds 2 and 3):
+    /// the Japanese engine reads "JW-6947" as "] W -6947", the en-US engine "VZ-6075" as "vz-6075";
+    /// a fixed preference for either would suit only one kind of PC.</summary>
     private List<(int X, int Y, string Text, string? Lang)> ReadOcr(long hwnd)
     {
+        var cache = new Dictionary<string, List<(int, int, string, string?)>>();
         List<(int, int, string, string?)> Pass(string? lang)
         {
+            string key = lang ?? "";
+            if (cache.TryGetValue(key, out var hit)) return hit;
             var req = new JsonObject { ["action"] = "look", ["window"] = hwnd.ToString(), ["ocr"] = true, ["elements"] = 0, ["windows"] = 0, ["maxLines"] = 60 };
             if (lang != null) req["lang"] = lang;
             var res = new List<(int, int, string, string?)>();
@@ -61,28 +143,43 @@ internal sealed class Tools
                     if (xy.Length == 2 && int.TryParse(xy[0], out int x) && int.TryParse(xy[1], out int y))
                         res.Add((x, y, s[(sp + 1)..].Trim(), lang));
                 }
-            return res;
+            return cache[key] = res;
         }
+        (int, int, string, string?) Clean((int, int, string, string?) l, string script) =>
+            script == "Latn" ? (l.Item1, l.Item2, FixZero(l.Item3), l.Item4) : l;
+
         if (_cfg.OcrLang != "auto") return Pass(_cfg.OcrLang);
-        var first = Pass(null);
-        string? en = EnglishOcr();
-        bool userIsEnglish = OcrLanguages.Value.FirstOrDefault()?.StartsWith("en", StringComparison.OrdinalIgnoreCase) == true;
-        if (en == null || userIsEnglish || !first.Any(l => LooksLatin(l.Item3))) return first;
-        var second = Pass(en);
-        var merged = new List<(int, int, string, string?)>();
-        foreach (var l in first)
-        {
-            if (LooksLatin(l.Item3))
+        var inst = OcrLanguages.Value; string? user = UserOcrLanguage.Value;
+        if (inst.Length == 0) return Pass(null);
+        // One pass per script among the installed recognizers (the user's first; at most 3). A recognizer
+        // for one script does not even find lines of another (en-US drops Japanese), so the user's pass
+        // alone cannot locate every line.
+        var order = inst.OrderBy(l => l == user ? 0 : 1).ToList();
+        var reps = order.GroupBy(ScriptOfLang).Select(g => g.First()).Take(3).ToList();
+        var groups = new List<List<(int, int, string, string?)>>();
+        foreach (var lang in reps)
+            foreach (var r in Pass(lang))
             {
-                var m = second.Where(s => Math.Abs(s.Item2 - l.Item2) <= 10 && Math.Abs(s.Item1 - l.Item1) <= 60)
-                              .OrderBy(s => Math.Abs(s.Item2 - l.Item2) + Math.Abs(s.Item1 - l.Item1)).FirstOrDefault();
-                if (m.Item3 != null) { merged.Add(m); continue; }
+                var g = groups.FirstOrDefault(g => Math.Abs(g[0].Item2 - r.Item2) <= 10 && Math.Abs(g[0].Item1 - r.Item1) <= 60);
+                if (g == null) groups.Add(new() { r }); else g.Add(r);
             }
-            merged.Add(l);
+        // For each line keep the best reading: text in a recognizer's own script (hangul by ko, kana by
+        // ja ...) first; then no visible defect; then read by a recognizer that fits the text's script
+        // (Latin text by a Latin-script recognizer); then the user's recognizer.
+        var result = new List<(int, int, string, string?)>();
+        foreach (var g in groups)
+        {
+            var best = g.Select(r => (r, s: ScriptOfLine(r.Item3)))
+                        .Select(x => (r: Clean(x.r, x.s), x.s))
+                        .OrderBy(x => OwnScript(x.r.Item4!, x.r.Item3) ? 0 : 1)
+                        .ThenBy(x => Defect(x.r.Item3, x.s) ? 1 : 0)
+                        .ThenBy(x => Fits(x.r.Item4!, x.s) ? 0 : 1)
+                        .ThenBy(x => order.IndexOf(x.r.Item4!))
+                        .First().r;
+            result.Add(best);
         }
-        return merged;
-    }
-    private readonly Dictionary<int, Item> _items = new();
+        return result.OrderBy(r => r.Item2).ThenBy(r => r.Item1).ToList();
+    }    private readonly Dictionary<int, Item> _items = new();
     private readonly Dictionary<string, long> _windows = new(StringComparer.OrdinalIgnoreCase);
 
     public Tools(Config cfg)

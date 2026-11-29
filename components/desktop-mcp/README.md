@@ -61,10 +61,17 @@ The server therefore limits what a misled model can do:
 
 `logFile` (or `DESKTOP_MCP_LOG`) gets one JSON line per tool call: tool, arguments, ok, milliseconds, characters returned, image bytes.
 
-`ocrLang`: `"auto"` (default) reads with the user's language and, when the en-US OCR pack is installed, re-reads
-Latin-looking lines with en-US (a Japanese recognizer misreads Latin text such as codes). Or a tag (`"en-US"`, `"ja"`)
-for one pass. The server prints the installed OCR languages to stderr at start. Install en-US (administrator):
-`Add-WindowsCapability -Online -Name "Language.OCR~~~en-US~0.0.1.0"`.
+`ocrLang`: `"auto"` (default) is language-neutral; no language is preferred in the code. The window is read once per
+script among the installed Windows OCR recognizers (the user's first, at most 3 passes). For each line the reading
+wins that is (1) text in a recognizer's own script (kana by `ja`, hangul by `ko` …), else (2) without a visible defect
+(stray symbols, characters of another script, a lowercase letter inside a token with digits), else (3) read by a
+recognizer that fits the text's script (Latin by a Latin-script one), else (4) the user's. A slashed zero read as
+`Ø`/`ø` inside a number becomes `0`. With one recognizer installed this is one plain pass, so an English-only PC
+reads with en-US and a Japanese-only PC with ja. Or set a tag (`"en-US"`, `"ja"`) for one pass with that recognizer.
+The server prints the installed recognizers and the user's one to stderr at start. A missing recognizer is installed
+by an administrator, e.g. `Add-WindowsCapability -Online -Name "Language.OCR~~~en-US~0.0.1.0"`.
+For tests, `DESKTOP_MCP_OCR_LANGS` (`"en-US,ja"`) limits the recognizers used and `DESKTOP_MCP_OCR_USER` sets the
+user's one, to simulate another PC.
 
 Perception rules for weak models (from the benchmark): a label that only names a field is folded into the field; a
 combo box is set by clicking the entry in its list; the window's own title-bar close button and a combo box's
