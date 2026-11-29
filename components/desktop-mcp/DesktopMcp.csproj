@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- MCP (stdio) front end for desktop-agent: any MCP client (OpenCode, Claude Code,
+         local-LLM harnesses) gets numbered-element perception and guarded actions.
+         It holds no GUI logic of its own: every action goes to the desktop-agent server. -->
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>desktop-mcp</AssemblyName>
+    <RootNamespace>DesktopMcp</RootNamespace>
+    <UseWindowsForms>false</UseWindowsForms>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <Version>0.1.0</Version>
+    <Description>MCP server for desktop-agent (Agent Hands Kit): text-first, numbered screen items, guarded actions.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- the benchmark (its own projects and scripts) is not part of the server -->
+    <Compile Remove="bench\**" />
+    <None Remove="bench\**" />
+  </ItemGroup>
+
+</Project>
