@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Agent Hands Kit — AIエージェントに、手足と目を。</title>
-<meta name="description" content="WindowsのデスクトップGUI操作、制作アプリのヘッドレス実行、AI同士の連携を実現する実運用ツール群。無料・オープンソース（MIT）。">
+<title>Agent Hands Kit — Hands and eyes for AI agents.</title>
+<meta name="description" content="A production-proven toolkit that lets AI agents operate a Windows desktop GUI, run creative apps headlessly, and hand work to each other. Free and open source (MIT).">
 <style>
   :root{
     --bg:#0b0e14; --surface:#12161f; --surface2:#171c28; --border:#232a3a;
@@ -14,7 +14,7 @@
   *{box-sizing:border-box}
   html{scroll-behavior:smooth}
   body{margin:0;background:var(--bg);color:var(--text);
-    font-family:"Segoe UI","Hiragino Kaku Gothic ProN","Yu Gothic UI",Meiryo,system-ui,sans-serif;
+    font-family:"Segoe UI",system-ui,-apple-system,sans-serif;
     line-height:1.75;font-size:16px}
   a{color:var(--accent);text-decoration:none}
   a:hover{text-decoration:underline}
@@ -75,127 +75,126 @@
   <div class="wrap nav">
     <a class="brand" href="./">Agent Hands Kit</a>
     <span class="sp"></span>
-    <a class="nl" href="#tools">構成</a>
-    <a class="nl" href="#example">実例</a>
-    <a class="nl" href="setup.html">導入ガイド</a>
-    <a class="nl" href="#start">使い方</a>
-    <a class="nl" href="#safety">安全設計</a>
-    <a class="nl" href="#compare">比較</a>
-    <a class="nl" href="en.html">English</a>
+    <a class="nl" href="#tools">Components</a>
+    <a class="nl" href="#example">In practice</a>
+    <a class="nl" href="setup.html">Setup guide</a>
+    <a class="nl" href="#start">Get started</a>
+    <a class="nl" href="#safety">Safety</a>
+    <a class="nl" href="#compare">Compare</a>
     <a class="nl" href="https://github.com/thanatos333/agent-hands-kit">GitHub</a>
   </div>
 </header>
 
 <div class="wrap">
   <div class="hero">
-    <h1>AIエージェントに、手足と目を。</h1>
-    <p class="lead">クラウドAIの実行環境には、外から直接つなぐ入り口がありません。Agent Hands Kit は発想を変え、<b>人間用の入り口（デスクトップGUI・チャット・共有フォルダ）をAIが使える手足でそのまま使う</b>ための、実運用で鍛えたツール群です。</p>
+    <h1>Hands and eyes for AI agents.</h1>
+    <p class="lead">A cloud AI's sandbox has no inbound door — nothing can connect to it directly. Agent Hands Kit flips the approach: <b>let agents use the human entrances (the desktop GUI, chat boxes, shared folders) with hands of their own</b>. A toolkit hardened in daily production use.</p>
     <div class="cta">
-      <a class="btn primary" href="https://github.com/thanatos333/agent-hands-kit">GitHub で見る</a>
-      <a class="btn" href="https://github.com/sponsors/thanatos333">♥ 支援する</a>
+      <a class="btn primary" href="https://github.com/thanatos333/agent-hands-kit">View on GitHub</a>
+      <a class="btn" href="https://github.com/sponsors/thanatos333">♥ Sponsor</a>
     </div>
     <div class="badges">
-      <span class="badge">無料・オープンソース</span>
+      <span class="badge">Free &amp; open source</span>
       <span class="badge">MIT License</span>
       <span class="badge">Windows 10 / 11</span>
-      <span class="badge">実運用で検証済み</span>
+      <span class="badge">Battle-tested in production</span>
     </div>
   </div>
 
   <section id="pillars">
-    <h2>3つの柱</h2>
-    <p class="sub">バラバラの小道具ではなく、「見て・操作し・受け渡す」ための一式です。</p>
+    <h2>Three pillars</h2>
+    <p class="sub">Not a pile of scripts — one kit for seeing, acting, and handing over work.</p>
     <div class="cards">
       <div class="card">
         <span class="tag">Desktop Agent</span>
-        <h3>GUIの手足</h3>
-        <p>Windowsの対話デスクトップを「見て→要素を指定して操作する」常駐エージェント。UI Automation のスナップショット（差分・刈り込みでトークン節約）、スクリーンショット、貼り付け／打鍵の二方式入力。裏側APIの無いアプリまで操作できます。</p>
+        <h3>GUI hands</h3>
+        <p>A resident agent that sees the Windows desktop and acts on elements: UI Automation snapshots (diffed and pruned to save tokens), screenshots, and two input modes — clipboard paste and keystrokes. It can drive apps that have no API at all.</p>
       </div>
       <div class="card">
         <span class="tag">App Wrappers</span>
-        <h3>制作アプリの実行腕</h3>
-        <p>Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice をヘッドレスにスクリプト実行するラッパー群。成否は終了コードでなく「宣言した成果物ができたか」で判定します。画像の目視確認を軽くする <code>img-peek</code> 付き。</p>
+        <h3>Arms for creative apps</h3>
+        <p>Headless script runners for Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice. Success is judged by the declared output artifacts, not by exit codes. Includes <code>img-peek</code> for cheap visual checks.</p>
       </div>
       <div class="card">
         <span class="tag">Tools &amp; Patterns</span>
-        <h3>連携と委任の型</h3>
-        <p>PowerShell道具12本（委任・ジョブ管理・ロック・Web読み・文書抽出ほか）、共有フォルダを指示と成果物の受け渡し場所にする「ファイル郵便ポスト」、長い作業を別AIへ渡す「委任ハーネス」の設計パターン。</p>
+        <h3>Handoffs and delegation</h3>
+        <p>Twelve PowerShell tools (delegation, job control, locking, web reading, document extraction, and more), a file-mailbox pattern that turns a shared folder into the handoff point, and a delegation harness pattern for passing long tasks to another AI.</p>
       </div>
     </div>
   </section>
 
   <section id="tools">
-    <h2>構成</h2>
-    <p class="sub">リポジトリの <code>components/</code> 配下に、部品ごとに分かれています。</p>
+    <h2>Components</h2>
+    <p class="sub">Organized by part under <code>components/</code> in the repository.</p>
     <table>
-      <tr><th style="width:30%">部品</th><th>内容</th></tr>
-      <tr><td><code>desktop-agent/</code></td><td class="c">C# / .NET デスクトップGUIエージェント本体＋詳細README＋素通しクライアント <code>desktop.ps1</code>。localhost＋トークン認証のみ</td></tr>
-      <tr><td><code>app-wrappers/</code></td><td class="c">制作アプリのバッチ実行ラッパー7本（Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice / img-peek）</td></tr>
-      <tr><td><code>powershell-tools/</code></td><td class="c">委任・ジョブ・ロック・Web読み・全文検索・自己スケジュール等の道具12本</td></tr>
-      <tr><td><code>voicevox-harness/</code></td><td class="c">VOICEVOXをGUIなし（エンジンAPI）で操作する音声合成ハーネス。アクセント/ピッチ計画の表示と、出力WAVのF0実測検証付き</td></tr>
-      <tr><td><code>notification-watcher/</code></td><td class="c">Windows通知をイベント入口にする補助ツール</td></tr>
-      <tr><td><code>patterns/ ・ mailbox/</code></td><td class="c">委任ハーネスの設計パターンと、ファイル郵便ポストの設計・テンプレート</td></tr>
+      <tr><th style="width:30%">Part</th><th>Contents</th></tr>
+      <tr><td><code>desktop-agent/</code></td><td class="c">The C# / .NET desktop GUI agent, its detailed README, and the thin client <code>desktop.ps1</code>. Localhost + token auth only</td></tr>
+      <tr><td><code>app-wrappers/</code></td><td class="c">Seven batch wrappers (Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice / img-peek)</td></tr>
+      <tr><td><code>powershell-tools/</code></td><td class="c">Twelve tools: delegation, jobs, locking, web reading, full-text search, self-scheduling, and more</td></tr>
+      <tr><td><code>voicevox-harness/</code></td><td class="c">Drives the VOICEVOX speech engine through its API (no GUI): accent/pitch plan display plus F0-measured verification of the output</td></tr>
+      <tr><td><code>notification-watcher/</code></td><td class="c">Turns Windows notifications into an event source for agents</td></tr>
+      <tr><td><code>patterns/ · mailbox/</code></td><td class="c">The delegation harness pattern, plus the file-mailbox design and templates</td></tr>
     </table>
   </section>
 
   <section id="example">
-    <h2>実例：デモ動画の制作、全部AIで</h2>
-    <p class="sub">オープンソースCAD「SolidCraft」のデモ動画は、撮影からナレーション付けまで、すべてAIエージェントがこのキットの道具で実行しました。</p>
+    <h2>In practice: a demo video, made entirely by AI</h2>
+    <p class="sub">This demo video for the open-source CAD "SolidCraft" was produced end to end by AI agents using this kit — from screen recording to narration.</p>
     <div style="display:flex;gap:12px;flex-wrap:wrap">
-      <img src="assets/example-hinge.jpg" alt="AIエージェントがSolidCraftでモデリングした蝶番" style="flex:1 1 320px;min-width:280px;width:100%;border-radius:10px;border:1px solid rgba(128,128,128,.35)">
-      <div style="flex:1 1 320px;min-width:280px;width:100%"><div style="position:relative;padding-top:56.25%;border-radius:10px;overflow:hidden;border:1px solid rgba(128,128,128,.35)"><iframe src="https://www.youtube-nocookie.com/embed/olbPBROgM3w" title="実例動画：AIがCADを操作し、VOICEVOXナレーションまで自動生成" loading="lazy" allowfullscreen style="position:absolute;top:0;left:0;width:100%;height:100%;border:0"></iframe></div></div>
+      <img src="assets/example-hinge.jpg" alt="A hinge modeled in SolidCraft by an AI agent" style="flex:1 1 320px;min-width:280px;width:100%;border-radius:10px;border:1px solid rgba(128,128,128,.35)">
+      <div style="flex:1 1 320px;min-width:280px;width:100%"><div style="position:relative;padding-top:56.25%;border-radius:10px;overflow:hidden;border:1px solid rgba(128,128,128,.35)"><iframe src="https://www.youtube-nocookie.com/embed/olbPBROgM3w" title="Demo video: an AI operates CAD and generates the VOICEVOX narration" loading="lazy" allowfullscreen style="position:absolute;top:0;left:0;width:100%;height:100%;border:0"></iframe></div></div>
     </div>
     <ul class="principles" style="margin-top:16px">
-      <li><b>撮影</b> <span>— デスクトップエージェントが SolidCraft を操作する AI（Claude）の作業を画面録画。蝶番のモデリング、回転ジョイントの確認、図面作成までを収録し、テロップを付けて編集。</span></li>
-      <li><b>ナレーション</b> <span>— <code>voicevox-harness</code>（vv-say）が VOICEVOX を GUI なしで操作し、テロップの内容に合わせた解説音声をシーンごとに生成。出力は F0 実測で検証済み。</span></li>
-      <li><b>完成</b> <span>— 解説音声をシーンの開始位置に合わせて合成し、ナレーション入りの動画として完成。原稿作成も含め、人の手は指示だけです。</span></li>
+      <li><b>Recording</b> <span>— The desktop agent screen-recorded another AI (Claude) operating SolidCraft: modeling a hinge, checking its revolute joint, and creating the drawing. Captions were added in editing.</span></li>
+      <li><b>Narration</b> <span>— The <code>voicevox-harness</code> (vv-say) drove VOICEVOX without its GUI and generated scene-by-scene commentary matched to the captions, verified by measuring the output's F0 contour.</span></li>
+      <li><b>Assembly</b> <span>— The narration was placed at each scene's start and mixed into the final video. Scriptwriting included — the only human input was the instructions.</span></li>
     </ul>
   </section>
 
   <section id="start">
-    <h2>使い方</h2>
-    <p class="sub">前提は Windows 10/11、.NET 10 SDK、PowerShell 5.1 以降です。</p>
+    <h2>Get started</h2>
+    <p class="sub">Requires Windows 10/11, the .NET 10 SDK, and PowerShell 5.1+.</p>
     <pre><code>git clone https://github.com/thanatos333/agent-hands-kit.git
 
-# Desktop Agent のビルドと配置（単一ファイル exe）
+# Build and deploy the Desktop Agent (single-file exe)
 dotnet publish components/desktop-agent -c Release -o $env:USERPROFILE\tools\desktop-agent</code></pre>
-    <p style="color:var(--muted)">トークンの生成、常駐タスクの登録、道具の配置先などの詳しい手順は、リポジトリ内の <a href="https://github.com/thanatos333/agent-hands-kit">README</a> と各部品のドキュメントにあります。任意で Tailscale 等のプライベートネットワーク（クラウドAI⇔PCの接続）、Google Drive 等の共有ストレージ（郵便ポスト）を組み合わせます。</p>
-    <p><a class="btn primary" href="setup.html">導入ガイドを見る（初心者向け・3つの方法）</a></p>
-    <p style="color:var(--muted)">AIに任せる方法（リンクを貼って「これを適用して」で完了）、チャットAIに教わる方法、手順どおりの手動セットアップまで、図解付きで丁寧に解説しています。</p>
+    <p style="color:var(--muted)">Token generation, the resident-task setup, and tool placement are covered in the repository <a href="https://github.com/thanatos333/agent-hands-kit">README</a> and each component's docs. Optionally combine with a private network such as Tailscale (cloud AI ⇔ PC) and shared storage such as Google Drive (the mailbox).</p>
+    <p><a class="btn primary" href="setup.html">Read the setup guide (beginner-friendly, 3 ways)</a></p>
+    <p style="color:var(--muted)">Let an AI agent do it for you, let a chat AI coach you step by step, or follow the full manual setup — with diagrams and copy-paste prompts.</p>
   </section>
 
   <section id="safety">
-    <h2>安全設計</h2>
-    <p class="sub">強い権限を持つ道具だからこそ、境界を先に決めてあります。詳細はリポジトリの <code>SECURITY.md</code> へ。</p>
+    <h2>Safety by design</h2>
+    <p class="sub">These tools hold strong privileges, so the boundaries are decided up front. See <code>SECURITY.md</code> in the repository for the full text.</p>
     <ul class="principles">
-      <li><b>外に開かない</b> <span>— Desktop Agent は 127.0.0.1 のみで待ち受け、トークン認証必須。トークンは利用者本人のみ読める場所に置く。</span></li>
-      <li><b>確認は要所だけ</b> <span>— 送信先とフォアグラウンドの確認（前1回）と、実行後の表示確認（1回）に絞る設計。速度と安全の両立を実運用で調整した結果です。</span></li>
-      <li><b>結果はマーカーで判定</b> <span>— 出力本文ではなく最終行の <code>*_OK</code> / <code>*_FAILED</code> で成否を機械判定し、長い出力はファイルへ逃がす。</span></li>
-      <li><b>自分のPCを、自分のAIに</b> <span>— 他人のPCの操作や、規約に反する自動化のための道具ではありません。</span></li>
+      <li><b>Never exposed</b> <span>— the Desktop Agent listens on 127.0.0.1 only and requires a token, stored where only you can read it.</span></li>
+      <li><b>Checks only where they matter</b> <span>— verify the destination and foreground once before sending, and the result once after. Tuned in production to balance speed and safety.</span></li>
+      <li><b>Machine-checkable results</b> <span>— success is judged by a final-line <code>*_OK</code> / <code>*_FAILED</code> marker, not by prose; long output is spilled to files.</span></li>
+      <li><b>Your PC, your AI</b> <span>— not a tool for operating someone else's machine, or for automation that breaks a service's terms.</span></li>
     </ul>
   </section>
 
   <section id="compare">
-    <h2>CLI-Anything との違い</h2>
-    <p class="sub">「AIエージェントにアプリを使わせる」道具には、香港大学の <a href="https://github.com/HKUDS/CLI-Anything">CLI-Anything</a> という大きな先行プロジェクトがあります。目的は同じでも、攻め方が逆です。</p>
+    <h2>How it differs from CLI-Anything</h2>
+    <p class="sub">The big prior project in this space is <a href="https://github.com/HKUDS/CLI-Anything">CLI-Anything</a> (University of Hong Kong). Same goal — letting AI agents use real apps — but the opposite approach.</p>
     <table>
       <tr><th style="width:20%"></th><th style="width:40%">Agent Hands Kit</th><th>CLI-Anything</th></tr>
-      <tr><td><b>攻め方</b></td><td>人間用の表側（デスクトップGUI）をそのまま操作する。スクリプト実行できるアプリにはラッパーも併用</td><td class="c">アプリの裏側（スクリプト基盤・内部API）に接続する CLI を自動生成する</td></tr>
-      <tr><td><b>操作できる範囲</b></td><td>GUI さえあれば何でも。裏側に API の無いアプリや Web サービスも対象</td><td class="c">スクリプト基盤や API のあるアプリだけ（無いアプリは包めない）</td></tr>
-      <tr><td><b>実行環境</b></td><td>Windows ネイティブ。PowerShell と単一ファイル exe だけ</td><td class="c">Python ＋生成ハーネス一式。Windows では Git Bash / WSL が必要</td></tr>
-      <tr><td><b>自由度</b></td><td>スクリプトを丸ごと書けるので、上限はアプリの全機能そのもの</td><td class="c">あらかじめ用意されたコマンドの範囲内</td></tr>
-      <tr><td><b>重さ</b></td><td>.ps1 1枚＋exe 1個。依存ほぼゼロ、壊れても自分で直せる</td><td class="c">状態管理・REPL・テスト基盤込みの分、仕組みは大きい</td></tr>
-      <tr><td><b>強み</b></td><td>GUI しかないアプリを触れること、軽さ、自由度</td><td class="c">対応アプリの多さ（40+）、テスト済みコマンドの再現性</td></tr>
+      <tr><td><b>Approach</b></td><td>Operates the human-facing side — the desktop GUI — directly, with script wrappers where an app offers them</td><td class="c">Auto-generates a CLI that connects to the app's back end (scripting engine / internal API)</td></tr>
+      <tr><td><b>Coverage</b></td><td>Anything with a GUI, including apps and web services with no back-end API at all</td><td class="c">Only apps that have a scriptable back end or an API</td></tr>
+      <tr><td><b>Runtime</b></td><td>Windows-native: PowerShell plus a single-file exe</td><td class="c">Python plus a generated harness; on Windows it needs Git Bash / WSL</td></tr>
+      <tr><td><b>Freedom</b></td><td>You write whole scripts, so the ceiling is the app's full capability</td><td class="c">Limited to the commands the harness provides</td></tr>
+      <tr><td><b>Footprint</b></td><td>One .ps1 file and one exe; near-zero dependencies, and you can fix it yourself</td><td class="c">State management, a REPL and a test suite — a bigger machine</td></tr>
+      <tr><td><b>Strength</b></td><td>GUI-only apps, lightness, freedom</td><td class="c">Breadth (40+ prebuilt harnesses) and tested, reproducible commands</td></tr>
     </table>
-    <p style="color:var(--muted)">対応表とテストが揃った定型運用なら CLI-Anything も良い選択です。Windows で、画面しかないアプリまで含めて軽く・自由に使いたいなら Agent Hands Kit をどうぞ。</p>
+    <p style="color:var(--muted)">For standardized, repeatable operations on supported apps, CLI-Anything is a solid choice. If you want to drive everything on Windows — including GUI-only apps — lightly and freely, take Agent Hands Kit.</p>
   </section>
 
   <section id="support">
     <div class="support">
-      <h2 style="margin-bottom:4px">無料で公開しています</h2>
-      <p>ライセンスは MIT、販売はしません。役に立ったら、GitHub Sponsors または Polar のチップ（金額自由）からの支援（お布施）が励みになります。<br>保守はベストエフォートで、動作保証はありません。</p>
+      <h2 style="margin-bottom:4px">Free, and staying free</h2>
+      <p>MIT licensed; it will not be sold. If it helps you, a GitHub Sponsors tip — or a pay-what-you-want tip via Polar — keeps it going.<br>Maintained best-effort, with no warranty.</p>
       <a class="btn primary" href="https://github.com/sponsors/thanatos333">♥ GitHub Sponsors</a>
-      <a class="btn" href="https://buy.polar.sh/polar_cl_BOe4K4TOobTs8OMsZXgl50XUbXUyXalCr0nxV3jPbbm">♥ Polar でチップ</a>
+      <a class="btn" href="https://buy.polar.sh/polar_cl_BOe4K4TOobTs8OMsZXgl50XUbXUyXalCr0nxV3jPbbm">♥ Tip via Polar</a>
     </div>
   </section>
 </div>
@@ -206,7 +205,6 @@ dotnet publish components/desktop-agent -c Release -o $env:USERPROFILE\tools\des
     <span>MIT License</span>
     <span style="flex:1"></span>
     <a href="https://github.com/thanatos333/agent-hands-kit">GitHub</a>
-    <a href="en.html">English</a>
   </div>
 </footer>
 </body>

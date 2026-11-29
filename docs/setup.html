@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>導入ガイド — Agent Hands Kit</title>
-<meta name="description" content="Agent Hands Kit の導入手順を、AI初心者にもわかるように3つの方法（AIに任せる／チャットAIに教わる／自分で入れる）で丁寧に解説します。">
+<title>Setup Guide — Agent Hands Kit</title>
+<meta name="description" content="How to install Agent Hands Kit on a Windows PC, explained for AI beginners: let an AI do it, let a chat AI coach you, or follow the manual steps.">
 <style>
   :root{
     --bg:#0b0e14; --surface:#12161f; --surface2:#171c28; --border:#232a3a;
@@ -87,176 +87,174 @@
   <div class="wrap nav">
     <a class="brand" href="./">Agent Hands Kit</a>
     <span class="sp"></span>
-    <a class="nl" href="index.html#tools">構成</a>
-    <a class="nl" href="index.html#example">実例</a>
-    <a class="nl" href="setup.html">導入ガイド</a>
-    <a class="nl" href="en-setup.html">English</a>
+    <a class="nl" href="./#tools">Components</a>
+    <a class="nl" href="./#example">In practice</a>
+    <a class="nl" href="setup.html">Setup guide</a>
     <a class="nl" href="https://github.com/thanatos333/agent-hands-kit">GitHub</a>
   </div>
 </header>
 
 <div class="wrap">
   <section>
-    <h1>導入ガイド</h1>
-    <p class="sub">Agent Hands Kit を Windows PC に入れて、あなたのAIに「手足と目」を渡すまでの手順です。むずかしい知識はいりません。方法は3つ、行き着く先は同じです。</p>
+    <h1>Setup Guide</h1>
+    <p class="sub">How to install Agent Hands Kit on a Windows PC and hand your AI a pair of hands and eyes. No advanced knowledge needed — there are three ways in, and they all end at the same place.</p>
     <div class="flow">
-      <div class="box"><b>あなた</b><span>方法を1つ選ぶだけ</span></div>
+      <div class="box"><b>You</b><span>just pick a way</span></div>
       <div class="arr">→</div>
-      <div class="box"><b>A：AIに任せる</b><span>リンクを貼って一言</span></div>
-      <div class="box"><b>B：AIに教わる</b><span>チャットで一歩ずつ</span></div>
-      <div class="box"><b>C：自分で入れる</b><span>手順どおりに</span></div>
+      <div class="box"><b>A: Let an AI do it</b><span>paste a link, say one sentence</span></div>
+      <div class="box"><b>B: Let an AI coach you</b><span>chat, one step at a time</span></div>
+      <div class="box"><b>C: Do it yourself</b><span>follow the steps</span></div>
       <div class="arr">→</div>
-      <div class="box"><b>導入完了</b><span>AIがPCを操作できる</span></div>
+      <div class="box"><b>Done</b><span>your AI can operate the PC</span></div>
     </div>
   </section>
 
   <section id="need">
-    <h2>用意するもの</h2>
-    <p class="sub">必須は Windows PC とインターネットだけ。アプリ類は「使いたいものだけ」で大丈夫です。</p>
+    <h2>What you need</h2>
+    <p class="sub">Only a Windows PC and an internet connection are required. The apps are "install only what you want to use".</p>
     <table>
-      <tr><th style="width:32%">もの</th><th>備考</th></tr>
-      <tr><td><b>Windows 10 / 11 のPC</b></td><td class="c">必須。セットアップ時は管理者アカウントでログインしてください</td></tr>
-      <tr><td><b>インターネット接続</b></td><td class="c">キットと .NET SDK のダウンロードに使います</td></tr>
-      <tr><td><b>.NET 10 SDK</b>（無料）</td><td class="c">Desktop Agent のビルドに必要。方法AならAIが入れてくれます</td></tr>
-      <tr><td>Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice</td><td class="c">任意。AIに使わせたいアプリだけ、普通にインストールしておけばOK（場所は自動で見つけます）</td></tr>
-      <tr><td>VOICEVOX</td><td class="c">任意。音声合成ハーネスを使う場合のみ。公式サイトからインストール</td></tr>
-      <tr><td>Python 3</td><td class="c">任意。VOICEVOXハーネス用（ライブラリ2つを追加します）</td></tr>
+      <tr><th style="width:32%">Item</th><th>Notes</th></tr>
+      <tr><td><b>A Windows 10/11 PC</b></td><td class="c">Required. Be logged in as an administrator for setup.</td></tr>
+      <tr><td><b>Internet access</b></td><td class="c">To download the kit and the .NET SDK.</td></tr>
+      <tr><td><b>.NET 10 SDK</b> (free)</td><td class="c">Needed to build the Desktop Agent. With Way A, the AI installs it for you.</td></tr>
+      <tr><td>Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice</td><td class="c">Optional. Install only the apps you want the AI to run; the wrappers find them automatically.</td></tr>
+      <tr><td>VOICEVOX</td><td class="c">Optional, only for the speech harness. Install from the official VOICEVOX site.</td></tr>
+      <tr><td>Python 3</td><td class="c">Optional, for the VOICEVOX harness (plus two libraries).</td></tr>
     </table>
   </section>
 
   <section id="way-a">
-    <h2>方法A：AIに任せる（いちばん簡単）</h2>
-    <p class="sub">PC上でコマンドを実行できるAI（Claude Code、Claude のデスクトップアプリのコーディング機能、OpenAI Codex、ターミナルを使えるローカルLLM等）を持っているなら、これが最短です。PCを用意して、リンクを貼って、一言頼むだけです。</p>
-    <div class="prompt"><span class="lbl">そのままコピーしてAIに貼るだけ</span>https://github.com/thanatos333/agent-hands-kit/blob/main/SETUP.md の導入ガイドを読んで、このWindows PCに Agent Hands Kit をセットアップしてください。手順はガイドの「Way C」に従うこと。部品ごとに検証まで行い、結果行（成功は _OK で終わる行）を見せてください。Desktop Agent のスクリーンショット確認は省略しないこと。失敗したら、エラーと対処を見せてから続けてください。最後に、何がどこに入ったか短くまとめてください。</div>
-    <div class="note"><b>何が起きる？</b> AIがリポジトリを取得し、Desktop Agent をビルドして常駐タスクを登録し、道具一式を配置して、部品ごとに動作確認まで行います。あなたの作業は、見守ることと、AIから質問が来たら答えることだけです。所要時間は数分程度（初回のビルドが大半）です。</div>
+    <h2>Way A — Let an AI agent do it (easiest)</h2>
+    <p class="sub">If you have an AI that can run commands on your PC — Claude Code, the Claude desktop app's coding features, OpenAI Codex, or a local LLM with shell access — this is the shortest path. Prepare the PC, paste the link, and say one sentence.</p>
+    <div class="prompt"><span class="lbl">COPY, PASTE, DONE</span>Read the setup guide at https://github.com/thanatos333/agent-hands-kit/blob/main/SETUP.md and set up Agent Hands Kit on this Windows PC, following "Way C" in that guide. Rules: work step by step; after each component, run its verification check and show me the result line (success lines end with _OK). Do not skip the Desktop Agent screenshot test. If a step fails, show me the error and your fix before continuing. When everything is done, give me a short summary of what is installed and where.</div>
+    <div class="note"><b>What happens next?</b> The AI fetches the repository, builds the Desktop Agent, registers its startup task, places the tools, and verifies each part. Your job is only to watch and answer if it asks something. Expect a few minutes, most of it the first build.</div>
   </section>
 
   <section id="way-b">
-    <h2>方法B：チャットAIに先生役を頼む</h2>
-    <p class="sub">ChatGPT、Gemini、Copilot、Claude の通常チャットなど、<b>チャット専用のAIはあなたのPCを直接触れません</b>。でも「先生役」としては優秀です。あなたが手を動かし、AIが次の一手を教えてくれます。</p>
-    <div class="prompt"><span class="lbl">最初にこの文を貼る</span>あなたは私のセットアップの先生です。このガイドを読んでください：
+    <h2>Way B — A chat AI as your coach</h2>
+    <p class="sub">Chat-only AIs (ChatGPT, Gemini, Copilot, Claude in a normal chat) <b>cannot touch your PC</b> — but they make excellent coaches. You do the clicking; the AI tells you the next move.</p>
+    <div class="prompt"><span class="lbl">PASTE THIS FIRST</span>You are my setup coach. Read this guide:
 https://github.com/thanatos333/agent-hands-kit/blob/main/SETUP.md
-私は Windows PC に Agent Hands Kit を「Way C」の手順で入れます。
-一歩ずつ案内してください：やることを1つだけ具体的に伝え、私が「できた」と返事するかスクリーンショットを送るまで次に進まないでください。
-エラー文を貼ったら、専門用語なしで意味と対処を教えてください。ガイド全文を一度に出さないでください。</div>
+I will install Agent Hands Kit on my Windows PC following "Way C".
+Guide me ONE step at a time: tell me exactly what to do, wait for me to reply "done" or send a screenshot, then give me the next step. If I paste an error message, explain in plain words what it means and what to do. Do not dump the whole guide at once.</div>
     <ol class="steps" style="margin-top:18px">
-      <li><b class="t">AIの指示どおりに1つずつ進める</b><p>クリックや入力はあなたの手で行います。急がず1ステップずつで大丈夫です。</p></li>
-      <li><b class="t">詰まったらスクリーンショットを送る</b><p>画面の状態を言葉で説明するより、スクショ1枚が一番早いです。「思っていた画面と違う」ときほど送ってください。</p></li>
-      <li><b class="t">確認のたびに「最後の1行」を貼る</b><p>このキットの道具は、結果を最後の1行で返します。成功は <code>_OK</code> で終わる行、失敗は <code>_FAILED</code> と理由です。その1行をAIに貼れば、成功したかどうかを正確に判断してもらえます。</p></li>
+      <li><b class="t">Follow the AI's instructions, one at a time</b><p>You do the clicking and typing. There is no rush — one step at a time is fine.</p></li>
+      <li><b class="t">When stuck, send a screenshot</b><p>One screenshot beats a paragraph of description. Send one whenever your screen differs from what the AI expects.</p></li>
+      <li><b class="t">Paste the last line at each check</b><p>Every tool in this kit reports its verdict on the last line: success ends with <code>_OK</code>, failure contains <code>_FAILED</code> plus a reason. Paste that line to the AI and it can judge exactly what happened.</p></li>
     </ol>
   </section>
 
   <section id="way-c">
-    <h2>方法C：自分で入れる（全手順）</h2>
-    <p class="sub">使う部品だけ入れればOKです。中心は Desktop Agent で、ほかは任意・独立です。コマンドは PowerShell にそのまま貼れます。</p>
+    <h2>Way C — Manual setup (all steps)</h2>
+    <p class="sub">Install only the parts you will use. The Desktop Agent is the core; everything else is optional and independent. Commands can be pasted into PowerShell as-is.</p>
 
-    <h3>ステップ0：ファイルを手に入れる</h3>
+    <h3>Step 0 — Get the files</h3>
     <ol class="steps">
-      <li><b class="t">ダウンロードする</b><p>GitHub のリポジトリページで <b>Code → Download ZIP</b> を押し、好きな場所（例：<code>C:\agent-hands-kit</code>）に展開します。git がある人は <code>git clone https://github.com/thanatos333/agent-hands-kit.git</code> でもOKです。</p></li>
+      <li><b class="t">Download the kit</b><p>On the GitHub repository page, click <b>Code → Download ZIP</b> and unzip it anywhere (for example <code>C:\agent-hands-kit</code>). If you have git: <code>git clone https://github.com/thanatos333/agent-hands-kit.git</code> works too.</p></li>
     </ol>
 
-    <h3>ステップ1：Desktop Agent（画面を見る・操作する手足）</h3>
+    <h3>Step 1 — Desktop Agent (the hands and eyes)</h3>
     <ol class="steps">
-      <li><b class="t">.NET 10 SDK を入れる</b><p>Microsoft の公式サイトから無料で入れられます。入れたら PowerShell を開き直して <code>dotnet --version</code> と打ち、バージョンが表示されればOKです。</p></li>
-      <li><b class="t">ビルドして配置する</b><p>展開したフォルダの中で次を実行します。置き場所は <code>%USERPROFILE%\tools\desktop-agent\</code> で固定です。</p>
+      <li><b class="t">Install the .NET 10 SDK</b><p>Free from Microsoft's site. Afterwards, reopen PowerShell and run <code>dotnet --version</code> — if a version prints, you are good.</p></li>
+      <li><b class="t">Build and place the agent</b><p>Run this inside the unzipped folder. The location is fixed: <code>%USERPROFILE%\tools\desktop-agent\</code>.</p>
       <pre><code>dotnet publish components\desktop-agent -c Release -o $env:USERPROFILE\tools\desktop-agent</code></pre></li>
-      <li><b class="t">ログオン時の自動起動を登録する</b><p>タスク名は <code>AronaDesktopAgent</code> で固定してください（クライアントがこの名前を探します）。</p>
+      <li><b class="t">Register the logon task</b><p>The task name must be exactly <code>AronaDesktopAgent</code> — the client looks for that name.</p>
       <pre><code>$exe = "$env:USERPROFILE\tools\desktop-agent\desktop-agent.exe"
 $action    = New-ScheduledTaskAction -Execute $exe -Argument "serve"
 $trigger   = New-ScheduledTaskTrigger -AtLogOn
 $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
 Register-ScheduledTask -TaskName "AronaDesktopAgent" -Action $action -Trigger $trigger -Principal $principal
 Start-ScheduledTask -TaskName "AronaDesktopAgent"</code></pre>
-      <p>初回起動時に、アクセス用のトークンが自動生成されます（あなたが触る必要はありません）。タスクトレイにアイコンが出れば常駐中です。</p></li>
-      <li><b class="t">動作確認（ここだけは省略しないで）</b><p>状態表示と、試しにスクリーンショットを1枚撮ります。</p>
+      <p>On first start, the agent creates its own access token automatically — you never need to touch it. A tray icon means it is resident.</p></li>
+      <li><b class="t">Verify (do not skip this one)</b><p>Show the status, then take a test screenshot.</p>
       <pre><code>&amp; $env:USERPROFILE\tools\desktop-agent\desktop-agent.exe status
 &amp; $env:USERPROFILE\tools\desktop-agent\desktop-agent.exe screenshot --scale 0.5</code></pre>
-      <p>スクリーンショットは <code>%USERPROFILE%\tools\desktop-agent\shots\</code> に保存されます。開いて、自分の画面が写っていれば成功です。これでAIから <code>desktop.ps1</code> 経由でデスクトップを操作できるようになりました。コマンド一覧はリポジトリの <code>components/desktop-agent/README.md</code> にあります。</p></li>
+      <p>The screenshot lands in <code>%USERPROFILE%\tools\desktop-agent\shots\</code>. Open it: if it shows your desktop, the agent sees. From here, an AI can drive the desktop through <code>desktop.ps1</code>. Full command list: <code>components/desktop-agent/README.md</code> in the repository.</p></li>
     </ol>
 
-    <h3>ステップ2：PowerShell 道具群</h3>
+    <h3>Step 2 — PowerShell tools</h3>
     <ol class="steps">
-      <li><b class="t">置き場所を決めてコピーする</b><p>例として <code>C:\agent-home</code> を作り、<code>components\powershell-tools\</code> と <code>components\app-wrappers\</code> の中身を <code>C:\agent-home\tools\</code> にコピーします。</p></li>
-      <li><b class="t">環境変数 AGENT_HOME を設定する</b><p>道具たちが自分のホームとして参照する変数です。1回だけ設定します。</p>
+      <li><b class="t">Pick a home folder and copy</b><p>For example, create <code>C:\agent-home</code> and copy the contents of <code>components\powershell-tools\</code> and <code>components\app-wrappers\</code> into <code>C:\agent-home\tools\</code>.</p></li>
+      <li><b class="t">Set the AGENT_HOME variable</b><p>The tools use this as their home. Set it once:</p>
       <pre><code>[Environment]::SetEnvironmentVariable('AGENT_HOME', 'C:\agent-home', 'User')</code></pre></li>
-      <li><b class="t">新しい PowerShell で試す</b><p>ウィンドウを開き直して（変数を読み込むため）から実行します。</p>
+      <li><b class="t">Try one in a new PowerShell window</b><p>Reopen the window (so it reads the variable), then:</p>
       <pre><code>powershell -ExecutionPolicy Bypass -File C:\agent-home\tools\tool-help.ps1</code></pre>
-      <p>「スクリプトの実行が無効」と言われたら、コマンド例にある <code>-ExecutionPolicy Bypass</code> を付ければその場限りで実行できます。一覧は <code>components/powershell-tools/INDEX.md</code>。なお <code>delegate.ps1</code> など一部は作者の環境向けの作例なので、使う場合は自分の環境に合わせて調整してください。</p></li>
+      <p>If Windows says script execution is disabled, the <code>-ExecutionPolicy Bypass</code> flag in the examples handles it per run. The full list is in <code>components/powershell-tools/INDEX.md</code>. A few tools (like <code>delegate.ps1</code>) are working examples from the author's own setup — adapt them before use.</p></li>
     </ol>
 
-    <h3>ステップ3：アプリ実行ラッパー</h3>
+    <h3>Step 3 — App wrappers</h3>
     <ol class="steps">
-      <li><b class="t">設定は不要。まず画像プレビューで試す</b><p>ラッパーはアプリのインストール場所を自動で探します。まずはアプリ不要の <code>img-peek</code> で感触を掴んでください。</p>
+      <li><b class="t">No configuration — test with the image preview</b><p>Wrappers locate installed apps automatically. Start with <code>img-peek</code>, which needs no creative app:</p>
       <pre><code>powershell -ExecutionPolicy Bypass -File C:\agent-home\tools\img-peek.ps1 -Image C:\path\to\any.png
-# 最後の行が IMGPEEK_OK ... なら成功</code></pre></li>
-      <li><b class="t">使いたいアプリで実行する</b><p>例：Blender に自分のスクリプトを実行させる。</p>
+# success = the last line starts with IMGPEEK_OK</code></pre></li>
+      <li><b class="t">Run an app you installed</b><p>Example: have Blender execute your script.</p>
       <pre><code>powershell -ExecutionPolicy Bypass -File C:\agent-home\tools\blender-run.ps1 -Script C:\path\to\your_script.py</code></pre>
-      <p>成否は終了コードではなく「宣言した成果物ができたか」で判定されます。詳細は <code>components/app-wrappers/INDEX.md</code>。</p></li>
+      <p>Success is judged by the declared output files, not just the exit code. Details: <code>components/app-wrappers/INDEX.md</code>.</p></li>
     </ol>
 
-    <h3>ステップ4：VOICEVOX ハーネス（任意・音声合成）</h3>
+    <h3>Step 4 — VOICEVOX harness (optional, Japanese speech)</h3>
     <ol class="steps">
-      <li><b class="t">VOICEVOX と Python の準備</b><p>VOICEVOX を公式サイトからインストール（既定の場所でOK）。Python 3 も入れておきます。</p></li>
-      <li><b class="t">ハーネスを置いて、仮想環境を作る</b>
+      <li><b class="t">Prepare VOICEVOX and Python</b><p>Install VOICEVOX from its official site (default location is fine), and have Python 3 ready.</p></li>
+      <li><b class="t">Place the harness and create a virtual environment</b>
       <pre><code>copy components\voicevox-harness\vv_harness.py C:\agent-home\tools\
 copy components\voicevox-harness\vv-say.ps1   C:\agent-home\tools\
 cd C:\agent-home\tools
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install numpy soundfile</code></pre></li>
-      <li><b class="t">試しに喋らせる</b><p>話者 10 は「雨晴はう（ノーマル）」です。エンジンは未起動なら自動で立ち上がります。</p>
+      <li><b class="t">Make it speak</b><p>Speaker 10 is Amahare Hau (normal style). VOICEVOX speaks Japanese, so the input text is Japanese ("Nice to meet you. Can you hear my voice?"). The engine starts automatically if VOICEVOX is not running.</p>
       <pre><code>powershell -ExecutionPolicy Bypass -File C:\agent-home\tools\vv-say.ps1 -Text "はじめまして。私の声、聞こえてますか？" -Speaker 10
-# 最後の行が VV_OK &lt;wavのパス&gt; なら成功。WAV を再生して聞いてみてください</code></pre>
-      <p>合成前にアクセントとピッチの計画が表示され、出力は基本周波数（F0）の実測で検証されます。詳細は <code>components/voicevox-harness/README.md</code>。</p></li>
+# success = the last line starts with VV_OK — play the WAV and listen</code></pre>
+      <p>Before synthesising, the harness prints the accent/pitch plan; afterwards it verifies the output by measuring its pitch (F0) contour. Details: <code>components/voicevox-harness/README.md</code>.</p></li>
     </ol>
-    <div class="note"><b>通知ウォッチャー（任意）</b> — Windows の通知をAIへの合図に変える補助ツールです。ソースは <code>components/notification-watcher/</code>。初日は飛ばして問題ありません。</div>
+    <div class="note"><b>Notification watcher (optional)</b> — a helper that turns Windows notifications into events for agents. Source: <code>components/notification-watcher/</code>. Safe to skip on day one.</div>
   </section>
 
   <section id="connect">
-    <h2>AIとのつなぎ方</h2>
+    <h2>Connecting your AI</h2>
     <div class="cards">
       <div class="card">
-        <span class="tag">同じPCのAI</span>
-        <h3>そのまま使えます</h3>
-        <p>Claude Code やローカルLLMなど、同じPCで動くAIは、上記のコマンドをそのまま実行できます。各部品の README と INDEX は「AIに読ませる」前提で書かれているので、場所を教えてあげてください。</p>
+        <span class="tag">AI on the same PC</span>
+        <h3>Works as-is</h3>
+        <p>Claude Code, a local LLM, or any agent running on this PC can run the commands above directly. The component READMEs and INDEX files are written to be read by AIs — just point yours at them.</p>
       </div>
       <div class="card">
-        <span class="tag">クラウドのAI</span>
-        <h3>PCへの道が1本必要</h3>
-        <p>クラウド側のAIからは、SSH（Tailscale等のプライベートネットワーク経由）でPCに入る方法と、共有フォルダを指示と成果物の受け渡し場所にする「ファイル郵便ポスト」を組み合わせます。Desktop Agent 自体は外に公開しません（PCの中だけで待ち受けます）。設計はリポジトリの <code>mailbox/</code> と <code>patterns/</code> にあります。</p>
+        <span class="tag">AI in the cloud</span>
+        <h3>It needs one path to the PC</h3>
+        <p>Combine SSH over a private network (e.g. Tailscale) for commands with a shared folder as a "file mailbox" for instructions and results. The Desktop Agent itself is never exposed — it only ever listens inside the PC. The design lives in the repository's <code>mailbox/</code> and <code>patterns/</code>.</p>
       </div>
     </div>
   </section>
 
   <section id="check">
-    <h2>最終チェック：2分ドリル</h2>
-    <p class="sub">どの方法で入れた場合も、最後にこれだけ確認してください。</p>
+    <h2>Final check — the two-minute drill</h2>
+    <p class="sub">Whichever way you installed, finish with this.</p>
     <ul class="check">
-      <li>Desktop Agent でスクリーンショットを撮り、AIに「画面に何が写っているか」を説明させる</li>
-      <li>そのスクリーンショットを <code>img-peek.ps1</code> に渡し、最後の行が <code>IMGPEEK_OK</code> になる</li>
-      <li>（VOICEVOXを入れた場合）1文だけ合成して、最後の行が <code>VV_OK</code> になる</li>
+      <li>Take a screenshot with the Desktop Agent and have your AI describe what is on screen</li>
+      <li>Pass that screenshot to <code>img-peek.ps1</code> and confirm the last line is <code>IMGPEEK_OK ...</code></li>
+      <li>(If you installed the VOICEVOX harness) synthesize one line and confirm <code>VV_OK</code></li>
     </ul>
-    <p style="color:var(--muted)">全部通れば、あなたのAIに「目と手足」が付いた状態です。導入できると、AIがCADを操作してモデリングするようなことも可能になります（<a href="index.html#example">実例ページ</a>）。</p>
-    <img src="assets/example-hinge.jpg" alt="AIエージェントがCADを操作してモデリングした蝶番" style="width:100%;border-radius:10px;border:1px solid rgba(128,128,128,.35)">
+    <p style="color:var(--muted)">If all three pass, your AI has eyes and hands. With the kit installed, an AI can even model in a CAD app by itself — see <a href="./#example">the worked example</a>.</p>
+    <img src="assets/example-hinge.jpg" alt="A hinge modelled by an AI agent operating a CAD app" style="width:100%;border-radius:10px;border:1px solid rgba(128,128,128,.35)">
   </section>
 
   <section id="trouble">
-    <h2>困ったときは</h2>
+    <h2>Troubleshooting</h2>
     <table>
-      <tr><th style="width:34%">症状</th><th>意味と対処</th></tr>
-      <tr><td><code>dotnet</code> が見つからない</td><td class="c">.NET SDK が未インストールか、インストール前のウィンドウです。SDKを入れて、PowerShellを開き直してください</td></tr>
-      <tr><td>「スクリプトの実行が無効」と言われる</td><td class="c">実行例のように <code>-ExecutionPolicy Bypass</code> を付けるか、一度だけ <code>Set-ExecutionPolicy -Scope CurrentUser RemoteSigned</code> を実行してください</td></tr>
-      <tr><td>トークンが無い／サーバーに繋がらない</td><td class="c">Desktop Agent 本体が起動していません。<code>Start-ScheduledTask -TaskName "AronaDesktopAgent"</code> で起動してから再試行してください</td></tr>
-      <tr><td>スクリーンショットが「ロック中」で拒否される</td><td class="c">仕様です。画面ロック中や Windows の確認ダイアログ（UAC）表示中は操作を受け付けません。ロックを解除して再試行してください</td></tr>
-      <tr><td>ラッパーが <code>_FAILED</code> で終わる</td><td class="c">同じ行に理由が書いてあります（対象アプリ未インストール、ファイル不足など）。まずその理由を確認してください</td></tr>
-      <tr><td><code>VV_FAILED no python found</code></td><td class="c"><code>vv-say.ps1</code> と同じフォルダに <code>.venv</code> を作る（ステップ4）か、環境変数 <code>VV_PYTHON</code> で Python を指定してください</td></tr>
-      <tr><td><code>VV_FAILED</code>（エンジン関連）</td><td class="c">VOICEVOX が未インストールか、エンジンが起動できていません。一度 VOICEVOX を手で起動してから再試行してください</td></tr>
+      <tr><th style="width:34%">Symptom</th><th>What it means / what to do</th></tr>
+      <tr><td><code>dotnet</code> not recognized</td><td class="c">The .NET SDK is not installed, or the window predates the install. Install the SDK and open a new PowerShell window.</td></tr>
+      <tr><td>"Running scripts is disabled"</td><td class="c">Use <code>-ExecutionPolicy Bypass</code> per run (as in the examples), or run <code>Set-ExecutionPolicy -Scope CurrentUser RemoteSigned</code> once.</td></tr>
+      <tr><td>"Token file not found" / cannot reach the server</td><td class="c">The Desktop Agent is not running. Start it with <code>Start-ScheduledTask -TaskName "AronaDesktopAgent"</code> and retry.</td></tr>
+      <tr><td>Screenshot refused, mentioning a locked desktop</td><td class="c">By design: the agent refuses to operate while the screen is locked or a UAC secure desktop is showing. Unlock the PC and retry.</td></tr>
+      <tr><td>A wrapper ends with <code>_FAILED</code></td><td class="c">The reason is on that same line (missing app, file, or output). Check it first.</td></tr>
+      <tr><td><code>VV_FAILED no python found</code></td><td class="c">Create the <code>.venv</code> next to <code>vv-say.ps1</code> (Step 4), or set <code>VV_PYTHON</code> to your Python.</td></tr>
+      <tr><td><code>VV_FAILED</code> about the engine</td><td class="c">VOICEVOX is not installed, or its engine failed to start. Start VOICEVOX once by hand, then retry.</td></tr>
     </table>
   </section>
 
   <section id="safety">
-    <h2>安全について</h2>
-    <p style="color:var(--muted)">Desktop Agent は <code>127.0.0.1</code>（自分のPCの中）だけで待ち受け、利用者ごとのトークン認証が必須です。すべての操作はログに残り、トレイアイコンや <code>STOP</code> ファイルでいつでも止められます。「自分のPCを、自分のAIに」使うための道具です。詳しくはリポジトリの <code>SECURITY.md</code> を読んでください。GitHub版の詳細ガイドは <a href="https://github.com/thanatos333/agent-hands-kit/blob/main/SETUP.md">SETUP.md</a> にあります。</p>
-    <p><a class="btn primary" href="https://github.com/thanatos333/agent-hands-kit">GitHub で見る</a> <a class="btn" href="index.html">トップに戻る</a></p>
+    <h2>About safety</h2>
+    <p style="color:var(--muted)">The Desktop Agent listens only on <code>127.0.0.1</code> (inside your own PC) and requires a per-user token. Every action is logged, and it can be stopped at any time from its tray icon or with a <code>STOP</code> file. It is a tool for <b>your</b> PC and <b>your</b> AI — please read <code>SECURITY.md</code> in the repository before use. The full written guide also lives on GitHub as <a href="https://github.com/thanatos333/agent-hands-kit/blob/main/SETUP.md">SETUP.md</a>.</p>
+    <p><a class="btn primary" href="https://github.com/thanatos333/agent-hands-kit">View on GitHub</a> <a class="btn" href="./">Back to top page</a></p>
   </section>
 </div>
 
@@ -266,7 +264,6 @@ python -m venv .venv
     <span>MIT License</span>
     <span style="flex:1"></span>
     <a href="https://github.com/thanatos333/agent-hands-kit">GitHub</a>
-    <a href="en-setup.html">English</a>
   </div>
 </footer>
 </body>
