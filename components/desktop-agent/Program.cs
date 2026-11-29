@@ -71,17 +71,16 @@ internal static class Program
         return await resp.Content.ReadAsStringAsync();
     }
 
-    /// <summary>v1.5 output: Japanese and quotes are written as themselves, not as
-    /// \uXXXX escapes (one escaped character costs about six characters of tokens).
-    /// Still valid JSON. DESKTOP_AGENT_ASCII=1 restores the escaped ASCII-only output
-    /// for a consumer that cannot read UTF-8; --compact (or DESKTOP_AGENT_COMPACT=1)
-    /// drops the indentation.</summary>
+    /// <summary>Output format. Default (unchanged since v1.0): indented JSON, non-ASCII
+    /// escaped as \uXXXX, so callers that decode stdout with a legacy code page keep
+    /// working. v1.5 --compact (or DESKTOP_AGENT_COMPACT=1) is the token-saving mode:
+    /// one line, and Japanese/quotes written as themselves in UTF-8 (an escaped
+    /// character costs about six characters). The caller must read stdout as UTF-8.</summary>
     private static JsonSerializerOptions OutputOptions(bool compactSwitch)
     {
-        bool ascii = Environment.GetEnvironmentVariable("DESKTOP_AGENT_ASCII") == "1";
         bool compact = compactSwitch || Environment.GetEnvironmentVariable("DESKTOP_AGENT_COMPACT") == "1";
         var o = new JsonSerializerOptions { WriteIndented = !compact };
-        if (!ascii)
+        if (compact)
         {
             o.Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping;
             try { Console.OutputEncoding = new UTF8Encoding(false); } catch { }

@@ -77,7 +77,8 @@ Rules:
 - **On failure the tool already took the picture for you:** a failed `sequence` / `wait-for` returns `code`, `observed`
   (text) and `failShot` (a small JPG of where the check looked). Read `observed` first; open `failShot` only if that is not enough.
 - **Batch.** One `sequence` with expectations beats five calls with a look after each. Use `--quiet` when you only need "it worked".
-- Use `--compact` (or `DESKTOP_AGENT_COMPACT=1`) for one-line JSON. Japanese is printed as is (not `\uXXXX`) since v1.5.
+- Use `--compact` (or `DESKTOP_AGENT_COMPACT=1`): one-line JSON with Japanese printed as is instead of `\uXXXX` (read stdout
+  as UTF-8). Without it the output is unchanged from v1.4 (indented, escaped), so older scripts keep working.
 - In long sessions, keep screenshots as files and open only the ones you need; do not re-open an image to re-check it.
 
 Example: type, press a button, and verify the dialog and the status text, in **one call, no image**:

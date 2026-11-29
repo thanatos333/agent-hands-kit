@@ -60,7 +60,7 @@ and restart the resident task.
 | `wait-for <condition> [--timeout ms] [--not]` | [v1.5] Wait until a condition holds: `--window-exists` / `--window-gone` / `--fg-title` / `--process` / `--uia-text` / `--text [--rect]` (OCR) / `--pixel x,y,#RRGGBB[,tol]` / `--cond '<json>'`. Timeout → `WAIT_TIMEOUT` with `observed` and a small `failShot` |
 | `screenshot ... --changed [--reset] [--tol n] [--min-pixels n]` | [v1.5] Only the box that changed since this owner's last `--changed` shot of the same scope; no change → no image |
 | `sequence ... [--quiet]` | [v1.5] Steps may carry `settle` (wait until still); conditions gain `windowExists` / `windowGone` / `text` (OCR) / `not`; a failure returns `code` + `failShot`; `--quiet` returns only `{ok,executed,totalMs}` |
-| global `--compact` | [v1.5] One-line JSON (also `DESKTOP_AGENT_COMPACT=1`). Non-ASCII is printed as is since v1.5 (`DESKTOP_AGENT_ASCII=1` restores `\uXXXX`) |
+| global `--compact` | [v1.5] Token-saving output (also `DESKTOP_AGENT_COMPACT=1`): one line, Japanese printed as is in UTF-8 instead of `\uXXXX`. Without it the output is unchanged (indented, escaped) |
 
 ### v1.5 (2026-11-29) — fewer round trips, fewer images
 
@@ -80,8 +80,9 @@ real cost of GUI work, not the input itself. v1.5 lets an agent verify without l
   When UI Automation sees no named control (custom-drawn UIs such as painting apps), it says so and suggests `--ocr`.
 - **OCR of small regions**: regions under 200 px on a side are enlarged (2–4×, with a margin) before OCR. Without it, 13 px UI text
   in a 32 px strip was not found (`find-text` and the `text` condition both benefit).
-- **Output**: Japanese and quotes are printed as themselves instead of `\uXXXX` (one escaped character cost about six characters);
-  `--compact` prints one line.
+- **Output**: `--compact` prints one line and writes Japanese and quotes as themselves instead of `\uXXXX` (one escaped
+  character cost about six characters). It is opt-in: the default output is the v1.4 format, because scripts that decode
+  stdout with a legacy code page would garble raw UTF-8.
 - **Second instance for testing**: `DESKTOP_AGENT_PORT` and `DESKTOP_AGENT_DIR` (both client and server) run a separate server with
   its own port, token, logs and shots, beside the installed one. Unset = unchanged behavior.
 
