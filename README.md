@@ -1,75 +1,88 @@
 # Agent Hands Kit
 
-**AIエージェントに「手足と目」を与え、AI同士を人間用の入り口経由でつなぐための実運用ツール群。**
-
-> 状態：v0.4 公開中（2026-11-26）。無料・オープンソース（MIT ライセンス）。v0.2 で VOICEVOX をエンジン API で操作する `voicevox-harness` を追加、v0.3 で初心者向け導入ガイド（SETUP.md＋公式サイトの日英ガイドページ）を追加、v0.4 で desktop-agent を 1.2.0 に強化（ピクセル／色ヒストグラムの「触覚」、チェックポイント検証、ドライラン、画像・OCR検索、フォーカス束縛とリース）。過去の版は [Releases](https://github.com/thanatos333/agent-hands-kit/releases) からダウンロードできます。
-> 公式サイト：https://thanatos333.github.io/agent-hands-kit/
-> 本体はすべて実運用で使われている道具のサニタイズ済みコピーで、個人パス・固有名・秘密情報は除去してある。
+**Let AI agents use real Windows apps the way you do — look at the screen, click, type, check the result.**
+For people running coding agents (Claude Code, Codex, local LLMs with a shell) who want them to work in GUI apps that have no API.
 
 ![An AI agent modelling a hinge in a CAD app, driven only through this kit](docs/assets/demo-hinge.gif)
 
-*An AI agent modelling a hinge in a CAD app (SolidCraft), driven only through this kit — [full video with narration](https://youtu.be/olbPBROgM3w). ／ このキットだけでAIエージェントがCADを操作し、蝶番をモデリングしている様子（[ナレーション付き動画](https://youtu.be/olbPBROgM3w)）*
+*An AI agent modelling a hinge in a CAD app (SolidCraft), driven only through this kit — [full video with narration](https://youtu.be/olbPBROgM3w). Also: [Claude drawing an illustration in MediBang Paint with mouse and keyboard only](https://youtu.be/w0-OC-rI6Sw) (timelapse).*
 
-> **English summary** — Agent Hands Kit is an open-source (MIT) toolkit that gives AI agents hands and eyes on a real Windows PC: a resident desktop agent driven by UI Automation (snapshots, screenshots, clicks, paste/typing input), PowerShell tools, headless wrappers for Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice, a VOICEVOX speech harness, and file-mailbox patterns for delegating work between AIs. Localhost-only with token auth. Setup guide: [SETUP.md](SETUP.md) (English, with Japanese summaries).
+## Quick start
 
- ## Getting started — 導入はこちら
+Paste this to an AI agent that can run commands on your PC:
 
-**New here? Start with the [Setup Guide (SETUP.md)](SETUP.md).** It covers three ways to install, from easiest to most manual:
+```text
+Set up https://github.com/thanatos333/agent-hands-kit on this PC by following SETUP.md ("Way C"), and show me each _OK line.
+```
 
-1. **Let an AI agent do it** — give Claude Code (or another PC-operating AI) the guide link and one copy-paste instruction. Nothing else to do.
-2. **Chat AI as your coach** — ChatGPT / Gemini / Copilot walk you through it one step at a time; you send screenshots when stuck.
-3. **Manual setup** — full step-by-step: Desktop Agent build & startup task, PowerShell tools, app wrappers, and the optional VOICEVOX harness, each with a verification check.
+Or by hand (Windows 10/11, [.NET 10 SDK](https://dotnet.microsoft.com/download)):
 
-> 日本語：導入は **[導入ガイド (SETUP.md)](SETUP.md)** が入口です。AIに任せる方法（リンクを貼って「これを適用して」で完了）から、手順通りの手動セットアップまで、初心者向けに図解付きで書いてあります。
+```powershell
+git clone https://github.com/thanatos333/agent-hands-kit.git; cd agent-hands-kit; dotnet publish components\desktop-agent -c Release -o $env:USERPROFILE\tools\desktop-agent
+```
 
-> **For AI agents:** start with [AGENTS.md](AGENTS.md) (operating procedure, error codes), the machine-readable tool list [`ahk-manifest.json`](ahk-manifest.json), and the self-check `components/powershell-tools/doctor.ps1`. ／ AIエージェントは AGENTS.md・ahk-manifest.json・doctor.ps1 から。
+Then register the startup task and run the screenshot check in [SETUP.md](SETUP.md) (Step 1). SETUP.md also covers two easier routes: letting an AI agent install everything, or having a chat AI coach you step by step.
 
-## 解く問題
+**For AI agents:** start with [AGENTS.md](AGENTS.md) (operating procedure, error codes), the machine-readable tool list [`ahk-manifest.json`](ahk-manifest.json), and the self-check `components/powershell-tools/doctor.ps1`.
 
-クラウド型パーソナルAI（例：Muse）の実行環境（VM）は、外へは接続できても、外から直接接続を受ける入り口がない。そのため、別のAIやPCからそのAIへ MCP 等で直接指示を出す構成は成立しない。
+## What's inside
 
-本キットは発想を変え、**人間用の入り口（デスクトップGUI・チャット入力欄・共有フォルダ）を、AIが使える手足でそのまま使う**ことで、AI間連携を実現する。実際にこの方式で、クラウドAI・PC上のローカルLLM・PC上のコーディングAIの3者が日常的に連携運用されている（2026年10〜11月、実地運用で検証）。
+- **Desktop Agent** — a small resident C# program: UI Automation snapshots (stable IDs, diffs), screenshots, paste/typing input, timed mouse paths and drags, a virtual pen with pressure, pixel/histogram checks, find-image / OCR, step sequences with checkpoints and dry-run, and a focus lease so two agents don't fight over the same window. Localhost only, token auth.
+- **App wrappers** — headless runs of Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice, judged by the files they produce.
+- **VOICEVOX harness** — Japanese speech synthesis through the engine API, verified by measuring the output's pitch contour.
+- **PowerShell tools and patterns** — job control, locks, web/document reading, delegation between AIs via a shared-folder "mailbox". Every tool ends with an `*_OK` / `*_FAILED <reason>` line, so an agent can tell success from failure without reading the whole output.
 
-## 3つのパターン
+Free and open source (MIT). Read [SECURITY.md](SECURITY.md) before use — an agent with these tools can do anything you can do on your desktop.
 
-1. **GUIの手足（Desktop Agent）** — Windowsの対話デスクトップを「見て→要素を指定して操作する」常駐エージェント。UI Automation のスナップショット（安定ID・差分・刈り込みでトークン節約）、スクリーンショット、貼り付け/打鍵の二方式入力、条件待ち付きシーケンス実行。localhost＋トークン認証のみで外部に開かない。
-2. **ファイル郵便ポスト（Mailbox）** — 直接接続の代わりに、共有フォルダ（Google Drive等）を指示と成果物の受け渡し場所にする。最終行マーカー（`*_OK` / `*_FAILED <reason> next: <retry>`）で成否を機械判定できる規約付き。
-3. **相談・委任ラッパー** — 他AIへの相談を、セッション継続・回答のファイル保存・合言葉ドリルまで含めて1コマンド化する。委任は「前提を固定したタスクファイル＋足場の事前構築＋報告フェーズ保証」のハーネスパターンで回す（`patterns/delegation-harness.md`）。
+> Status: v0.4 (2026-11-26). Changelog: [Releases](https://github.com/thanatos333/agent-hands-kit/releases) · Site: https://thanatos333.github.io/agent-hands-kit/en.html
+> Everything here is a sanitized copy of tools in daily use; personal paths, names and secrets have been removed.
 
-## 構成
+## The problem it solves
 
-| フォルダ | 内容 | 状態 |
+The execution environment (VM) of a cloud-hosted personal AI can open connections to the outside, but has no entry point that accepts connections from outside. So a setup where another AI or PC sends instructions directly to that AI (over MCP or similar) does not work.
+
+This kit takes the other route: **AIs use the entry points built for humans — the desktop GUI, a chat input box, a shared folder — with hands they can operate.** That is how AIs get connected to each other here. In daily use, a cloud AI, a local LLM on the PC and a coding AI on the PC work together this way (verified in real operation, October–November 2026).
+
+## Three patterns
+
+1. **GUI hands (Desktop Agent)** — a resident agent that "looks, then operates a named element" on the interactive Windows desktop. UI Automation snapshots (stable IDs, diffs and pruning to save tokens), screenshots, two input methods (paste / typing), and step sequences that wait on conditions. Localhost with token auth only; never exposed to the network.
+2. **File mailbox** — instead of a direct connection, a shared folder (Google Drive etc.) is where instructions and results are handed over. Comes with a convention for a last-line marker (`*_OK` / `*_FAILED <reason> next: <retry>`) so success can be judged by machine.
+3. **Consult / delegate wrappers** — turn "ask another AI" into one command, including session continuation, saving the answer to a file, and a passphrase drill to prove the route works. Delegation runs on a harness pattern: a task file with fixed premises + a prebuilt scaffold + a guaranteed reporting phase (`patterns/delegation-harness.md`).
+
+## Layout
+
+| Folder | Contents | Status |
 |---|---|---|
-| `components/desktop-agent/` | C# / .NET デスクトップGUIエージェント本体＋詳細README＋素通しクライアント `desktop.ps1` | ソース一式あり（パス汎用化済み） |
-| `components/powershell-tools/` | PowerShell道具群（委任・ジョブ・ロック・Web読み・文書抽出・全文検索・自己スケジュール等）＋ `INDEX.md` | 13本（自己診断 `doctor.ps1` を含む。v0.5 からホームはスクリプト位置基準、`$env:AGENT_HOME` は上書き用） |
-| `components/app-wrappers/` | 制作アプリのバッチ実行ラッパー（Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice）＋画像プレビュー `img-peek` | 7本＋ `INDEX.md`。実アプリをヘッドレス実行し、成果物で成否判定 |
-| `components/voicevox-harness/` | VOICEVOXをGUIなし（エンジンAPI）で操作する音声合成ハーネス。アクセント/ピッチ計画の表示と、出力WAVのF0実測検証付き | `vv_harness.py`＋`vv-say.ps1`。VOICEVOX本体とPython（numpy/soundfile）が必要 |
-| `components/notification-watcher/` | Windows通知をイベント入口にする補助ツール | ソースあり（保存先は環境変数で変更可） |
-| `patterns/` | 委任ハーネス等の再利用パターン文書 | あり |
-| `mailbox/` | ファイル郵便ポストの設計とテンプレート | あり |
-| `docs/` | アーキテクチャ文書＋公式サイト（GitHub Pages で公開） | あり |
-| `SECURITY.md` | 安全設計と利用上の注意 | 必読 |
+| `components/desktop-agent/` | The C# / .NET desktop GUI agent + detailed README + pass-through client `desktop.ps1` | Full source (paths generalized) |
+| `components/powershell-tools/` | PowerShell tools (delegation, jobs, locks, web reading, document extraction, file search, self-scheduling, etc.) + `INDEX.md` | 13 tools, including the self-check `doctor.ps1`. Since v0.5 the home folder follows the script location; `$env:AGENT_HOME` is an override |
+| `components/app-wrappers/` | Batch wrappers for creative apps (Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice) + image preview `img-peek` | 7 tools + `INDEX.md`. Runs the real app headlessly and judges success by its output files |
+| `components/voicevox-harness/` | Speech synthesis harness that drives VOICEVOX without its GUI (engine API). Shows the accent/pitch plan and verifies the output WAV by measuring F0 | `vv_harness.py` + `vv-say.ps1`. Needs VOICEVOX and Python (numpy/soundfile) |
+| `components/notification-watcher/` | Helper that turns Windows notifications into an event source | Source (storage path configurable by environment variable) |
+| `patterns/` | Reusable pattern documents such as the delegation harness | Yes |
+| `mailbox/` | Design and template for the file mailbox | Yes |
+| `docs/` | Architecture document + project site (published with GitHub Pages) | Yes |
+| `SECURITY.md` | Safety design and usage notes | Read before use |
 
-## 設計原則（実運用で学んだこと）
+## Design principles (learned in real operation)
 
-- **確認は要所だけ**：送信先とフォアグラウンドの確認（前1回）と、実行後の表示確認（1回）に絞る。多重確認は遅さとトークンの無駄になる。多少の誤クリックを許容する前提で速度を取る。
-- **結果は最終行マーカーで判定**：出力本文ではなく `*_OK` / `*_FAILED` の最終行で成否を決める。長い出力は上限で切ってファイルに逃がす（`cap-output`）。
-- **能力は宣言でなく実測で**：設定ファイルに書いてあることではなく、実際に使う経路で小さなドリル（合言葉の往復等）を通してから信用する。
-- **汎用部品だけを作る**：特定タスクの失敗に合わせた専用道具や指標は作らない。どの課題にも効くものだけを残す。
-- **送信系は明示指示がある時だけ**：メッセージ送信ツールは、ユーザーの明示指示なしに使わない。
+- **Check only at the key points**: one check of the target and the foreground window before acting, and one check of the screen after. Checking over and over costs time and tokens. The design accepts the occasional misclick in exchange for speed.
+- **Judge results by the last-line marker**: success is decided by the final `*_OK` / `*_FAILED` line, not by the body of the output. Long output is capped and the rest saved to a file (`cap-output`).
+- **Trust capabilities you measured, not ones you were told about**: run a small drill (such as a passphrase round trip) through the route you will actually use before relying on it, rather than trusting what a config file says.
+- **Build general parts only**: no special-purpose tools or metrics tuned to one task's failure. Keep only what helps with any task.
+- **Sending tools only on explicit instruction**: tools that send messages are never used without a clear instruction from the user.
 
-## 動作環境
+## Requirements
 
-- Windows 10/11（デスクトップエージェント、PowerShell道具群）
-- .NET 10 SDK（デスクトップエージェントのビルド）
-- PowerShell 5.1 以降
-- 任意：Tailscale 等のプライベートネットワーク（クラウドAI⇔PCの接続）、Google Drive 等の共有ストレージ（郵便ポスト）
+- Windows 10/11 (desktop agent, PowerShell tools)
+- .NET 10 SDK (to build the desktop agent)
+- PowerShell 5.1 or later
+- Optional: a private network such as Tailscale (cloud AI ⇔ PC), shared storage such as Google Drive (mailbox)
 
-## ライセンス
+## License
 
-MIT License（`LICENSE` 参照）。無料で使える。保守はベストエフォートで、動作保証はない。
+MIT License (see `LICENSE`). Free to use. Maintenance is best effort, with no warranty.
 
-## 支援
+## Support
 
-役に立ったら GitHub Sponsors から支援してもらえると励みになります（リポジトリの Sponsor ボタン、または `.github/FUNDING.yml` 参照）。
-GitHub アカウントが無くても、[Polar のチップページ](https://buy.polar.sh/polar_cl_BOe4K4TOobTs8OMsZXgl50XUbXUyXalCr0nxV3jPbbm) から金額自由（$1〜）で支援できます。
+If the kit helps you, support through GitHub Sponsors is much appreciated (the Sponsor button on the repository, or `.github/FUNDING.yml`).
+Without a GitHub account, you can leave a tip of any amount ($1 and up) on the [Polar tip page](https://buy.polar.sh/polar_cl_BOe4K4TOobTs8OMsZXgl50XUbXUyXalCr0nxV3jPbbm).

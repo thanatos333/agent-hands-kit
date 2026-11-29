@@ -3,8 +3,6 @@
 Written for any agent (Claude, Gemini, GPT, a local LLM, a future model) that picks up this kit
 for the first time. Follow it as a procedure: the same steps should give the same result on any PC.
 
-> 日本語：初めてこのキットを使うAIエージェント向けの手順書です。モデルが違っても同じ手順で同じ結果になることを目標にしています。
-
 ## 1. First five minutes
 
 1. **Read the manifest, not the folder names.** `ahk-manifest.json` (repository root, or `<home>\tools\` after install)

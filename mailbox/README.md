@@ -1,32 +1,32 @@
-# ファイル郵便ポスト（Mailbox パターン）
+# File mailbox (the Mailbox pattern)
 
-直接接続できないAI同士が、両者の到達できる共有フォルダ（Google Drive、Syncthing、NAS等）を使って指示と成果物を受け渡すための規約。
+A convention that lets AIs that cannot connect to each other directly hand over instructions and results through a shared folder both can reach (Google Drive, Syncthing, a NAS, etc.).
 
-## フォルダ構成（例）
+## Folder layout (example)
 
 ```
 mailbox/
-  inbox/     … 指示タスクファイル置き場（依頼者 → 実行者）
-  outbox/    … 成果物＋REPORT置き場（実行者 → 依頼者）
-  archive/   … 完了済み（依頼者が確認後に移動）
+  inbox/     … task files with instructions (requester → worker)
+  outbox/    … results + REPORT (worker → requester)
+  archive/   … finished items (moved here by the requester after checking)
 ```
 
-## 指示タスクファイルの規約
+## Task file convention
 
-- ファイル名：`YYYYMMDD-HHMM-<slug>.md`
-- 中身は「前提の全文」を書く。要約や口頭の補足に依存しない（要約は前提を書き換える事故のもと）。
-  必須項目：依頼文そのまま / 書き込み可能なフォルダ（1つだけ明示）/ 成果物の正確なパス / 期限 / 完了条件。
-- 実行者はタスクファイルを唯一の前提源とし、途中経過は別ファイル（STATE）に分けて書く。
+- File name: `YYYYMMDD-HHMM-<slug>.md`
+- Write out the **full premises**. Do not rely on summaries or verbal additions (a summary is how premises get rewritten by accident).
+  Required items: the request verbatim / the one folder the worker may write to (stated explicitly) / the exact path of each deliverable / the deadline / the completion criteria.
+- The worker treats the task file as its only source of premises, and writes progress to a separate file (STATE).
 
-## 返信の規約
+## Reply convention
 
-- 成果物と一緒に `REPORT.md` を置く：成果物パス・サイズ・閉じ確認（ファイルとして完結しているか）・検証結果・未完了事項。
-- **最終行マーカー**：全ツールの出力と同様、最後の行を `*_OK` / `*_DONE` / `*_FAILED <reason> next: <what to try>` の形にし、受け手が機械判定できるようにする。
-- 成果物も報告も無い終了は「失敗」として扱い、理由を残す。無言で終わらない。
+- Put a `REPORT.md` next to the results: result paths, sizes, a closure check (is each file complete), verification results, and anything left undone.
+- **Last-line marker**: as with every tool's output, the last line takes the form `*_OK` / `*_DONE` / `*_FAILED <reason> next: <what to try>`, so the receiver can judge it by machine.
+- Ending with neither a result nor a report counts as a failure, and the reason must be recorded. Never end silently.
 
-## 運用のコツ
+## Tips
 
-- 受け手は定期確認（ポーリング）で inbox を見る。間隔が遅延を決める。即時性が要る連携には使わない。
-- 大きな成果物は分割して書き、組立ツールで末尾マーカーを検証してから結合する（途中切断で壊れたファイルを成果物にしない）。
-- 同じフォルダを複数AIが触る場合は、対象フォルダ単位でロック（所有者・期限付きのロックファイル）を置く。
-- 秘密情報は置かない（`../SECURITY.md` 参照）。
+- The receiver checks the inbox by polling. The interval sets the delay. Do not use this for exchanges that need to be immediate.
+- Write large results in parts, and join them only after an assembly tool has verified each part's end marker (never deliver a file broken by a cut-off).
+- When several AIs touch the same folder, place a lock per target folder (a lock file with an owner and an expiry).
+- Do not put secrets here (see `../SECURITY.md`).

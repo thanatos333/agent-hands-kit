@@ -2,8 +2,6 @@
 
 **A beginner-friendly, step-by-step guide to installing Agent Hands Kit on a Windows PC and handing it to your AI.**
 
-> 日本語要約：導入方法は3つあります。①PCを操作できるAI（Claude等）にリンクを渡して「これを適用して」と頼む（いちばん簡単）。②チャットAI（ChatGPT / Gemini 等）に先生役を頼み、画面を見せながら一歩ずつ進める。③このガイドを読んで自分で入れる。どれでも行き着く先は同じです。
-
 ---
 
 ## What you are installing
@@ -34,15 +32,13 @@ flowchart TD
 | Optional: VOICEVOX | Only for the speech harness. Install from the official VOICEVOX site. |
 | Optional: Python 3 | Only for the VOICEVOX harness (with `numpy` and `soundfile`). |
 
-> 日本語：必須は Windows PC とネット接続だけ。アプリ系（Blender等）と VOICEVOX は、使いたいものだけでOKです。
-
 ---
 
 ## Way A — Let an AI agent do it (easiest)
 
 If you use an AI that can **run commands on your PC** — for example Claude Code, the Claude desktop app in a code/agent session, OpenAI Codex, or a local LLM with shell access — you do not need to touch a terminal yourself. Give the AI this repository and one instruction.
 
-**Copy-paste prompt (English):**
+**Copy-paste prompt:**
 
 ```text
 Read the setup guide at https://github.com/thanatos333/agent-hands-kit/blob/main/SETUP.md
@@ -54,20 +50,7 @@ continuing. When everything is done, give me a short summary of what is
 installed and where.
 ```
 
-**そのまま使える日本語版：**
-
-```text
-https://github.com/thanatos333/agent-hands-kit/blob/main/SETUP.md の導入ガイドを読んで、
-このWindows PCに Agent Hands Kit をセットアップしてください。手順はガイドの「Way C」に従うこと。
-部品ごとに検証まで行い、結果行（成功は _OK で終わる行）を見せてください。
-Desktop Agent のスクリーンショット確認は省略しないこと。
-失敗したら、エラーと対処を見せてから続けてください。
-最後に、何がどこに入ったか短くまとめてください。
-```
-
 What happens next: the AI clones the repository, builds the Desktop Agent, registers its startup task, copies the tools, and runs the checks. You only watch and answer questions if it asks. Expect it to take a few minutes, most of it the first .NET build.
-
-> 日本語：PCを操作できるAIなら、リンクと上の文を貼るだけで導入が終わります。これが一番楽な方法です。
 
 ---
 
@@ -89,8 +72,6 @@ what to do. Do not dump the whole guide at once.
 
 2. Follow its instructions. When something on your screen differs from what the AI expects, **send it a screenshot** — that is the fastest way to unstick any setup.
 3. At each verification step, paste the AI the last line of the tool output. Success lines end with `_OK` (for example `VV_OK ...`); failure lines contain `_FAILED` plus a reason. The kit is designed so that this single line tells the truth.
-
-> 日本語：チャットAIはPCを触れませんが、先生役にはなれます。詰まったらスクリーンショットを送るのが一番早いです。
 
 ---
 
@@ -142,8 +123,6 @@ powershell -ExecutionPolicy Bypass -File components\desktop-agent\desktop.ps1 st
 ```
 
 Full command list and design notes: `components/desktop-agent/README.md`.
-
-> 日本語：Desktop Agent は最初に1回ビルドするだけ。あとはログオン時に自動で常駐します。最後のスクリーンショット確認だけは省略しないでください（「本当に画面が見えているか」の証明になります）。
 
 ### Step 2 — PowerShell tools
 
@@ -208,7 +187,7 @@ python -m venv .venv
 
 (The wrapper finds `vv_harness.py` beside itself and the `.venv` Python automatically; or set `VV_HOME` / `VV_PYTHON` to point elsewhere.)
 
-3. Synthesize a test line (speaker 10 = Amahare Hau, normal style):
+3. Synthesize a test line (speaker 10 = Amahare Hau, normal style). VOICEVOX speaks Japanese, so the input text is Japanese ("Nice to meet you. Can you hear my voice?"):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File C:\agent-home\tools\vv-say.ps1 -Text "はじめまして。私の声、聞こえてますか？" -Speaker 10
@@ -238,8 +217,6 @@ Whichever way you installed, finish with this end-to-end test. Ask your AI (or r
 3. If you installed the VOICEVOX harness, synthesize one line and confirm `VV_OK`.
 
 If all three pass, your AI has eyes, hands, and a voice. 🎉
-
-> 日本語：最後に「スクリーンショットを撮って説明して」のドリルを必ず。見える・触れる・（任意で）喋れる、が揃えば導入完了です。
 
 ## Troubleshooting
 

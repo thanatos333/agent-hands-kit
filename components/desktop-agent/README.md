@@ -1,228 +1,228 @@
-# desktop-agent — デスクトップ GUI 操作エージェント
+# desktop-agent — desktop GUI agent
 
-ユーザーの Windows PC の実デスクトップ（ログイン中セッション）を、ブラウザツールのように
-「見て（screenshot / snapshot）→ 要素を指定して操作する」ための道具。
-2026-11-11 に設計・実装・実機スモークテスト済み。
+A tool for operating the real desktop of the user's Windows PC (the logged-in session) the way a browser tool works:
+"look (screenshot / snapshot) → operate a named element".
+Designed, implemented and smoke-tested on a real machine on 2026-11-11.
 
-## アーキテクチャ（2層）
+## Architecture (two layers)
 
-SSH セッションは Windows のセッション0で動くため、ユーザーの対話デスクトップを
-見たりクリックしたりできない。そのため2層に分けた。
+An SSH session runs in Windows session 0, so it cannot see or click the user's interactive desktop.
+That is why the agent is split in two.
 
-- **常駐本体（サーバー）**: `desktop-agent.exe serve`
-  - スケジュールタスク `AronaDesktopAgent`（ログオン時起動、対話セッション＝セッション1、
-    最上位権限）で常駐。タスクトレイに常駐表示アイコンを持つ。
-  - `http://127.0.0.1:8791/` のみで待ち受け（外部に開かない）。`X-Token` ヘッダ認証
-    （トークンは `%USERPROFILE%\tools\desktop-agent\token.txt`、ACL で本人のみ）。
-  - デスクトップ操作は単一ロックで直列化し、応答ごとに実測 `elapsedMs` を返す。
-  - `timeBeginPeriod(1)` でタイマ分解能を上げ、精密ウェイトは sleep+spin ハイブリッド。
-- **CLI クライアント**: 同じ exe のサブコマンド（`desktop-agent.exe status` 等）。
-  トークンを読んで localhost に HTTP で投げ、JSON をそのまま標準出力に出す。
-  SSH（クラウドAI）からも、PC上のAIの `tools\desktop.ps1`（素通しラッパー）からも同じに使える。
+- **Resident server**: `desktop-agent.exe serve`
+  - Runs from the scheduled task `AronaDesktopAgent` (starts at logon, in the interactive session = session 1,
+    highest privileges). Shows a tray icon while it runs.
+  - Listens on `http://127.0.0.1:8791/` only (never opened to the outside). Authenticated by the `X-Token` header
+    (the token is `%USERPROFILE%\tools\desktop-agent\token.txt`, with an ACL for its owner only).
+  - Desktop operations are serialized by a single lock, and every response returns the measured `elapsedMs`.
+  - `timeBeginPeriod(1)` raises the timer resolution; precise waits use a sleep + spin hybrid.
+- **CLI client**: subcommands of the same exe (`desktop-agent.exe status` etc.).
+  It reads the token, sends HTTP to localhost and prints the JSON to stdout as is.
+  It works the same over SSH (a cloud AI) and from an on-PC AI's `tools\desktop.ps1` (a pass-through wrapper).
 
-実装は C# / .NET 10（UI Automation・SendInput・GDI キャプチャが最も確実なため）。
-単一ファイル exe として `%USERPROFILE%\tools\desktop-agent\desktop-agent.exe` に配置。
-ソースはこのフォルダに一式ある。ビルドは
-`dotnet publish -c Release -o %USERPROFILE%\tools\desktop-agent` で再配置し、
-常駐タスクを再起動すると反映される。
+Implemented in C# / .NET 10 (the most reliable way to use UI Automation, SendInput and GDI capture).
+Deployed as a single-file exe at `%USERPROFILE%\tools\desktop-agent\desktop-agent.exe`.
+The full source is in this folder. To update, rebuild with
+`dotnet publish -c Release -o %USERPROFILE%\tools\desktop-agent`
+and restart the resident task.
 
-## 命令一覧（すべて JSON 応答）
+## Commands (all answer in JSON)
 
-| 命令 | 内容 |
+| Command | What it does |
 |---|---|
-| `ping` / `status` | 生存確認 / 状態（セッション、ロック状態、input desktop、無入力秒数、メモリ使用量） |
-| `idle` | ユーザーの最終入力からの経過秒（使っている最中かの判定） |
-| `monitors` | モニタ構成・実 DPI・スケール |
-| `windows` / `focus <hwnd\|題名>` | 可視ウィンドウ一覧と前面化 |
-| `launch <exe/アプリ名>` | 対話セッションでアプリ起動（cmd 経由でファイル名解決も可） |
-| `screenshot [--window h] [--element id] [--region x,y,w,h] [--format png\|jpg] [--quality n] [--scale s]` | 画面/ウィンドウ/要素/矩形の撮影。保存先パスと実測 `captureMs` を返す。保存先は `...\desktop-agent\shots\` |
-| `snapshot [hwnd] [--max n] [--region x,y,w,h] [--diff]` | UI Automation ツリーを対話要素だけに刈り込んで返す（下記） |
-| `click / double_click / right_click <id \| x y>` | 要素は Invoke/Toggle パターン優先、無ければ座標クリック |
-| `setvalue <id> <text>` / `scrollintoview <id>` | 値の設定（入力欄への直接入力）、要素の表示 |
-| `type <text>` | Unicode テキスト入力（SendInput、サロゲートペア対応） |
-| `key <chord>` | 例: `ctrl+s`、`alt+f4`、`vk:0x73`、`scan:0x3B` |
-| `keydown / keyup <key>` | キーの押し分け（修飾キー・任意キー） |
-| `hold <key> <ms>` | 指定ミリ秒の長押し。実測値と誤差を返す |
-| `sequence --file steps.json`（または `--json`） | 複数ステップを本体側で精密実行。各ステップ `{"do":..., "delay":ms先行待ち}`、実測の開始時刻・所要時間を返す |
-| `mouse <x> <y>` / `mouserel <dx> <dy>` / `mousepath <x> <y> <ms>` / `drag <x1> <y1> <x2> <y2> [ms]` / `scroll <dx> <dy> [x y]` | マウス絶対/相対/時間付き補間移動、ドラッグ、ホイール |
-| `raw <down\|up> <vk> / scan:<code>` | 生の SendInput 1イベント（任意の VK / スキャンコード、上位命令で足りない場面用） |
-| `clipboard get / set <text>` | クリップボード読み書き |
-| `paste <text> / paste --file <f>` | 【v1.1】設定→読み戻し検証→Ctrl+V を本体側で完結（セッション違いの事故防止） |
-| `click --ixy x,y --img WxH` | 【v1.1】画像（縮小スクショ）座標を指定すると本体が実ピクセルへ変換 |
-| `stop` | 本体の安全な終了（タスク再起動で復帰） |
-| `version` | 【v1.4】クライアントの版数・各パス（logs / shots / token の有無）。サーバー停止中でも答える |
-| `close <hwnd\|題名> [--expect-process p] [--expect-title t] [--timeout ms]` | 【v1.4】対象を名指しして WM_CLOSE で閉じる。キー入力を使わないので前面化不要・他ウィンドウに誤爆しない。保存確認ダイアログは `CLOSE_BLOCKED` で報告し、勝手に答えない |
-| `focus <hwnd> --strict` | 【v1.4】前面化できなかったら `FOCUS_FAILED`。既に前面なら何も送らない |
-| `wait-stable [--rect x,y,w,h \| --window w] [--stable ms] [--timeout ms]` | 【v1.4】領域の描画が止まるまで待つ（固定 sleep の代わり）。タイムアウトは `WAIT_TIMEOUT` |
-| `windows [--process p] [--title t]` | 【v1.4】一覧の絞り込み |
-| `paste ... [--verify strict\|lenient] [--fallback none\|type]` | 【v1.4】読み戻しの再試行・理由付きの拒否（`code`）・打鍵への自動切替。下記 |
+| `ping` / `status` | Liveness / state (session, lock state, input desktop, seconds without input, memory use) |
+| `idle` | Seconds since the user's last input (is someone using the PC right now?) |
+| `monitors` | Monitor layout, real DPI and scale |
+| `windows` / `focus <hwnd\|title>` | List visible windows / bring one to the front |
+| `launch <exe/app name>` | Start an app in the interactive session (file names can also be resolved via cmd) |
+| `screenshot [--window h] [--element id] [--region x,y,w,h] [--format png\|jpg] [--quality n] [--scale s]` | Capture the screen / a window / an element / a rectangle. Returns the saved path and the measured `captureMs`. Saved under `...\desktop-agent\shots\` |
+| `snapshot [hwnd] [--max n] [--region x,y,w,h] [--diff]` | Return the UI Automation tree pruned to interactive elements (see below) |
+| `click / double_click / right_click <id \| x y>` | For elements, the Invoke/Toggle pattern is used first; otherwise a coordinate click |
+| `setvalue <id> <text>` / `scrollintoview <id>` | Set a value (direct input into a field) / scroll an element into view |
+| `type <text>` | Unicode text input (SendInput, surrogate pairs supported) |
+| `key <chord>` | e.g. `ctrl+s`, `alt+f4`, `vk:0x73`, `scan:0x3B` |
+| `keydown / keyup <key>` | Press and release keys separately (modifiers or any key) |
+| `hold <key> <ms>` | Hold a key for the given milliseconds. Returns the measured time and the error |
+| `sequence --file steps.json` (or `--json`) | Run several steps precisely inside the server. Each step is `{"do":..., "delay":ms to wait first}`; returns the measured start time and duration of each |
+| `mouse <x> <y>` / `mouserel <dx> <dy>` / `mousepath <x> <y> <ms>` / `drag <x1> <y1> <x2> <y2> [ms]` / `scroll <dx> <dy> [x y]` | Mouse absolute / relative / timed interpolated move, drag, wheel |
+| `raw <down\|up> <vk> / scan:<code>` | One raw SendInput event (any VK / scan code, for cases the higher-level commands do not cover) |
+| `clipboard get / set <text>` | Read and write the clipboard |
+| `paste <text> / paste --file <f>` | [v1.1] Set → read back and verify → Ctrl+V, all inside the server (prevents cross-session accidents) |
+| `click --ixy x,y --img WxH` | [v1.1] Give coordinates in an image (a downscaled screenshot) and the server converts them to real pixels |
+| `stop` | Shut the server down safely (restart the task to bring it back) |
+| `version` | [v1.4] Client version and paths (logs / shots / whether the token exists). Answers even while the server is stopped |
+| `close <hwnd\|title> [--expect-process p] [--expect-title t] [--timeout ms]` | [v1.4] Close a named window with WM_CLOSE. Uses no keystrokes, so it needs no focus and cannot hit another window. An unsaved-changes dialog is reported as `CLOSE_BLOCKED` and never answered on its own |
+| `focus <hwnd> --strict` | [v1.4] `FOCUS_FAILED` if the window could not be brought to the front. Sends nothing if it is already in front |
+| `wait-stable [--rect x,y,w,h \| --window w] [--stable ms] [--timeout ms]` | [v1.4] Wait until drawing in a region stops (instead of a fixed sleep). Times out with `WAIT_TIMEOUT` |
+| `windows [--process p] [--title t]` | [v1.4] Filter the list |
+| `paste ... [--verify strict\|lenient] [--fallback none\|type]` | [v1.4] Read-back retries, refusal with a reason (`code`), automatic switch to typing. See below |
 
-### v1.4（2026-11-28）どのエージェントでも同じ結果になるための修正
+### v1.4 (2026-11-28) — fixes so that any agent gets the same result
 
-別エージェント（Gemini）の実地テストと、作者側の再現試験から。ペン（v1.3）・sequence の処理には手を入れていない。
+From a field test by another agent (Gemini) and the author's reproduction tests. Pen (v1.3) and sequence handling were not touched.
 
-- **貼り付けの拒否を減らし、理由を返す**：読み戻しを最大6回（約0.9秒）再試行する。拒否するときは
-  `code`（`PASTE_READBACK_UNREADABLE` / `PASTE_CLIPBOARD_OVERWRITTEN` / `PASTE_READBACK_MISMATCH` / `PASTE_CLIPBOARD_BUSY`）と、
-  `detail`（試行回数・読めた文字数・最初に食い違った位置・クリップボードの持ち主のプロセス名）を返し、キーは一切押さない。
-  `--fallback type` を付けると、拒否の代わりに同じ文字列を打鍵する。`--verify lenient` は「読めなかった」「改行コードだけ違う」を許す。
-  ただし**別の文字列に書き換えられた場合は、どのモードでも拒否する**（自分が書いた直後のクリップボード通番を Ctrl+V の直前に照合するため）。
-- **Ctrl+V の空振り対策**：クリップボードの変化に反応して一瞬開くプログラムがいると、直後の Ctrl+V は黙って無視される。
-  読み戻しは成功していても、入力欄は空のまま終わる（2026-11-28 に再現）。対策として、押す前にクリップボードが空くのを待つ（既定80ms、`--settle-ms`）。
-  実測：待ちなしでは45回中2回が空振り、待ちありでは45回中45回成功。
-- **focus が次の1打鍵を食べる不具合**：前面化の回避策として Alt を単押ししていたため、受け取った窓がメニューモードに入り、
-  次のキーが消えていた（打鍵の先頭1文字の欠落、Ctrl+V の無視）。修正内容は2点：
-  - 既に前面にある窓には何も送らない。
-  - 前面化が必要なときは、Alt を押している間に未割り当てのキー（VK 0xE8）を挟む。
-- **閉じる操作**：`close` を新設した。`key alt+f4` は前面の窓に届くため、直前にフォーカスが移ると拒否されるか、別の窓を閉じる危険がある。
-- **機械可読なエラー**：`{"ok":false,"error":..,"code":..,"hint":..,"detail":{..}}`。対象は次の場合：
-  - 束縛違反（`WINDOW_NOT_FOREGROUND`）。`detail.foreground` に、実際に前面にあった窓を返す。
-  - リース（`DESKTOP_LEASED`）
-  - 窓の解決（`WINDOW_NOT_FOUND` / `WINDOW_AMBIGUOUS`）
-  - 一覧と対処法：リポジトリ直下の `AGENTS.md`
-  - 失敗した操作も、ログに引数の要約（文字数など）を残すようにした。
-- **状態の機械可読化**：`status` に `serverVersion`（csproj の版数から）、`logDir` / `shotsDir`、`elevated` を追加した。
+- **Fewer paste refusals, and a reason when it refuses**: the read-back is retried up to 6 times (about 0.9 s). A refusal returns
+  a `code` (`PASTE_READBACK_UNREADABLE` / `PASTE_CLIPBOARD_OVERWRITTEN` / `PASTE_READBACK_MISMATCH` / `PASTE_CLIPBOARD_BUSY`)
+  and a `detail` (attempts, characters read, first mismatching position, the process that owns the clipboard), and presses no key at all.
+  With `--fallback type` it types the same text instead of refusing. `--verify lenient` accepts "could not read" and "only the line endings differ".
+  However, **if the clipboard was overwritten with a different text, it refuses in every mode** (the clipboard sequence number taken right after our own write is checked just before Ctrl+V).
+- **Ctrl+V that silently does nothing**: if a program opens the clipboard for a moment whenever it changes, a Ctrl+V sent right then is silently ignored.
+  The read-back succeeds, but the input box stays empty (reproduced on 2026-11-28). The fix waits for the clipboard to be free before pressing (default 80 ms, `--settle-ms`).
+  Measured: without the wait 2 of 45 attempts did nothing; with it 45 of 45 succeeded.
+- **focus ate the next keystroke**: as a workaround for bringing windows to the front, a bare Alt was tapped, which put the receiving window into menu mode,
+  and the next key was lost (a missing first typed character, an ignored Ctrl+V). Two fixes:
+  - Nothing is sent to a window that is already in front.
+  - When bringing a window forward is needed, an unassigned key (VK 0xE8) is pressed while Alt is held.
+- **Closing**: `close` is new. `key alt+f4` goes to the foreground window, so if focus moves just before it, it is either refused or risks closing a different window.
+- **Machine-readable errors**: `{"ok":false,"error":..,"code":..,"hint":..,"detail":{..}}`. Used for:
+  - Binding violations (`WINDOW_NOT_FOREGROUND`). `detail.foreground` returns the window that was actually in front.
+  - The lease (`DESKTOP_LEASED`)
+  - Window resolution (`WINDOW_NOT_FOUND` / `WINDOW_AMBIGUOUS`)
+  - The list and what to do about each: `AGENTS.md` at the repository root
+  - Failed operations now also log a summary of their arguments (character counts and the like).
+- **Machine-readable state**: `status` gains `serverVersion` (from the csproj version), `logDir` / `shotsDir` and `elevated`.
 
-### v1.3（2026-11-27）バーチャルペンタブ
+### v1.3 (2026-11-27) — virtual pen tablet
 
-- Windows Synthetic Pointer API（`CreateSyntheticPointerDevice` / `InjectSyntheticPointerInput`、PT_PEN）。ドライバ不要・ユーザーモードのみ。デバイスは常駐プロセスで1回だけ生成して使い回す
-- 筆圧プリセットは `taper`（sin^0.7）/ `taper-in` / `taper-out` / `constant` の汎用形のみ。点ごとに筆圧を持たせることもでき、プリセットより点の値が優先される
-- pen と mouse は排他：`pen-move` は `pen-down` が先行していないとエラー、二重の `pen-down` もエラー。sequence がペンを下げたまま失敗したら自動で強制リリースする
-- 検証（メディバン＋ペンブラシ25px、2026-11-27）：筆圧 512 → 線幅 13px、1024 → 25px でプロトタイプ実測と一致。taper の山も再現
-- 注意：`pen-down`/`pen-move`/`pen-up` を疎な間隔で呼ぶと、アプリ側のストローク取り込みの都合で描き始めが欠けたり細くなったりする。描画には `pen-stroke` か筆圧付き `path`（sequence 内で一括実行）が確実。ペンを下げたまま長置きするとメディバンの長押しカラーピッカーが開き、前面ウィンドウが移って後続の入力が弾かれることがある
-- 実装メモ：POINTER_TYPE_INFO の dwTime は 0 のままにすること（実時刻を入れると速い連射で `InjectSyntheticPointerInput` が win32 error 87 を返す）
+- Windows Synthetic Pointer API (`CreateSyntheticPointerDevice` / `InjectSyntheticPointerInput`, PT_PEN). No driver, user mode only. The device is created once in the resident process and reused.
+- Pressure presets are generic shapes only: `taper` (sin^0.7) / `taper-in` / `taper-out` / `constant`. Pressure can also be given per point, and point values take precedence over the preset.
+- Pen and mouse are exclusive: `pen-move` without a preceding `pen-down` is an error, and so is a second `pen-down`. If a sequence fails with the pen down, the pen is force-released automatically.
+- Verified (MediBang Paint, pen brush 25 px, 2026-11-27): pressure 512 → line width 13 px, 1024 → 25 px, matching the prototype measurements. The taper peak is reproduced too.
+- Caution: calling `pen-down`/`pen-move`/`pen-up` at sparse intervals can make the start of a stroke go missing or thin, because of how the app takes in strokes. For drawing, `pen-stroke` or a `path` with pressure (run in one go inside a sequence) is reliable. Leaving the pen down for a long time can open MediBang's long-press color picker, which moves the foreground window so later input is refused.
+- Implementation note: leave `dwTime` in POINTER_TYPE_INFO at 0 (with the real time in it, rapid injection makes `InjectSyntheticPointerInput` return win32 error 87).
 
-### v1.2（2026-11-26、メディバン実演 exp4 の実地フィードバックから）
+### v1.2 (2026-11-26) — from field feedback in a MediBang Paint drawing demo
 
-描画作業で実際に困った6点への汎用対策。「手足は本物だが触覚と固有感覚がない」への回答。
+General fixes for six things that actually got in the way of drawing work. An answer to "the hands are real, but there is no sense of touch or of position".
 
-- **触覚プリミティブ**: `pixel x y`（1点の色を数値で返す、約5ms）と
-  `histogram [--rect|--window] [--top n]`（領域の主要色と面積比）。スポイト結果の
-  確認やベタ塗りの成否が、スクショ往復なしに数値で検証できる。
-- **検証句の拡張**: sequence の `precond` / `expect` 条件に `pixel`
-  （`[x,y,"#RRGGBB",tol]`）と `regionDominant`（`[x,y,w,h,"#RRGGBB",tol,minFrac]`）を追加。
-- **チェックポイント**: `{"do":"checkpoint", ...}` ステップは状態をその場で検証し、
-  不一致なら sequence を中断して観測値を報告する。`pixelChanged` / `regionChanged` は
-  sequence 開始時点のベースラインとの差分を見る（「描いたはずなのに変わっていない」を検出）。
-- **レシート**: sequence の結果に、触れた範囲（path 点・クリック・ドラッグ端点）の
-  切り抜き画像パスを自動添付（`--no-receipt` で無効化）。
-- **ドライラン**: `sequence --dry-run` はカーソル軌跡だけ再生し、ボタンもキーも押さない。
-  本番前に形状だけ確認できる。
-- **find-image / find-text**: UIA が浅いアプリ向けの目のフォールバック。
-  `find-image --file template.png`（画像テンプレート照合、粗→細の2段探索）、
-  `find-text <text> [--lang ja-JP]`（Windows 標準 OCR。要・言語パック）。
-- **相対アンカー**: `click --anchor <hwnd|題名> --rel dx,dy`（負値は右端・下端から）。
-  ウィンドウやパネルが動いてもずれない。
-- **座標のピクセル統一**: raw マウスイベントが正規化 `dx/dy` に加えてピクセル
-  `x/y` を受理し、本体側で変換する。sequence ファイルは全てピクセルで書ける。
-- **フォーカス束縛**: 全コマンド共通 `--hwnd <n>`。対象ウィンドウが前面でない入力は
-  送信前に拒否する。sequence では全ステップを監視し、前面を奪われたら中断する。
-- **フォーカス・リース**: `lease acquire [--ttl sec] / release / status`（`--owner <name>`、
-  環境変数 `DESKTOP_AGENT_OWNER` でも指定可）。保持中は他オーナーの入力を拒否する。
-  入力は自動で20秒の仮リースも持つが、明示 acquire は仮リースを横取りできる
-  （ドリルで発見した詰まりへの修正）。定期ジョブ同士・作業同士のデスクトップ競合対策。
+- **Touch primitives**: `pixel x y` (returns one point's color as numbers, about 5 ms) and
+  `histogram [--rect|--window] [--top n]` (a region's main colors and their area ratios). An eyedropper result
+  or a flat fill can be verified as numbers, without a screenshot round trip.
+- **More verification clauses**: sequence `precond` / `expect` conditions gain `pixel`
+  (`[x,y,"#RRGGBB",tol]`) and `regionDominant` (`[x,y,w,h,"#RRGGBB",tol,minFrac]`).
+- **Checkpoints**: a `{"do":"checkpoint", ...}` step verifies the state on the spot and,
+  on a mismatch, stops the sequence and reports what it observed. `pixelChanged` / `regionChanged` compare against
+  a baseline taken when the sequence started (catches "I drew it, but nothing changed").
+- **Receipts**: sequence results automatically include crop image paths of the areas touched (path points, clicks, drag ends)
+  (`--no-receipt` turns this off).
+- **Dry run**: `sequence --dry-run` replays only the cursor path and presses no button or key.
+  The shape can be checked before the real run.
+- **find-image / find-text**: an eye fallback for apps with a shallow UIA tree.
+  `find-image --file template.png` (image template matching, coarse → fine two-stage search),
+  `find-text <text> [--lang ja-JP]` (the built-in Windows OCR; needs the language pack).
+- **Relative anchors**: `click --anchor <hwnd|title> --rel dx,dy` (negative values count from the right / bottom edge).
+  Stays on target when windows or panels move.
+- **Pixels everywhere**: raw mouse events accept pixel `x/y` in addition to normalized `dx/dy`,
+  and the server converts them. Sequence files can be written entirely in pixels.
+- **Focus binding**: `--hwnd <n>` on every command. Input is refused before sending if the target window is not in front.
+  In a sequence every step is watched, and the sequence stops if the foreground is taken away.
+- **Focus lease**: `lease acquire [--ttl sec] / release / status` (`--owner <name>`,
+  or the environment variable `DESKTOP_AGENT_OWNER`). While held, input from other owners is refused.
+  Input also takes an automatic 20 s provisional lease, but an explicit acquire can take over a provisional one
+  (a fix for a deadlock found in a drill). Prevents desktop conflicts between scheduled jobs and between tasks.
 
-### v1.1（2026-11-12、Fable 5.2 相談を踏まえた第1〜2段）
+### v1.1 (2026-11-12) — stages 1–2, following a consultation with Fable 5.2
 
-- **sequence の条件待ち**: ステップに `"precond"` / `"expect"`（条件オブジェクト:
-  `process` 一致 / `window` 部分一致 / `uiaText` 要素名の部分一致、`precondTimeoutMs`
-  既定 3000・`expectTimeoutMs` 既定 5000）を付けると、固定 sleep ではなく
-  観測可能な状態を待ってから進む。失敗時は観測した前面状態付きで報告する。
-- **応答ダイジェスト**: デスクトップ操作の応答に `fg`（前面プロセス名・タイトル・hwnd）を
-  常時添付。状態確認の往復を減らす。
-- **paste 操作**: 上表。クリップボードは Windows セッション別で、SSH 側で設定しても
-  対話セッションに届かない事故（2026-11-12 実証）への恒久対策。
-- **ロック判定の再確認**: ロック読み取りは 400ms 間隔で最大4回再確認してから拒否する
-  （セキュアデスクトップの一過性フリッカーで「ロック中」と誤報し作業が止まった件の対策）。
-- **画像座標クリック**: 上表。モデルが見る縮小画像の座標系のまま指定できる。
-- 往復遅延の主因は SSH 接続確立（約2.2秒/回、本体実行は約0.15秒）だったため、
-  クラウドAI側は ControlMaster で接続を使い回す運用にした（約0.6秒/回）。
+- **Condition waits in sequences**: a step can carry `"precond"` / `"expect"` (a condition object:
+  `process` match / `window` partial match / `uiaText` partial match on an element name, `precondTimeoutMs`
+  default 3000, `expectTimeoutMs` default 5000), so it waits for an observable state
+  instead of a fixed sleep. On failure it reports the foreground state it observed.
+- **Response digest**: every desktop-operation response carries `fg` (foreground process name, title, hwnd).
+  Fewer round trips to check state.
+- **paste**: see the table. The clipboard is per Windows session, so setting it from the SSH side never reaches
+  the interactive session (demonstrated on 2026-11-12); this is the permanent fix.
+- **Lock re-check**: the lock state is re-read up to 4 times, 400 ms apart, before refusing
+  (a transient flicker of the secure desktop had been misreported as "locked" and stopped work).
+- **Image-coordinate clicks**: see the table. A model can give coordinates in the downscaled image it is looking at.
+- The main cause of round-trip latency was setting up the SSH connection (about 2.2 s each; the server itself takes about 0.15 s),
+  so the cloud AI side reuses the connection with ControlMaster (about 0.6 s each).
 
-### snapshot の設計（トークン節約が要点）
+### Snapshot design (the point is saving tokens)
 
-ブラウザ側で a11y スナップショットが 277KB になった教訓から、以下を入れた。
+Learned from a browser-side accessibility snapshot that reached 277 KB:
 
-- ControlView を歩いてから「面白い要素」（パターン持ち／フォーカス可能／名前のある
-  コンテンツ種別）だけを残すボトムアップ刈り込み。名前なしのただの Pane 等は落とす。
-- 記録は省略記法：`{id, p=親, t=種別, n=名前, r=[x,y,w,h], en, off, foc, pat, val, aid}`。
-  凡例は応答の `legend` に毎回付く。
-- **要素 id は安定 ID**：パスキー（種別＋AutomationId 優先、次に名前）から採番し、
-  同一ウィンドウの再 snapshot でも同じ要素は同じ id を保つ。古い id のまま click できる。
-  ただしルート（ウィンドウ）のキーは題名に依存させない（編集で題名が変わるため）。
-  コンテナの「名前」が変わるとその配下の id は振り直される（例：メモ帳のタブ改名）。
-- `--diff`：前回からの追加（elements）・変更（changed）・削除（removed=id のみ）を返す。
-- `--region`：矩形と交差する部分木だけに絞る（ダイアログだけ見る等に有効。実測 118→16 要素）。
-- WinUI の PopupHost 部分木（キーヒント等の過渡ノイズ）は刈り込み対象。
-  開いたメニュー等は別トップレベルウィンドウとして `windows` に出るのでそちらを snapshot する。
+- Walk the ControlView, then prune bottom-up to "interesting" elements only (those with patterns, focusable ones,
+  named content types). Plain unnamed Panes and the like are dropped.
+- Records use a short form: `{id, p=parent, t=type, n=name, r=[x,y,w,h], en, off, foc, pat, val, aid}`.
+  The legend comes with every response in `legend`.
+- **Element ids are stable IDs**: numbered from a path key (control type + AutomationId first, then name),
+  so the same element keeps the same id across snapshots of the same window. A click with an old id still works.
+  The key of the root (the window) does not depend on the title, since editing changes the title.
+  If a container's name changes, the ids below it are renumbered (e.g. renaming a Notepad tab).
+- `--diff`: returns what was added (elements), changed (changed) and removed (removed = ids only) since last time.
+- `--region`: keeps only the subtrees that intersect a rectangle (useful for looking at just a dialog; measured 118 → 16 elements).
+- WinUI PopupHost subtrees (transient noise such as key tips) are pruned.
+  Open menus and the like appear as separate top-level windows in `windows`; snapshot those instead.
 
-## 実測レイテンシ（2026-11-11、2560×1440・1画面、この PC）
+## Measured latency (2026-11-11, 2560×1440, one monitor, the author's PC)
 
-| 操作 | 実測 |
+| Operation | Measured |
 |---|---|
-| status / ping 応答 | 2〜35ms（初回 JIT 後は一桁 ms 級） |
-| screenshot 全画面 JPG q80（2560×1440） | capture 56ms（433KB） |
-| screenshot ウィンドウ JPG | capture 25ms |
-| screenshot 半分縮小 JPG | capture 51ms（縮小処理込み） |
-| snapshot（メモ帳 46 要素） | 263ms（UIA ツリー走査が支配的） |
-| click（Invoke） | 3〜57ms |
-| type 45 文字 | 9ms |
-| hold 400ms 指定 | 実測 400ms（誤差 0） |
-| sequence 4 ステップ（delay+hold 混在、総 1.41s） | 開始オフセット誤差 0.4〜9.3ms（累積）、hold 500ms→実測 501ms、250ms→257ms |
-| 常駐メモリ | 起動直後 WS 57.8MB / プライベート 16.2MB。スモーク一式後 WS 約100MB / プライベート約23MB。待機時 CPU はほぼ 0%（ポーリングなし） |
+| status / ping response | 2–35 ms (single-digit ms after the first JIT) |
+| full-screen screenshot, JPG q80 (2560×1440) | capture 56 ms (433 KB) |
+| window screenshot, JPG | capture 25 ms |
+| half-scale screenshot, JPG | capture 51 ms (including the downscale) |
+| snapshot (Notepad, 46 elements) | 263 ms (dominated by walking the UIA tree) |
+| click (Invoke) | 3–57 ms |
+| type 45 characters | 9 ms |
+| hold 400 ms requested | measured 400 ms (error 0) |
+| sequence of 4 steps (delay + hold mixed, 1.41 s total) | start-offset error 0.4–9.3 ms (cumulative); hold 500 ms → 501 ms measured, 250 ms → 257 ms |
+| resident memory | right after start WS 57.8 MB / private 16.2 MB. After a full smoke run WS about 100 MB / private about 23 MB. Idle CPU is nearly 0% (no polling) |
 
-### 正直なボトルネック
+### The honest bottleneck
 
-本体側の入力実行・タイミング精度は上記の通り ms 級で、「ゆっくり走る車シミュレーション」
-程度の連続操作（事前に sequence で組んだ操作列）は成立する設計になっている。
-**実際の律速はモデル側の判断周期**（screenshot を見て→考えて→次を決める、の往復で
-数秒〜数十秒）であり、フレーム単位の反射的操作はできない。やれるのは
-「観察→ sequence で数秒分の操作をまとめて精密実行→再観察」のループまで。
-snapshot も大きなアプリでは数百 ms〜秒級になり得る（メモ帳で 263ms）。
+Input execution and timing in the server are millisecond-level, as above, so continuous operation on the order of
+"a slow driving simulation" (a list of operations built in advance as a sequence) is within the design.
+**The real limit is the model's decision cycle** (look at a screenshot → think → decide the next move takes
+several to tens of seconds per round trip), so frame-by-frame reflexes are not possible. What works is
+the loop "observe → run a few seconds of operations precisely as one sequence → observe again".
+A snapshot of a large app can also take hundreds of milliseconds to seconds (263 ms for Notepad).
 
-## 安全仕様
+## Safety
 
-- 通信は 127.0.0.1 のみ＋トークン認証。トークンファイルはユーザー ACL のみ。
-- 全アクションを `%USERPROFILE%\tools\desktop-agent\logs\agent-YYYYMMDD.log`
-  （JSON Lines、時刻・命令・成否）に記録。
-- トレイアイコンで常駐を明示（メニュー： 状態表示 / 停止）。
-- 緊急停止は4通り： ①トレイメニュー「停止」 ②`desktop-agent.exe stop`
-  ③タスク `AronaDesktopAgent` の停止 ④`STOP` ファイルを置く
-  （存在する間、ping 以外の全命令を拒否。実測で拒否を確認済み）。
-- **画面ロック中・UAC セキュアデスクトップ表示中は全デスクトップ操作を拒否**
-  （input desktop 名が "Default" 以外なら拒否。越えようとしない）。
-  昇格済みプロセスとして動くため通常の UAC ダイアログ自体は出ないが、
-  セキュアデスクトップに切り替わった場合は検出して止まる。
+- Communication is 127.0.0.1 only, with token authentication. The token file has a user-only ACL.
+- Every action is recorded in `%USERPROFILE%\tools\desktop-agent\logs\agent-YYYYMMDD.log`
+  (JSON Lines: time, command, success or failure).
+- A tray icon shows that the agent is resident (menu: show status / stop).
+- Four ways to stop it in an emergency: (1) "stop" in the tray menu (2) `desktop-agent.exe stop`
+  (3) stop the task `AronaDesktopAgent` (4) place a `STOP` file
+  (while it exists, every command except ping is refused; the refusal was verified by measurement).
+- **While the screen is locked or the UAC secure desktop is showing, every desktop operation is refused**
+  (refused if the input desktop name is anything other than "Default"; it never tries to get past it).
+  Because it runs as an elevated process, normal UAC dialogs do not appear for it,
+  but a switch to the secure desktop is detected and it stops.
 
-## 既知の限界
+## Known limits
 
-- スクリーンショットは画面合成の取得（CopyFromScreen）。背後に隠れた部分は撮れない
-  （ウィンドウ指定でも重なった他ウィンドウが写る）。PrintWindow は使っていない。
-- ロック状態の実地テストはしていない（彼の PC を勝手にロックできないため）。
-  検出ロジック（OpenInputDesktop 名）と拒否経路はコード上で担保し、
-  非ロック状態での正常応答のみ実測。
-- キー入力は「前面ウィンドウの、キーボードフォーカスを持つ要素」に届く。
-  `focus` はウィンドウを前面化するだけで、入力欄にフォーカスが無いと
-  type / ctrl+a 等は効かない（メモ帳で実証： 要素を click してから打つのが確実）。
-- `SetForegroundWindow` の制限回避に Alt タップの小細工を使っている。稀に前面化に
-  失敗する場合は応答の `foregroundNow:false` で分かる。
-- 要素 id は「同一ウィンドウ・同一セッション内」でのみ有効。本体を再起動すると
-  キャッシュは消える。ウィンドウを閉じた後の古い id はエラーになる。
-- DirectInput 等の独自入力経路を持つ一部のゲーム/アプリでは SendInput が
-  効かないことがある（一般論）。`raw` のスキャンコード指定で改善する場合がある。
-- コンソールサブシステムの exe のため、ログオン直後に一瞬コンソール窓が見える
-  ことがある（serve 起動直後に自ら隠す実装）。動作には影響しない。
-- PC上のAI用ラッパーは JSON をそのまま返す素通し。
+- Screenshots capture the composed screen (CopyFromScreen). Hidden parts cannot be captured
+  (even with a window specified, other windows on top of it show up). PrintWindow is not used.
+- The locked state has not been tested in the field (the owner's PC could not be locked without asking).
+  The detection logic (the OpenInputDesktop name) and the refusal path are covered in code,
+  and only normal responses in the unlocked state were measured.
+- Key input goes to "the element with keyboard focus in the foreground window".
+  `focus` only brings the window to the front; if the input box has no focus,
+  type / ctrl+a and the like do nothing (demonstrated in Notepad: clicking the element before typing is reliable).
+- Bringing a window to the front works around the `SetForegroundWindow` restriction with an Alt key trick. In the rare case
+  it fails, the response shows `foregroundNow:false`.
+- Element ids are valid only "within the same window and the same session". Restarting the server
+  clears the cache. Old ids for a closed window give an error.
+- Some games/apps with their own input path, such as DirectInput, may ignore SendInput
+  (a general caveat). Specifying a scan code with `raw` sometimes helps.
+- Because the exe is a console-subsystem program, a console window may flash right after logon
+  (serve hides it right after starting). It does not affect operation.
+- The wrapper for on-PC AIs is a pass-through that returns the JSON as is.
 
-## スモークテスト結果（2026-11-11 実施、C 案ベンチ走行中につきメモ帳レベルのみ）
+## Smoke test results (2026-11-11; Notepad level only, as a benchmark was running at the time)
 
-1. screenshot 全画面 → Sydney Opera House の壁紙、デスクトップアイコン列、
-   タスクバー（7:54 / 2026/11/11）を目視で確認できた。
-2. snapshot（メモ帳） → 文書・メニュー・ツールバー・タイトルバーの 46 要素を
-   安定 id 付きで取得。`--diff` で入力後の変更 5 件・追加 2 件だけが返ることを確認。
-3. メモ帳 launch → 文書要素 click → 日本語混じり 45 文字を type →
-   ウィンドウ撮影で入力を目視確認（ステータスバー「45 文字」まで一致）→
-   保存確認ダイアログを領域 snapshot で特定し「保存しない」を Invoke で押して終了。
-   別途、空にしてから閉じるボタン Invoke での終了も確認。
-4. idle は実入力に応じて変化（不在時 約1875 秒 → 操作後 22 秒）。locked 検出は
-   非ロック状態での正常系を確認（上記の通りロック実地は未実施）。
-5. sequence + hold のタイミングは本体の実測レポートで裏取り済み（上表）。
-6. clipboard set/get の往復、STOP ファイルでの拒否、も確認済み。
+1. Full-screen screenshot → the Sydney Opera House wallpaper, the desktop icon column and
+   the taskbar (7:54 / 2026/11/11) were visible.
+2. snapshot (Notepad) → 46 elements (document, menus, toolbar, title bar) obtained
+   with stable ids. Confirmed that `--diff` after typing returns only 5 changes and 2 additions.
+3. Notepad launch → click the document element → type 45 characters including Japanese →
+   window capture confirmed the input (matching even the status bar's "45 characters") →
+   the save-confirmation dialog was found with a region snapshot, and "Don't save" was pressed with Invoke to exit.
+   Separately, exiting by Invoke on the close button after emptying the document was also confirmed.
+4. idle changed with real input (about 1875 s while away → 22 s after use). Lock detection was
+   confirmed for the normal unlocked case (as above, not tested while actually locked).
+5. sequence + hold timing was backed by the server's own measurement report (table above).
+6. The clipboard set/get round trip and refusal with a STOP file were also confirmed.

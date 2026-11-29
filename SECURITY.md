@@ -1,22 +1,22 @@
-# セキュリティと安全設計
+# Security and safety design
 
-本キットの道具は、画面操作・キー入力・ファイル操作という強い権限を持つ。使用前に以下を理解すること。
+The tools in this kit hold strong powers: screen operation, keyboard input and file operations. Understand the following before use.
 
-## 守られていること
+## What is protected
 
-- Desktop Agent は `127.0.0.1` のみで待ち受け、外部ネットワークに開かない。リクエストはトークンヘッダ必須で、トークンファイルは本人のみ読めるACLにする。
-- 操作は単一ロックで直列化され、全アクションが日次ログに残る。
-- 自律実行用の権限overlay（denyリスト）で、破滅的コマンド（ディスク初期化、システム領域の削除、電源操作等）を機械的に禁止する運用を併用する。
+- The Desktop Agent listens on `127.0.0.1` only and is never opened to an outside network. Every request needs the token header, and the token file has an ACL that only its owner can read.
+- Operations are serialized by a single lock, and every action is recorded in a daily log.
+- In the author's setup this is combined with a permission overlay for autonomous runs (a deny list) that mechanically forbids destructive commands (disk initialization, deleting system areas, power operations, etc.).
 
-## 利用者の責任
+## Your responsibilities
 
-- **送信系ツールは明示指示がある時だけ使う。** メッセージ送信・投稿は取り消しが効かない。宛先とフォアグラウンドを送信前に1回確認し、送信後に表示で確認する。
-- **トークンを公開物に含めない。** 本キットの公開コピーからもトークン実物は除去済み。再生成して自分の環境だけで保持すること。
-- **ロック画面・セキュアデスクトップでは操作しない。** 認証情報の入力をAIに肩代わりさせない。
-- **郵便ポストに秘密を置かない。** 共有フォルダ経由の指示・成果物には、認証情報や個人情報を含めない。
-- GUI操作は誤クリックがあり得る。本キットは「要所確認＋速度優先」を前提に設計されており、重要な操作の前には人間が画面を見られる状態で使うこと。
+- **Use sending tools only on explicit instruction.** Sending a message or posting cannot be undone. Check the recipient and the foreground window once before sending, and check the screen after sending.
+- **Never put the token in anything you publish.** The real token has been removed from this public copy as well. Generate your own and keep it only in your environment.
+- **Do not operate on the lock screen or a secure desktop.** Do not let the AI enter credentials on your behalf.
+- **Do not put secrets in the mailbox.** Instructions and results passed through a shared folder must not contain credentials or personal information.
+- GUI operation can misclick. The kit is designed around "check at the key points, favour speed", so use it where a human can see the screen before important operations.
 
-## 想定外の使い方をしない
+## Do not use it for what it is not meant for
 
-- 他人のPCを操作する目的で使わない。本キットは「自分のPCを、自分のAIに操作させる」ためのもの。
-- 各サービスの利用規約に反する自動化（スパム送信等）に使わない。
+- Do not use it to operate someone else's PC. The kit is for letting **your** AI operate **your** PC.
+- Do not use it for automation that violates a service's terms of use (spam, etc.).
