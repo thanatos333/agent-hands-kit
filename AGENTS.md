@@ -49,9 +49,53 @@ desktop-agent windows --process notepad              # find: pick the numeric hw
 desktop-agent lease acquire --ttl 300 --owner me     # optional: keep other agents off the desktop
 desktop-agent focus <hwnd> --strict --owner me       # focus: error FOCUS_FAILED if it did not come to the front
 desktop-agent type "hello" --hwnd <hwnd> --owner me  # act: --hwnd refuses the input if <hwnd> is not in front
-desktop-agent wait-stable --window <hwnd>            # wait: until the window stops redrawing (no fixed sleeps)
-desktop-agent screenshot --window <hwnd> --scale 0.5 # verify: look, or check pixel / histogram / snapshot
+desktop-agent wait-for --window-exists "Save As"     # wait: until the effect you expect is there (v1.5)
+desktop-agent look --window <hwnd>                   # verify: as text first; an image only if text cannot tell
 ```
+
+### 3a. Observe cheaply: text first, images only on failure (v1.5)
+
+An image costs tokens by its **pixel count** (roughly width × height ÷ 750 for Claude; JPG quality does not matter),
+and every image stays in your context for the rest of the session. Round trips cost seconds each. So:
+
+**Check in this order, and stop at the first that answers the question:**
+
+| # | Check | Use for | Cost |
+|---|---|---|---|
+| 1 | Put the check **inside the action**: a `sequence` step with `expect` / `settle`, or a `checkpoint` step | Anything you can state in advance ("the dialog opens", "the text appears", "the pixel turns green") | 0 extra calls, 0 images |
+| 2 | `wait-for <condition>` | Waiting for an effect: a window opens/closes, a text appears, a pixel changes | 1 call, text only |
+| 3 | `pixel` / `histogram` | Colors: a fill landed, a canvas is not black | text only |
+| 4 | `look` (`--ocr` for custom-drawn UIs) | "What is on the screen now?": front window, other windows, focus, named controls, OCR lines | text only |
+| 5 | `find-text` / `snapshot --diff` | Where is X? What changed in the control tree? | text only |
+| 6 | `screenshot --changed` | You need to *see* the effect: returns only the box that changed, or no image at all | small image |
+| 7 | `screenshot --rect ... --scale 0.5` | A region you have to judge visually | medium image |
+| 8 | Full-screen `screenshot` | Last resort: you are lost | large image |
+
+Rules:
+
+- **Do not take a screenshot "to confirm" a step that has an `expect`.** If the expectation held, the step did what you asked.
+- **On failure the tool already took the picture for you:** a failed `sequence` / `wait-for` returns `code`, `observed`
+  (text) and `failShot` (a small JPG of where the check looked). Read `observed` first; open `failShot` only if that is not enough.
+- **Batch.** One `sequence` with expectations beats five calls with a look after each. Use `--quiet` when you only need "it worked".
+- Use `--compact` (or `DESKTOP_AGENT_COMPACT=1`) for one-line JSON. Japanese is printed as is (not `\uXXXX`) since v1.5.
+- In long sessions, keep screenshots as files and open only the ones you need; do not re-open an image to re-check it.
+
+Example: type, press a button, and verify the dialog and the status text, in **one call, no image**:
+
+```json
+[
+ {"do":"click","x":378,"y":260},
+ {"do":"type","text":"hello","expect":{"text":"hello","textRect":[220,245,320,32]}},
+ {"do":"click","element":"e3","settle":300,
+  "expect":{"windowExists":"Confirm","text":"Saved","textRect":[440,300,270,70]},"expectTimeoutMs":4000},
+ {"do":"checkpoint","pixel":[328,361,"#28B45A",30]}
+]
+```
+
+Condition keys (for `expect`, `precond`, `checkpoint` and `wait-for --cond`; all given keys must hold):
+`process`, `window` (front title contains), `windowExists`, `windowGone`, `uiaText`, `text` (+ `textRect`, `textLang`: OCR),
+`pixel` `[x,y,"#RRGGBB",tol]`, `regionDominant` `[x,y,w,h,"#RRGGBB",tol,minFrac]`, `not` (a nested condition that must not hold);
+in `checkpoint` also `pixelChanged` / `regionChanged` against the sequence start.
 
 - **Always pass `--hwnd <target>` on input** and the same `--owner <name>` on every call. Input to the wrong window is
   then impossible: it is refused before anything is sent (`WINDOW_NOT_FOREGROUND`), and you just focus and retry.
@@ -80,7 +124,7 @@ desktop-agent screenshot --window <hwnd> --scale 0.5 # verify: look, or check pi
 | UI language | `snapshot` / `find-text --lang` | Button names differ (`保存` / `Save`); prefer UIA element IDs or `--lang` to match. |
 | STOP file | doctor `desktop-agent:stopfile` | A human stopped the agent on purpose. Never remove it yourself. |
 
-## 5. Error codes (desktop-agent, v1.4)
+## 5. Error codes (desktop-agent, v1.4–1.5)
 
 | `code` | Meaning | What to do |
 |---|---|---|
@@ -95,7 +139,8 @@ desktop-agent screenshot --window <hwnd> --scale 0.5 # verify: look, or check pi
 | `PASTE_CLIPBOARD_OVERWRITTEN` | Another program replaced the clipboard after the write. Nothing was pressed. | `--fallback type` or `type`. (Refused in every mode: pasting would insert someone else's text.) |
 | `PASTE_READBACK_MISMATCH` | The readback differs from the text. Nothing was pressed. | `--fallback type` or `type`. |
 | `PASTE_CLIPBOARD_BUSY` | The clipboard could not be written, or stayed locked so a Ctrl+V would be ignored. | Retry once, then `--fallback type`. |
-| `WAIT_TIMEOUT` | `wait-stable` region kept changing (cursor, caret, animation). | Smaller region, longer `--timeout`, or move the cursor away first. |
+| `WAIT_TIMEOUT` | `wait-stable`: the region kept changing (cursor, caret, animation). `wait-for` (v1.5): the condition did not hold in time; `detail.observed` says what was seen, `detail.failShot` is a small image. | wait-stable: smaller region, longer `--timeout`, or move the cursor away. wait-for: read `observed`, then decide. |
+| `EXPECT_FAILED` / `PRECOND_FAILED` / `CHECKPOINT_FAILED` / `SETTLE_TIMEOUT` | (v1.5, in a `sequence` result) a step's check did not hold; `failedAt` is the step, `error` has the observation, `failShot` the image. Steps after it did not run. | Read `error`; open `failShot` only if needed. Fix the cause, then rerun from that step. |
 | `BAD_ARGUMENT` | An option value is invalid. | Fix the command (`desktop-agent help`). |
 
 Errors without a `code` are older plain messages; read `error`. The client's exit code is 1 whenever `ok` is false.

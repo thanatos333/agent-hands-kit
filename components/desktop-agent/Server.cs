@@ -9,9 +9,16 @@ namespace DesktopAgent;
 /// desktop commands, logs every action, hosts the tray icon.</summary>
 internal static class Server
 {
-    public const int Port = 8791;
-    public static readonly string BaseDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "tools", "desktop-agent");
+    public const int DefaultPort = 8791;
+    /// <summary>v1.5: DESKTOP_AGENT_PORT / DESKTOP_AGENT_DIR let a second (test)
+    /// instance run beside the installed one: its own port, token, logs and
+    /// shots. Unset = the installed defaults (8791, ~\tools\desktop-agent).</summary>
+    public static readonly int Port =
+        int.TryParse(Environment.GetEnvironmentVariable("DESKTOP_AGENT_PORT"), out int envPort) && envPort is > 1024 and < 65536
+            ? envPort : DefaultPort;
+    public static readonly string BaseDir =
+        Environment.GetEnvironmentVariable("DESKTOP_AGENT_DIR") is { Length: > 0 } envDir ? envDir
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "tools", "desktop-agent");
     public static string TokenPath => Path.Combine(BaseDir, "token.txt");
     public static string StopPath => Path.Combine(BaseDir, "STOP");
     public static string ShotsDir => Path.Combine(BaseDir, "shots");
@@ -128,7 +135,7 @@ internal static class Server
     public static int Run()
     {
         NativeMethods.timeBeginPeriod(1); // 1ms timer granularity for hold/sequence precision
-        using var mutex = new Mutex(true, "DesktopAgentServeMutex", out bool createdNew);
+        using var mutex = new Mutex(true, Port == DefaultPort ? "DesktopAgentServeMutex" : $"DesktopAgentServeMutex-{Port}", out bool createdNew);
         if (!createdNew)
         {
             Log("serve", "another instance is already running; exiting", false, "mutex held");
@@ -555,6 +562,97 @@ internal static class Server
                 return new JsonObject { ["stable"] = true, ["waitedMs"] = sw.ElapsedMilliseconds, ["changes"] = changes,
                                         ["x"] = wx, ["y"] = wy, ["width"] = ww, ["height"] = wh };
             }
+            case "wait-for":
+            {
+                // v1.5: wait until a condition holds (a dialog opened/closed, a text
+                // appeared, a pixel turned a color...) instead of looking again and
+                // again with screenshots. Same condition language as sequence expect.
+                EnsureUnlocked(action);
+                if (req["cond"] is not JsonObject cond || cond.Count == 0)
+                    throw new AgentError("BAD_ARGUMENT", "wait-for needs a condition",
+                        "e.g. wait-for --window-exists \"名前を付けて保存\" or --text \"保存しました\" or --cond '{\"pixel\":[x,y,\"#RRGGBB\"]}'");
+                foreach (var kv in cond)
+                    if (!ConditionKeys.Contains(kv.Key))
+                        throw new AgentError("BAD_ARGUMENT", $"unknown condition key '{kv.Key}'", "keys: " + string.Join(", ", ConditionKeys));
+                int timeoutMs = Math.Clamp(OptInt(req, "timeoutMs", 5000), 100, 60000);
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                if (WaitForCondition(cond, timeoutMs, out string obs))
+                    return new JsonObject { ["met"] = true, ["waitedMs"] = sw.ElapsedMilliseconds, ["observed"] = obs.Trim() };
+                var detail = new JsonObject { ["waitedMs"] = sw.ElapsedMilliseconds, ["observed"] = obs.Trim() };
+                if (OptBool(req, "failShot", true) && ObserveOps.FailShot(ShotsDir, CondRect(cond)) is string fp) detail["failShot"] = fp;
+                throw new AgentError("WAIT_TIMEOUT", $"condition not met within {timeoutMs} ms: {cond.ToJsonString()}",
+                    "look at 'observed' first; open failShot only if that is not enough", detail);
+            }
+            case "look":
+            {
+                // v1.5: text-first observation in one call -- what is in front, what
+                // else is open, what has focus, the named controls (UIA), and
+                // optionally the OCR text of a region. Use before any screenshot.
+                EnsureUnlocked(action);
+                var (fh, fpid, fproc, ftitle) = DesktopOps.ForegroundInfo();
+                var data = new JsonObject();
+                var fgo = new JsonObject { ["hwnd"] = fh, ["process"] = fproc, ["title"] = ftitle };
+                if (fh != 0 && NativeMethods.GetWindowRect(new IntPtr(fh), out var frc))
+                    fgo["r"] = new JsonArray(frc.Left, frc.Top, frc.Width, frc.Height);
+                data["fg"] = fgo;
+                int maxWin = Math.Clamp(OptInt(req, "windows", 8), 0, 50);
+                if (maxWin > 0)
+                {
+                    var wl = new JsonArray();
+                    foreach (var w in DesktopOps.GetWindows(includeCloaked: false).Where(w => w.Hwnd != fh).Take(maxWin))
+                        wl.Add(w.Minimized ? $"[{w.Hwnd}] {w.ProcessName}: {w.Title} (min)" : $"[{w.Hwnd}] {w.ProcessName}: {w.Title}");
+                    data["others"] = wl;
+                }
+                if (ObserveOps.FocusedInfo() is { } foc) data["focus"] = JsonNode.Parse(JsonSerializer.Serialize(foc));
+
+                IntPtr target = Opt(req, "window") is string lsel ? new IntPtr(DesktopOps.ResolveWindow(lsel).Hwnd) : new IntPtr(fh);
+                int maxEl = Math.Clamp(OptInt(req, "elements", 25), 0, 300);
+                int[]? region = req["rect"] is JsonArray lra && lra.Count == 4 ? lra.Select(v => v!.GetValue<int>()).ToArray() : null;
+                if (maxEl > 0 && target != IntPtr.Zero)
+                {
+                    try
+                    {
+                        // Ask for more than we show: unnamed elements are dropped below.
+                        var snap = UiaOps.Snapshot(target, 10, Math.Min(300, maxEl * 4), region, false);
+                        var els = new JsonArray(); int named = 0;
+                        foreach (var e in snap.Elements)
+                        {
+                            string n = e.TryGetValue("n", out var nv) ? nv?.ToString() ?? "" : "";
+                            if (n.Length == 0) continue;
+                            if (++named > maxEl) break;
+                            string t = e.TryGetValue("t", out var tv) ? tv?.ToString() ?? "" : "";
+                            string line = $"{e["id"]} {t} \"{(n.Length > 60 ? n[..60] + "…" : n)}\"";
+                            if (e.TryGetValue("val", out var vv) && vv?.ToString() is { Length: > 0 } vs) line += $" = \"{(vs.Length > 40 ? vs[..40] + "…" : vs)}\"";
+                            if (e.ContainsKey("off")) line += " (offscreen)";
+                            if (e.ContainsKey("en")) line += " (disabled)";
+                            els.Add(line);
+                        }
+                        data["elements"] = els;
+                        data["elementsTotal"] = snap.Elements.Count;
+                        if (named == 0)
+                            data["hint"] = "UI Automation sees no named controls here (custom-drawn UI): use look --ocr, pixel/histogram, or a region screenshot";
+                    }
+                    catch (Exception ex) { data["elementsError"] = ex.Message; }
+                }
+                if (OptBool(req, "ocr", false))
+                {
+                    int ox, oy, ow, oh;
+                    if (region != null) (ox, oy, ow, oh) = (region[0], region[1], region[2], region[3]);
+                    else if (target != IntPtr.Zero && NativeMethods.GetWindowRect(target, out var orc) && orc.Width > 0) (ox, oy, ow, oh) = (orc.Left, orc.Top, orc.Width, orc.Height);
+                    else (ox, oy, ow, oh) = DesktopOps.VirtualScreenRect();
+                    var (vx, vy, vw, vh) = DesktopOps.VirtualScreenRect();
+                    int cx0 = Math.Max(ox, vx), cy0 = Math.Max(oy, vy), cx1 = Math.Min(ox + ow, vx + vw), cy1 = Math.Min(oy + oh, vy + vh);
+                    using var bmp = DesktopOps.CaptureBitmap(cx0, cy0, cx1 - cx0, cy1 - cy0);
+                    int maxLines = Math.Clamp(OptInt(req, "maxLines", 60), 1, 400);
+                    var lines = OcrOps.ReadLines(bmp, Opt(req, "lang"));
+                    var ol = new JsonArray();
+                    foreach (var l in lines.Take(maxLines)) ol.Add($"{cx0 + l.X},{cy0 + l.Y} {l.Line}");
+                    data["ocr"] = ol;
+                    data["ocrRect"] = new JsonArray(cx0, cy0, cx1 - cx0, cy1 - cy0);
+                    if (lines.Count > maxLines) data["ocrTruncated"] = lines.Count;
+                }
+                return data;
+            }
             case "windows":
             {
                 var arr = new JsonArray();
@@ -599,7 +697,39 @@ internal static class Server
                 int quality = OptInt(req, "quality", 85);
                 double scale = req["scale"] != null ? req["scale"]!.GetValue<double>() : 1.0;
                 if (scale <= 0 || scale > 1) throw new InvalidOperationException("scale must be in (0, 1]");
-                var shot = DesktopOps.CaptureScreenshot(x, y, w, h, Opt(req, "out"), ShotsDir, format, quality, scale);
+                if (OptBool(req, "changed", false))
+                {
+                    // v1.5: return only what changed since this caller's last
+                    // --changed shot of the same scope. No change = no image at all.
+                    string key = $"{CallerOwner(req)}|{scope}|{x},{y},{w},{h}";
+                    int tol = Math.Clamp(OptInt(req, "tol", 24), 0, 255);
+                    int minPx = Math.Max(1, OptInt(req, "minPixels", 24));
+                    int pad = Math.Clamp(OptInt(req, "pad", 8), 0, 200);
+                    using var cur = DesktopOps.CaptureBitmap(x, y, w, h);
+                    var ch = ObserveOps.Compare(key, cur, x, y, tol, minPx, OptBool(req, "reset", false));
+                    var res = new JsonObject { ["scope"] = scope, ["baseline"] = ch.Baseline, ["changed"] = ch.Changed };
+                    if (!ch.Changed)
+                    {
+                        res["changedPixels"] = ch.ChangedPixels;
+                        res["note"] = "nothing changed since the last --changed shot; no image written";
+                        return res;
+                    }
+                    var crop = new System.Drawing.Rectangle(ch.X - x - pad, ch.Y - y - pad, ch.W + 2 * pad, ch.H + 2 * pad);
+                    var cshot = ObserveOps.Save(cur, crop, ShotsDir, ch.Baseline ? "shot" : "changed", format is "jpg" or "jpeg" ? "jpg" : "png", quality, scale);
+                    crop.Intersect(new System.Drawing.Rectangle(0, 0, w, h));
+                    res["path"] = cshot.Path;
+                    res["x"] = x + crop.X; res["y"] = y + crop.Y;
+                    res["srcWidth"] = crop.Width; res["srcHeight"] = crop.Height;
+                    res["width"] = cshot.Width; res["height"] = cshot.Height;
+                    if (!ch.Baseline)
+                    {
+                        res["changedPixels"] = ch.ChangedPixels;
+                        res["changedFrac"] = Math.Round(ch.ChangedFrac, 5);
+                        res["areaFrac"] = Math.Round(crop.Width * (double)crop.Height / (w * (double)h), 4);
+                    }
+                    return res;
+                }
+                var shot =DesktopOps.CaptureScreenshot(x, y, w, h, Opt(req, "out"), ShotsDir, format, quality, scale);
                 return new JsonObject
                 {
                     ["path"] = shot.Path, ["scope"] = scope, ["x"] = x, ["y"] = y,
@@ -865,7 +995,15 @@ internal static class Server
                 long guardHwnd = req["guardHwnd"] != null ? req["guardHwnd"]!.GetValue<long>()
                     : req["hwnd"] != null ? req["hwnd"]!.GetValue<long>() : 0;
                 bool receipt = OptBool(req, "receipt", true);
-                return RunSequence(steps, dryRun, guardHwnd, receipt);
+                var seqRes = RunSequence(steps, dryRun, guardHwnd, receipt);
+                // v1.5: "quiet" = on success return only the totals (no per-step
+                // report, no receipt image path): the cheapest possible "it worked".
+                if (OptBool(req, "quiet", false) && seqRes["error"] == null)
+                {
+                    var lean = new JsonObject { ["ok"] = true, ["executed"] = seqRes["executed"]!.DeepClone(), ["totalMs"] = seqRes["totalMs"]!.DeepClone() };
+                    return lean;
+                }
+                return seqRes;
             }
             case "type":
             {
@@ -1164,8 +1302,69 @@ internal static class Server
             observed += $" regionFrac({rx},{ry},{rw}x{rh})={frac:F3} want >={minFrac:F2} of {ra[4]!.GetValue<string>()}±{tol}";
             if (frac < minFrac) return false;
         }
+        // v1.5 keys -----------------------------------------------------------
+        // "windowExists": some visible window's title contains this (a dialog that
+        // opened behind or beside the foreground counts too).
+        if (cond["windowExists"] is JsonNode we)
+        {
+            string want = we.GetValue<string>();
+            var hit = DesktopOps.GetWindows(includeCloaked: false).FirstOrDefault(w => w.Title.Contains(want, StringComparison.OrdinalIgnoreCase));
+            observed += hit != null ? $" windowExists(\"{want}\")=[{hit.Hwnd}] \"{hit.Title}\"" : $" windowExists(\"{want}\")=none";
+            if (hit == null) return false;
+        }
+        // "windowGone": no visible window's title contains this (the dialog closed).
+        if (cond["windowGone"] is JsonNode wg)
+        {
+            string want = wg.GetValue<string>();
+            var hit = DesktopOps.GetWindows(includeCloaked: false).FirstOrDefault(w => w.Title.Contains(want, StringComparison.OrdinalIgnoreCase));
+            observed += hit != null ? $" windowGone(\"{want}\") still open: [{hit.Hwnd}] \"{hit.Title}\"" : $" windowGone(\"{want}\")=yes";
+            if (hit != null) return false;
+        }
+        // "text": OCR finds this text in "textRect" [x,y,w,h] (default: the
+        // foreground window). For custom-drawn UIs where uiaText sees nothing.
+        if (cond["text"] is JsonNode tn)
+        {
+            string want = tn.GetValue<string>();
+            int tx, ty, tw, th;
+            if (cond["textRect"] is JsonArray tr && tr.Count == 4)
+                (tx, ty, tw, th) = (tr[0]!.GetValue<int>(), tr[1]!.GetValue<int>(), tr[2]!.GetValue<int>(), tr[3]!.GetValue<int>());
+            else if (hwnd != 0 && NativeMethods.GetWindowRect(new IntPtr(hwnd), out var rc) && rc.Width > 0 && rc.Height > 0)
+                (tx, ty, tw, th) = (rc.Left, rc.Top, rc.Width, rc.Height);
+            else (tx, ty, tw, th) = DesktopOps.VirtualScreenRect();
+            using var bmp = DesktopOps.CaptureBitmap(tx, ty, tw, th);
+            var m = OcrOps.FindText(bmp, want, cond["textLang"]?.GetValue<string>());
+            observed += m != null ? $" text(\"{want}\") at {tx + m.X},{ty + m.Y}" : $" text(\"{want}\") not found in {tx},{ty},{tw}x{th}";
+            if (m == null) return false;
+        }
+        // "not": a nested condition that must NOT hold (e.g. {"not":{"pixel":[..]}}).
+        if (cond["not"] is JsonObject neg)
+        {
+            bool inner = ConditionMet(neg, out string negObs);
+            observed += $" not({negObs.Trim()})={(inner ? "held -> fail" : "ok")}";
+            if (inner) return false;
+        }
         return true;
     }
+
+    /// <summary>The screen area a condition looks at (for failure evidence):
+    /// textRect, a regionDominant/regionChanged rect, or a box around a pixel.
+    /// Null = no specific area (the foreground window is used).</summary>
+    private static int[]? CondRect(JsonObject cond)
+    {
+        static int I(JsonArray a, int i) => a[i]!.GetValue<int>();
+        if (cond["textRect"] is JsonArray t && t.Count == 4) return new[] { I(t, 0), I(t, 1), I(t, 2), I(t, 3) };
+        foreach (string k in new[] { "regionDominant", "regionChanged" })
+            if (cond[k] is JsonArray r && r.Count >= 4) return new[] { I(r, 0), I(r, 1), I(r, 2), I(r, 3) };
+        foreach (string k in new[] { "pixel", "pixelChanged" })
+            if (cond[k] is JsonArray p && p.Count >= 2) return new[] { I(p, 0) - 80, I(p, 1) - 60, 160, 120 };
+        if (cond["not"] is JsonObject n) return CondRect(n);
+        return null;
+    }
+
+    /// <summary>Condition keys understood by ConditionMet (used to split a
+    /// checkpoint step and to validate wait-for).</summary>
+    private static readonly string[] ConditionKeys =
+        { "process", "window", "uiaText", "pixel", "regionDominant", "windowExists", "windowGone", "text", "textRect", "textLang", "not" };
 
     private static bool WaitForCondition(JsonObject cond, int timeoutMs, out string observed)
     {
@@ -1181,7 +1380,8 @@ internal static class Server
     private static readonly HashSet<string> StepControlKeys = new(StringComparer.Ordinal)
     {
         "do", "delay", "precond", "expect", "precondTimeoutMs", "expectTimeoutMs",
-        "pixel", "regionDominant", "pixelChanged", "regionChanged",
+        "pixel", "regionDominant", "pixelChanged", "regionChanged", "settle",
+        "windowExists", "windowGone", "textRect", "textLang", "not",
     };
 
     private static JsonObject SubRequest(JsonObject stepObj)
@@ -1203,7 +1403,7 @@ internal static class Server
     private static void EvaluateCheckpoint(JsonObject step, System.Drawing.Bitmap? baseline, int vx, int vy)
     {
         var cond = new JsonObject();
-        foreach (string k in new[] { "process", "window", "uiaText", "pixel", "regionDominant" })
+        foreach (string k in ConditionKeys)
             if (step[k] != null) cond[k] = step[k]!.DeepClone();
         if (cond.Count > 0 && !ConditionMet(cond, out string obs))
             throw new InvalidOperationException($"checkpoint failed: {obs}");
@@ -1348,6 +1548,8 @@ internal static class Server
         var total = System.Diagnostics.Stopwatch.StartNew();
         int executed = 0;
         string? failedError = null;
+        string? failedCode = null;
+        int[]? failedRect = null;
         int failedAt = -1;
 
         var (vx, vy, vw, vh) = DesktopOps.VirtualScreenRect();
@@ -1391,16 +1593,33 @@ internal static class Server
                         {
                             int preTmo = stepObj["precondTimeoutMs"]?.GetValue<int>() ?? 3000;
                             if (!WaitForCondition(pre, preTmo, out string preObs))
-                                throw new InvalidOperationException($"precondition not met within {preTmo}ms: {pre.ToJsonString()} (observed: {preObs})");
+                                throw new SequenceStepError("PRECOND_FAILED", $"precondition not met within {preTmo}ms: {pre.ToJsonString()} (observed: {preObs})", CondRect(pre));
                         }
                         DispatchDesktop(doAction, SubRequest(stepObj));
+                        // v1.5 "settle": wait until the screen stops changing after the
+                        // step (number = ms of stillness on the foreground window, or
+                        // {"rect":[x,y,w,h],"stableMs":..,"timeoutMs":..}).
+                        if (stepObj["settle"] is JsonNode st)
+                        {
+                            var sreq = new JsonObject { ["action"] = "wait-stable" };
+                            if (st is JsonObject so) { foreach (var kv in so) sreq[kv.Key] = kv.Value?.DeepClone(); }
+                            else sreq["stableMs"] = st.GetValue<int>();
+                            if (sreq["rect"] == null)
+                            {
+                                IntPtr fgw = NativeMethods.GetForegroundWindow();
+                                if (fgw != IntPtr.Zero && NativeMethods.GetWindowRect(fgw, out var frc) && frc.Width > 0)
+                                    sreq["rect"] = new JsonArray(frc.Left, frc.Top, frc.Width, frc.Height);
+                            }
+                            try { DispatchDesktop("wait-stable", sreq); }
+                            catch (AgentError ae) { throw new SequenceStepError("SETTLE_TIMEOUT", ae.Message, sreq["rect"]); }
+                        }
                         // Expectation: the step only counts as done once its observable
                         // effect actually arrived.
                         if (stepObj["expect"] is JsonObject exp)
                         {
                             int expTmo = stepObj["expectTimeoutMs"]?.GetValue<int>() ?? 5000;
                             if (!WaitForCondition(exp, expTmo, out string expObs))
-                                throw new InvalidOperationException($"expectation not met within {expTmo}ms: {exp.ToJsonString()} (observed: {expObs})");
+                                throw new SequenceStepError("EXPECT_FAILED", $"expectation not met within {expTmo}ms: {exp.ToJsonString()} (observed: {expObs})", CondRect(exp));
                         }
                         CollectReceiptPoints(stepObj, doAction, receiptPts);
                     }
@@ -1410,6 +1629,10 @@ internal static class Server
                 {
                     failedAt = i;
                     failedError = ex.Message;
+                    failedCode = ex is SequenceStepError se ? se.Code
+                               : ex is AgentError ae2 ? ae2.Code
+                               : doAction == "checkpoint" ? "CHECKPOINT_FAILED" : "STEP_FAILED";
+                    failedRect = ex is SequenceStepError se2 ? se2.Rect : doAction == "checkpoint" ? CondRect(stepObj) : null;
                     stepSw.Stop();
                     report.Add(new JsonObject
                     {
@@ -1448,7 +1671,14 @@ internal static class Server
             ["totalMs"] = Math.Round(total.Elapsed.TotalMilliseconds, 2),
         };
         if (dryRun) result["dryRun"] = true;
-        if (failedError != null) { result["failedAt"] = failedAt; result["error"] = failedError; }
+        if (failedError != null)
+        {
+            result["failedAt"] = failedAt; result["error"] = failedError; result["code"] = failedCode;
+            // v1.5: images only on failure -- a small evidence crop of where the
+            // check looked (or the foreground window), so the caller can see what
+            // went wrong without a separate full-screen round trip.
+            if (!dryRun && ObserveOps.FailShot(ShotsDir, failedRect) is string fp) result["failShot"] = fp;
+        }
         // Receipt: a tight crop around everything the sequence touched, so the
         // caller can verify the outcome without a full screenshot round trip.
         if (wantReceipt && !dryRun && receiptPts.Count > 0)
@@ -1491,6 +1721,20 @@ internal static class Server
         ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
         ctx.Response.Close();
     }
+}
+
+/// <summary>v1.5: a sequence step failure with a code and the screen rect the
+/// failed check was about (for the failure evidence image).</summary>
+internal sealed class SequenceStepError : Exception
+{
+    public string Code { get; }
+    public int[]? Rect { get; }
+    public SequenceStepError(string code, string message, JsonNode? rect) : base(message)
+    {
+        Code = code;
+        Rect = rect is JsonArray a && a.Count == 4 ? a.Select(v => v!.GetValue<int>()).ToArray() : null;
+    }
+    public SequenceStepError(string code, string message, int[]? rect) : base(message) { Code = code; Rect = rect; }
 }
 
 /// <summary>A failure with a stable machine-readable code (v1.4). The server

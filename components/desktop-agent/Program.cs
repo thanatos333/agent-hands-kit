@@ -71,6 +71,33 @@ internal static class Program
         return await resp.Content.ReadAsStringAsync();
     }
 
+    /// <summary>v1.5 output: Japanese and quotes are written as themselves, not as
+    /// \uXXXX escapes (one escaped character costs about six characters of tokens).
+    /// Still valid JSON. DESKTOP_AGENT_ASCII=1 restores the escaped ASCII-only output
+    /// for a consumer that cannot read UTF-8; --compact (or DESKTOP_AGENT_COMPACT=1)
+    /// drops the indentation.</summary>
+    private static JsonSerializerOptions OutputOptions(bool compactSwitch)
+    {
+        bool ascii = Environment.GetEnvironmentVariable("DESKTOP_AGENT_ASCII") == "1";
+        bool compact = compactSwitch || Environment.GetEnvironmentVariable("DESKTOP_AGENT_COMPACT") == "1";
+        var o = new JsonSerializerOptions { WriteIndented = !compact };
+        if (!ascii)
+        {
+            o.Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping;
+            try { Console.OutputEncoding = new UTF8Encoding(false); } catch { }
+        }
+        return o;
+    }
+
+    private static JsonArray IntArr(string csv, int n, string flag)
+    {
+        var parts = csv.Split(',').Select(s => int.Parse(s.Trim())).ToArray();
+        if (parts.Length != n) throw new InvalidOperationException($"{flag} needs {n} comma-separated integers");
+        var a = new JsonArray();
+        foreach (int v in parts) a.Add(v);
+        return a;
+    }
+
     private sealed class ArgParser
     {
         private readonly Queue<string> _pos = new();
@@ -156,6 +183,10 @@ internal static class Program
                 if (p.Flag("format") is string f) req["format"] = f;
                 req["quality"] = p.FlagInt("quality", 85);
                 if (p.Flag("scale") is string sc) req["scale"] = double.Parse(sc, System.Globalization.CultureInfo.InvariantCulture);
+                if (p.Switch("changed")) req["changed"] = true;     // v1.5
+                if (p.Switch("reset")) req["reset"] = true;
+                if (p.Flag("tol") is string stol) req["tol"] = int.Parse(stol);
+                if (p.Flag("min-pixels") is string smp) req["minPixels"] = int.Parse(smp);
                 if (p.Flag("rect") is string r)
                 {
                     var parts = r.Split(',').Select(int.Parse).ToArray();
@@ -410,6 +441,51 @@ internal static class Program
                 req["steps"] = JsonNode.Parse(json) ?? throw new InvalidOperationException("sequence: invalid JSON steps");
                 if (p.Switch("dry-run")) req["dryRun"] = true;
                 if (p.Switch("no-receipt")) req["receipt"] = false;
+                if (p.Switch("quiet")) req["quiet"] = true;
+                break;
+            }
+            case "wait-for":
+            {
+                // v1.5: wait until a condition holds. Flags build the condition;
+                // --cond '<json>' gives it directly (flags are merged into it).
+                req["action"] = "wait-for";
+                var cond = p.Flag("cond") is string cj ? (JsonNode.Parse(cj) as JsonObject ?? throw new InvalidOperationException("--cond must be a JSON object")) : new JsonObject();
+                if (p.Flag("window-exists") is string we) cond["windowExists"] = we;
+                if (p.Flag("window-gone") is string wg) cond["windowGone"] = wg;
+                if (p.Flag("fg-title") is string ft) cond["window"] = ft;
+                if (p.Flag("process") is string pr) cond["process"] = pr;
+                if (p.Flag("uia-text") is string ut) cond["uiaText"] = ut;
+                if (p.Flag("text") is string tx)
+                {
+                    cond["text"] = tx;
+                    if (p.Flag("rect") is string tr) cond["textRect"] = IntArr(tr, 4, "--rect");
+                    if (p.Flag("lang") is string tl) cond["textLang"] = tl;
+                }
+                if (p.Flag("pixel") is string px)
+                {
+                    // x,y,#RRGGBB[,tol]
+                    var parts = px.Split(',');
+                    if (parts.Length < 3) throw new InvalidOperationException("--pixel needs x,y,#RRGGBB[,tol]");
+                    var arr = new JsonArray(int.Parse(parts[0]), int.Parse(parts[1]), parts[2]);
+                    if (parts.Length >= 4) arr.Add(int.Parse(parts[3]));
+                    cond["pixel"] = arr;
+                }
+                if (p.Switch("not")) cond = new JsonObject { ["not"] = cond };
+                req["cond"] = cond;
+                req["timeoutMs"] = p.FlagInt("timeout", 5000);
+                if (p.Switch("no-fail-shot")) req["failShot"] = false;
+                break;
+            }
+            case "look":
+            {
+                req["action"] = "look";
+                if (p.Flag("window") is string lw) req["window"] = lw;
+                if (p.Flag("rect") is string lr) req["rect"] = IntArr(lr, 4, "--rect");
+                if (p.Switch("ocr")) req["ocr"] = true;
+                if (p.Flag("lang") is string ll) req["lang"] = ll;
+                req["elements"] = p.FlagInt("elements", 25);
+                req["windows"] = p.FlagInt("windows", 8);
+                req["maxLines"] = p.FlagInt("max-lines", 60);
                 break;
             }
             case "setvalue":
@@ -459,7 +535,7 @@ internal static class Program
         {
             var node = JsonNode.Parse(raw);
             bool ok = node?["ok"]?.GetValue<bool>() ?? false;
-            Console.WriteLine(node?.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            Console.WriteLine(node?.ToJsonString(OutputOptions(p.Switch("compact"))));
             return ok ? 0 : 1;
         }
         catch
@@ -492,8 +568,21 @@ internal static class Program
           lease acquire [--ttl sec] | lease release [--force] | lease status
                      exclusive GUI lease: while held, other owners' input is refused.
                      Input also auto-holds a 20s lease per owner.
+          look [--window w] [--rect x,y,w,h] [--ocr [--lang ja]] [--elements n] [--windows n]
+                     TEXT-FIRST observation (v1.5): foreground window, other windows,
+                     focused element, named controls (clickable ids), and with --ocr
+                     the OCR'd lines of the window/rect. Try this before any screenshot.
+          wait-for <condition> [--timeout ms] [--not] [--no-fail-shot]
+                     wait until it holds (v1.5). condition flags (combine = all must hold):
+                     --window-exists t | --window-gone t | --fg-title t | --process p |
+                     --uia-text t | --text t [--rect x,y,w,h] [--lang ja] |
+                     --pixel x,y,#RRGGBB[,tol] | --cond '<json>'. Timeout -> WAIT_TIMEOUT
+                     with 'observed' and a small failShot image path.
           screenshot [--window <hwnd|title>] [--rect x,y,w,h] [--out <path>]
                      [--format png|jpg] [--quality n] [--scale 0.5]
+                     [--changed [--reset] [--tol n] [--min-pixels n]]
+                     --changed (v1.5): only the box that changed since your last --changed
+                     shot of the same scope; no change -> no image at all.
           snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff] [--full]
                      UIA tree pruned to interactive elements, compact fields, stable IDs.
                      --diff returns only added/changed/removed vs the previous snapshot.
@@ -533,6 +622,10 @@ internal static class Program
                      {"do":"checkpoint","regionChanged":[x,y,w,h]} verifies change
                      vs the sequence start; a receipt crop of the touched area is
                      attached to the result. --dry-run traces geometry, presses nothing.
+                     v1.5: conditions also accept windowExists / windowGone / text
+                     (OCR, textRect) / not; a step may carry "settle": ms (wait until
+                     the screen is still); --quiet returns only {ok,executed,totalMs}
+                     on success; a failure returns code + failShot (small image path).
           setvalue <elementId> <text...>
           scrollintoview <elementId>
           launch <app> [--args "..."]

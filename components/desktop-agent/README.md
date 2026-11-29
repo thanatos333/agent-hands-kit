@@ -12,7 +12,7 @@ That is why the agent is split in two.
 - **Resident server**: `desktop-agent.exe serve`
   - Runs from the scheduled task `AronaDesktopAgent` (starts at logon, in the interactive session = session 1,
     highest privileges). Shows a tray icon while it runs.
-  - Listens on `http://127.0.0.1:8791/` only (never opened to the outside). Authenticated by the `X-Token` header
+  - Listens on `http://127.0.0.1:8791/` only (never opened to the outside; `DESKTOP_AGENT_PORT` changes it for a test instance). Authenticated by the `X-Token` header
     (the token is `%USERPROFILE%\tools\desktop-agent\token.txt`, with an ACL for its owner only).
   - Desktop operations are serialized by a single lock, and every response returns the measured `elapsedMs`.
   - `timeBeginPeriod(1)` raises the timer resolution; precise waits use a sleep + spin hybrid.
@@ -56,6 +56,46 @@ and restart the resident task.
 | `wait-stable [--rect x,y,w,h \| --window w] [--stable ms] [--timeout ms]` | [v1.4] Wait until drawing in a region stops (instead of a fixed sleep). Times out with `WAIT_TIMEOUT` |
 | `windows [--process p] [--title t]` | [v1.4] Filter the list |
 | `paste ... [--verify strict\|lenient] [--fallback none\|type]` | [v1.4] Read-back retries, refusal with a reason (`code`), automatic switch to typing. See below |
+| `look [--window w] [--rect x,y,w,h] [--ocr [--lang ja]] [--elements n] [--windows n]` | [v1.5] Text-first observation in one call: front window, other windows, focused element, named controls (clickable ids), and with `--ocr` the OCR lines of the window/rect |
+| `wait-for <condition> [--timeout ms] [--not]` | [v1.5] Wait until a condition holds: `--window-exists` / `--window-gone` / `--fg-title` / `--process` / `--uia-text` / `--text [--rect]` (OCR) / `--pixel x,y,#RRGGBB[,tol]` / `--cond '<json>'`. Timeout → `WAIT_TIMEOUT` with `observed` and a small `failShot` |
+| `screenshot ... --changed [--reset] [--tol n] [--min-pixels n]` | [v1.5] Only the box that changed since this owner's last `--changed` shot of the same scope; no change → no image |
+| `sequence ... [--quiet]` | [v1.5] Steps may carry `settle` (wait until still); conditions gain `windowExists` / `windowGone` / `text` (OCR) / `not`; a failure returns `code` + `failShot`; `--quiet` returns only `{ok,executed,totalMs}` |
+| global `--compact` | [v1.5] One-line JSON (also `DESKTOP_AGENT_COMPACT=1`). Non-ASCII is printed as is since v1.5 (`DESKTOP_AGENT_ASCII=1` restores `\uXXXX`) |
+
+### v1.5 (2026-11-29) — fewer round trips, fewer images
+
+The model's decide-act cycle (seconds per round trip) and images (tokens by pixel count, and they stay in context) are the
+real cost of GUI work, not the input itself. v1.5 lets an agent verify without looking, and look without an image.
+
+- **Verification inside the action** (`sequence`): `expect` / `precond` / `checkpoint` already existed; v1.5 adds the condition keys
+  `windowExists`, `windowGone`, `text` (Windows OCR in `textRect`, default the front window), `not`, and a per-step `settle`
+  (wait until the screen is still, instead of a fixed `delay`). A failed check stops the sequence and returns `code`
+  (`EXPECT_FAILED` / `PRECOND_FAILED` / `CHECKPOINT_FAILED` / `SETTLE_TIMEOUT` / `STEP_FAILED`) and `failShot`: a half-scale JPG of
+  the area the check looked at (else the front window). `--quiet` makes a success answer just `{ok,executed,totalMs}`.
+- **`wait-for`**: the same condition language as a standalone wait (default 5 s, polled every 150 ms).
+- **`screenshot --changed`**: keeps the last frame per owner and scope in memory; returns the bounding box of what changed
+  (tolerance 24 per channel, changes under 24 pixels ignored), or no image when nothing changed. The first call is the baseline.
+- **`look`**: front window with its rectangle, up to 8 other windows (one line each), the focused element (type, name, value),
+  up to 25 named controls as one-line strings with ids `click` accepts, and with `--ocr` the OCR lines with their screen positions.
+  When UI Automation sees no named control (custom-drawn UIs such as painting apps), it says so and suggests `--ocr`.
+- **OCR of small regions**: regions under 200 px on a side are enlarged (2–4×, with a margin) before OCR. Without it, 13 px UI text
+  in a 32 px strip was not found (`find-text` and the `text` condition both benefit).
+- **Output**: Japanese and quotes are printed as themselves instead of `\uXXXX` (one escaped character cost about six characters);
+  `--compact` prints one line.
+- **Second instance for testing**: `DESKTOP_AGENT_PORT` and `DESKTOP_AGENT_DIR` (both client and server) run a separate server with
+  its own port, token, logs and shots, beside the installed one. Unset = unchanged behavior.
+
+The v1.5 column was measured on the author's PC (2026-11-29, 2560×1440, a WinForms test window).
+The "before" column is the usual call pattern without these features, estimated, not measured:
+
+| Task | Before (look after each step) | v1.5 (measured) |
+|---|---|---|
+| Click a box, type, press a button, check that a dialog opened, a status text appeared and a panel turned green | about 7 calls including 2 screenshots (full screen ≈ 1,800 image tokens each; window ≈ 220) | **1 call, 0 images, 1.0 s**, answer ≈ 150 characters |
+| Same check when it fails | a screenshot to find out why | `code` + text `observed` + a 135×35 `failShot` (≈ 6 image tokens) |
+| "Did typing change anything?" | window screenshot 520×320 (≈ 220 tokens) | `--changed`: 389×39 crop (≈ 20 tokens); no change → no image |
+| "What is in front / what has focus?" (Claude desktop app) | `snapshot` 2,558 characters, or a screenshot | `look` 472 characters, 0.23 s |
+
+Image tokens are estimates from Claude's rule of thumb (width × height ÷ 750 after shrinking to fit 1568 px).
 
 ### v1.4 (2026-11-28) — fixes so that any agent gets the same result
 
