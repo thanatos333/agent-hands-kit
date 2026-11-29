@@ -36,9 +36,19 @@ flowchart TD
 
 ## Way A — Let an AI agent do it (easiest)
 
-If you use an AI that can **run commands on your PC** — for example Claude Code, the Claude desktop app in a code/agent session, OpenAI Codex, or a local LLM with shell access — you do not need to touch a terminal yourself. Give the AI this repository and one instruction.
+If you use an AI that can **run commands on your PC** — for example Claude Code, the Claude desktop app in a code/agent session, OpenAI Codex, or a local LLM with shell access — you do not need to touch a terminal yourself. Give the AI one sentence:
 
 **Copy-paste prompt:**
+
+```text
+Set yourself up to operate this PC. Apply https://github.com/thanatos333/agent-hands-kit.
+```
+
+That is enough: the agent reads the repository, finds the instructions meant for it, and follows "Way C" below. You can write the sentence in any language. (Tested in the field: given a nearly identical sentence, an agent completed the installation on its own.)
+
+The agent may stop to ask before running a command or building. Approve the steps you are comfortable with. **Installation is finished when the agent shows you a line starting with `DOCTOR_OK`** — not when it just says "done".
+
+**Longer prompt, if you want a report at every step:**
 
 ```text
 Read the setup guide at https://github.com/thanatos333/agent-hands-kit/blob/main/SETUP.md

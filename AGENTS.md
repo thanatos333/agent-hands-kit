@@ -3,6 +3,17 @@
 Written for any agent (Claude, Gemini, GPT, a local LLM, a future model) that picks up this kit
 for the first time. Follow it as a procedure: the same steps should give the same result on any PC.
 
+## 0. If you were asked to install the kit
+
+A user may only say something like "Set yourself up to operate this PC. Apply <this repository>." That means:
+
+1. Get the repository (clone it, or copy a local copy if you have no network) and follow [SETUP.md](SETUP.md) "Way C".
+   Steps 0–2 (files, Desktop Agent, PowerShell tools) are required. Steps 3–5 only for apps the user actually has; ask if unsure.
+2. Batch the commands that need the user's approval, and say so when you are waiting (`WAITING_FOR_APPROVAL <what>`).
+3. Finish with `doctor.ps1 -Deep` and show the user its last line. Installation is done only at `DOCTOR_OK`;
+   on `DOCTOR_FAILED`, act on its `next:` and run it again.
+4. Tell the user in two or three lines what was installed and where (the home folder, the Desktop Agent path, the task name).
+
 ## 1. First five minutes
 
 1. **Read the manifest, not the folder names.** `ahk-manifest.json` (repository root, or `<home>\tools\` after install)

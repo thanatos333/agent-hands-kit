@@ -9,11 +9,13 @@ For people running coding agents (Claude Code, Codex, local LLMs with a shell) w
 
 ## Quick start
 
-Paste this to an AI agent that can run commands on your PC:
+The easiest way: paste this one line to an AI agent that can run commands on your PC (Claude Code, Codex, Antigravity, a local LLM with a shell):
 
 ```text
-Set up https://github.com/thanatos333/agent-hands-kit on this PC by following SETUP.md ("Way C"), and show me each _OK line.
+Set yourself up to operate this PC. Apply https://github.com/thanatos333/agent-hands-kit.
 ```
+
+That's all — the agent reads this repository and follows [SETUP.md](SETUP.md) on its own. Any language works; write it in yours if you prefer. Expect a few minutes and possibly a few approval prompts; it is done when the agent shows you the self-check line `DOCTOR_OK`.
 
 Or by hand (Windows 10/11, [.NET 10 SDK](https://dotnet.microsoft.com/download)):
 
@@ -21,9 +23,9 @@ Or by hand (Windows 10/11, [.NET 10 SDK](https://dotnet.microsoft.com/download))
 git clone https://github.com/thanatos333/agent-hands-kit.git; cd agent-hands-kit; dotnet publish components\desktop-agent -c Release -o $env:USERPROFILE\tools\desktop-agent
 ```
 
-Then register the startup task and run the screenshot check in [SETUP.md](SETUP.md) (Step 1). SETUP.md also covers two easier routes: letting an AI agent install everything, or having a chat AI coach you step by step.
+Then register the startup task and run the screenshot check in [SETUP.md](SETUP.md) (Step 1). SETUP.md also covers having a chat AI coach you step by step.
 
-**For AI agents:** start with [AGENTS.md](AGENTS.md) (operating procedure, error codes), the machine-readable tool list [`ahk-manifest.json`](ahk-manifest.json), and the self-check `components/powershell-tools/doctor.ps1`.
+**For AI agents:** if you were asked to apply or install this kit, follow [SETUP.md](SETUP.md) "Way C" (Steps 0–2 are required; 3–5 only for apps the user has), then run `doctor.ps1 -Deep` and show the user its last line. Do not report success before `DOCTOR_OK`. To use the kit, start with [AGENTS.md](AGENTS.md) (operating procedure, error codes), the machine-readable tool list [`ahk-manifest.json`](ahk-manifest.json), and the self-check `components/powershell-tools/doctor.ps1`.
 
 ## What's inside
 
