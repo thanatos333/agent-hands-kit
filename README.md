@@ -5,7 +5,7 @@ For people running coding agents (Claude Code, Codex, local LLMs with a shell) w
 
 ![An AI agent modelling a hinge in a CAD app, driven only through this kit](docs/assets/demo-hinge.gif)
 
-*An AI agent modelling a hinge in a CAD app (SolidCraft), driven only through this kit — [full video with narration](https://youtu.be/olbPBROgM3w). Also: [Claude drawing an illustration in MediBang Paint with mouse and keyboard only](https://youtu.be/w0-OC-rI6Sw) (timelapse).*
+*An AI agent modelling a hinge in a CAD app (SolidCraft), driven only through this kit — [full video with narration](https://youtu.be/olbPBROgM3w). Also: [Claude drawing an illustration in MediBang Paint with mouse and keyboard only](https://youtu.be/xSapT3aN2Sw) (2-min video, sped up).*
 
 ## Quick start
 
