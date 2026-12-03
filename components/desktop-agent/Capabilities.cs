@@ -81,6 +81,9 @@ internal static class Capabilities
         ("NO_EXPECT", "an acting watch without an expected outcome"),
         ("NO_SETTLE", "an acting watch presses without settling first"),
         ("OUTCOMES_UNCONFIRMED", "many fires did not lead to the expected result"),
+        ("EXPECT_PROVISIONAL", "outcomes use a provisional minScore (the success detector is not calibrated yet)"),
+        ("SAMPLE_LOOKS_POSITIVE", "a negative sample scores like a positive (the thing may still be on screen)"),
+        ("SAMPLE_LOOKS_NEGATIVE", "a positive sample scores below the threshold"),
     };
 
     public static Err? Error(string code) => Errors.FirstOrDefault(e => e.Code == code);
@@ -114,11 +117,11 @@ internal static class Capabilities
         new("sequence", "sequence <json> | sequence --file f [--dry-run]", "a timed batch of steps with checks, executed server-side", Lease + " " + Hwnd, "EXPECT_FAILED PRECOND_FAILED CHECKPOINT_FAILED SETTLE_TIMEOUT STEP_FAILED", "1.0", "batch steps script timed"),
         new("plan", "plan '<json steps>' [--cancel]", "asynchronous timed keys (returns at once); a newer plan or a firing watch supersedes it", Lease + " " + Hwnd, "WINDOW_NOT_FOREGROUND BAD_ARGUMENT", "1.6", "move keys async game chunk walk"),
         new("release-all", "release-all [--clear-watches]", "release every key a plan holds (and disarm watches)", Lease, "", "1.6", "stop release keys"),
-        new("watch", "watch '<json array>' | watch --file f [--add] [--interval ms] | watch clear", "react in milliseconds when a detector fires: press keys, shadow-trial a detector, check an expected outcome", Lease, "DETECTOR_NOT_FOUND DETECTOR_UNCALIBRATED DETECTOR_NO_FIRE_RIGHTS DETECTOR_NOT_ARMED DETECTOR_STALE", "1.6", "react reflex fast prompt game timing press when appears"),
+        new("watch", "watch '<json array>' | watch --file f [--add] [--interval ms] | watch clear", "react in milliseconds when a detector fires: press keys, shadow-trial a detector, check an expected outcome (\"expect\":{\"det\":d,\"withinMs\":2000,\"minScore\":0.5 if d is not calibrated yet}); \"edge\":true fires once per appearance (default for shadow)", Lease, "DETECTOR_NOT_FOUND DETECTOR_UNCALIBRATED DETECTOR_NO_FIRE_RIGHTS DETECTOR_NOT_ARMED DETECTOR_STALE", "1.6", "react reflex fast prompt game timing press when appears"),
         new("watch-status", "watch-status", "armed watches, best score so far, tick cost", None, "", "1.6", "watch status"),
         new("events", "events [--since n]", "what watches did: fire, outcome, watch-expired, frames, anchor-lost, plan-aborted", None, "", "1.6", "events fires outcomes log"),
         new("detector add", "detector add <id> --meaning \"...\" [--not-meaning \"...\"] [--anchor process] --rect x,y,w,h [--recipe r] [--kind template|color] [--template-rect r] [--key-color #RRGGBB] [--color #RRGGBB]", "define a screen test (rect client-relative with --anchor)", None, "MEANING_REQUIRED ANCHOR_NOT_FOUND RECT_OUTSIDE_ANCHOR RECIPE_NOT_FOUND RECIPE_NO_DETECTOR BAD_ARGUMENT", "1.6", "detector define prompt react"),
-        new("detector sample", "detector sample <id> pos|neg [--file png --origin x,y]", "store a labelled sample (live capture by default)", None, "DETECTOR_NOT_FOUND ANCHOR_NOT_FOUND RECT_OUTSIDE_IMAGE", "1.6", "sample label"),
+        new("detector sample", "detector sample <id> pos|neg [--file png --origin x,y] [--undo]", "store a labelled sample (live capture by default); --undo moves the newest one aside", None, "DETECTOR_NOT_FOUND ANCHOR_NOT_FOUND RECT_OUTSIDE_IMAGE", "1.6", "sample label"),
         new("detector calibrate", "detector calibrate <id> [--min-margin m] [--min-samples n]", "set the threshold; checks the margin and a held-out third of the samples", None, "DETECTOR_NOT_FOUND", "1.6", "calibrate threshold"),
         new("detector probe", "detector probe [id ...]", "score detectors on the live screen now", None, "ANCHOR_NOT_FOUND", "1.6", "probe score test"),
         new("detector list", "detector list", "one line per detector: state, meaning, margin, next", None, "", "1.6", "list registry"),

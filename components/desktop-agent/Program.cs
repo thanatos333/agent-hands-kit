@@ -558,6 +558,7 @@ internal static class Program
                     case "sample":
                         req["id"] = p.Pos(1); req["label"] = p.Pos(2);
                         if (p.Flag("file") is string sf) req["file"] = Path.GetFullPath(sf);
+                        if (p.Switch("undo")) req["undo"] = true;   // v1.7: move the newest sample of that label aside
                         if (p.Flag("origin") is string so) req["origin"] = so;
                         break;
                     case "calibrate":
@@ -814,7 +815,7 @@ internal static class Program
                      [--lookalike-rect r | --lookalike f.png] (score = match - lookalike)
                      [--key-color #RRGGBB [--key-tol 80]] (match on that text color)
                      color: --color #RRGGBB [--tol 24] (score = fraction of matching pixels)
-          detector sample <id> pos|neg [--file img --origin x,y]
+          detector sample <id> pos|neg [--file img --origin x,y] [--undo]
                      store a labelled sample; default = capture the rect live now
           detector calibrate <id> [--min-margin 0.05] [--min-samples 3]
                      FIRE RIGHTS only if every positive beats every negative by the margin

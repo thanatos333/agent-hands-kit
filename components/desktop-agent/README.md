@@ -100,11 +100,11 @@ task needs. The tables below are generated from the same data (`check-docs.ps1` 
 | `sequence <json> \| sequence --file f [--dry-run]` | a timed batch of steps with checks, executed server-side | lease hwnd | 1.0 |
 | `plan '<json steps>' [--cancel]` | asynchronous timed keys (returns at once); a newer plan or a firing watch supersedes it | lease hwnd | 1.6 |
 | `release-all [--clear-watches]` | release every key a plan holds (and disarm watches) | lease | 1.6 |
-| `watch '<json array>' \| watch --file f [--add] [--interval ms] \| watch clear` | react in milliseconds when a detector fires: press keys, shadow-trial a detector, check an expected outcome | lease | 1.6 |
+| `watch '<json array>' \| watch --file f [--add] [--interval ms] \| watch clear` | react in milliseconds when a detector fires: press keys, shadow-trial a detector, check an expected outcome ("expect":{"det":d,"withinMs":2000,"minScore":0.5 if d is not calibrated yet}); "edge":true fires once per appearance (default for shadow) | lease | 1.6 |
 | `watch-status` | armed watches, best score so far, tick cost |  | 1.6 |
 | `events [--since n]` | what watches did: fire, outcome, watch-expired, frames, anchor-lost, plan-aborted |  | 1.6 |
 | `detector add <id> --meaning "..." [--not-meaning "..."] [--anchor process] --rect x,y,w,h [--recipe r] [--kind template\|color] [--template-rect r] [--key-color #RRGGBB] [--color #RRGGBB]` | define a screen test (rect client-relative with --anchor) |  | 1.6 |
-| `detector sample <id> pos\|neg [--file png --origin x,y]` | store a labelled sample (live capture by default) |  | 1.6 |
+| `detector sample <id> pos\|neg [--file png --origin x,y] [--undo]` | store a labelled sample (live capture by default); --undo moves the newest one aside |  | 1.6 |
 | `detector calibrate <id> [--min-margin m] [--min-samples n]` | set the threshold; checks the margin and a held-out third of the samples |  | 1.6 |
 | `detector probe [id ...]` | score detectors on the live screen now |  | 1.6 |
 | `detector list` | one line per detector: state, meaning, margin, next |  | 1.6 |
@@ -144,6 +144,9 @@ Warnings (`warnings[]` in successful responses, each with `message` and `next`) 
 | `NO_EXPECT` | an acting watch without an expected outcome |
 | `NO_SETTLE` | an acting watch presses without settling first |
 | `OUTCOMES_UNCONFIRMED` | many fires did not lead to the expected result |
+| `EXPECT_PROVISIONAL` | outcomes use a provisional minScore (the success detector is not calibrated yet) |
+| `SAMPLE_LOOKS_POSITIVE` | a negative sample scores like a positive (the thing may still be on screen) |
+| `SAMPLE_LOOKS_NEGATIVE` | a positive sample scores below the threshold |
 | `blocked: DETECTOR_NO_FIRE_RIGHTS` | calibration failed meanwhile |
 | `blocked: DETECTOR_NOT_ARMED` | the detector lost its armed state (recalibrated) and the watch has no allowCalibrated |
 | `blocked: AGENT_STOPPED` | STOP file present |

@@ -425,9 +425,14 @@ internal static class WatchOps
         var warnings = new JsonArray();
         string source = "live";
         Bitmap crop;
+        if (req["undo"]?.GetValue<bool>() ?? false) return Undo(id, label);
         if (req["file"]?.GetValue<string>() is string file)
         {
-            using var src = new Bitmap(file);
+            if (!File.Exists(file)) throw new AgentError("BAD_ARGUMENT", $"sample file not found: {file}", "check the path (in Git Bash quote Windows paths: 'C:\\...')", new JsonObject { ["file"] = file });
+            Bitmap srcLoad;
+            try { srcLoad = new Bitmap(file); }
+            catch (Exception ex) { throw new AgentError("BAD_ARGUMENT", $"cannot read the image {file}: {ex.Message}", "pass a PNG (or JPG) file path", new JsonObject { ["file"] = file }); }
+            using var src = srcLoad;
             source = "file";
             if (file.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) || file.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase))
             {
@@ -468,9 +473,33 @@ internal static class WatchOps
             res["next"] = nPos < 3 || nNeg < 3
                 ? $"detector sample {id} {(nPos < 3 ? "pos" : "neg")}   (3+ each; negatives: the empty scene AND look-alikes)"
                 : $"detector calibrate {id}";
+            // sanity check (field: a "negative" taken while the prompt was still on screen)
+            if (label == "neg" && d.Threshold is double thN && score >= thN)
+                warnings.Add(new JsonObject { ["code"] = "SAMPLE_LOOKS_POSITIVE", ["message"] = $"this negative scores {score:0.###}, at or above the threshold {thN:0.###}: is the thing still on screen?", ["next"] = $"if it was a mistake: detector sample {id} neg --undo" });
+            if (label == "pos" && d.Threshold is double thP && score < thP)
+                warnings.Add(new JsonObject { ["code"] = "SAMPLE_LOOKS_NEGATIVE", ["message"] = $"this positive scores {score:0.###}, below the threshold {thP:0.###}", ["next"] = $"if the thing was not on screen: detector sample {id} pos --undo; if it was, recalibrate with it" });
             if (warnings.Count > 0) res["warnings"] = warnings;
             return res;
         }
+    }
+
+    /// <summary>detector sample id pos|neg --undo: move the newest sample of that label aside (to discarded\); nothing is deleted.</summary>
+    private static JsonNode Undo(string id, string label)
+    {
+        string dir = Path.Combine(FolderOf(id), label);
+        var last = Directory.Exists(dir) ? new DirectoryInfo(dir).GetFiles("*.png").OrderByDescending(f => f.LastWriteTimeUtc).ThenByDescending(f => f.Name).FirstOrDefault() : null;
+        if (last == null) throw new AgentError("BAD_ARGUMENT", $"no {label} samples to undo", $"detector show {id}");
+        string disc = Path.Combine(FolderOf(id), "discarded");
+        Directory.CreateDirectory(disc);
+        string to = Path.Combine(disc, last.Name);
+        last.MoveTo(to, true);
+        lock (DetLock) { var d = Get(id); d.TplCache = null; }
+        int nPos = CountSamples(id, "pos"), nNeg = CountSamples(id, "neg");
+        return new JsonObject
+        {
+            ["id"] = id, ["undone"] = last.Name, ["movedTo"] = to, ["have"] = $"{nPos} pos / {nNeg} neg",
+            ["next"] = $"detector calibrate {id}   (calibration uses only the samples in pos\\ and neg\\)",
+        };
     }
 
     /// <summary>detector-calibrate: score every sample; grant fire rights only if positives and negatives separate
@@ -816,6 +845,9 @@ internal static class WatchOps
         public int[]? FrameRect;
         public string? ExpectDet;          // v1.7: outcome detector
         public int ExpectWithinMs = 2000;
+        public double? ExpectMin;          // v1.7: provisional threshold for a success detector not calibrated yet
+        public bool Edge;                  // v1.7: fire once per appearance (score must fall below the threshold first)
+        public bool WasOver;
         public DateTime Last = DateTime.MinValue;
         public double MaxScore = double.NaN;
         public int FireCount;
@@ -859,7 +891,10 @@ internal static class WatchOps
             {
                 w.ExpectDet = ex["det"]?.GetValue<string>() ?? throw new AgentError("BAD_ARGUMENT", "expect needs 'det'");
                 w.ExpectWithinMs = Math.Clamp(ex["withinMs"]?.GetValue<int>() ?? 2000, 100, 60000);
+                w.ExpectMin = ex["minScore"]?.GetValue<double>();
             }
+            // field (v0.7 trials): a shadow watch on a prompt that stays up fired every 1.5 s -> 11 identical fires to review
+            w.Edge = o["edge"]?.GetValue<bool>() ?? shadow;
             w.SaveFrames = o["saveFrames"]?.GetValue<bool>() ?? (shadow || w.ExpectDet != null);
             if (o["ttlMs"]?.GetValue<int>() is int ttl && ttl > 0) w.Expires = DateTime.Now.AddMilliseconds(Math.Min(ttl, 3_600_000));
             lock (DetLock)
@@ -893,8 +928,16 @@ internal static class WatchOps
                 if (w.ExpectDet != null)
                 {
                     var e = Get(w.ExpectDet);
+                    if (e.Threshold == null && w.ExpectMin == null)
+                        throw new AgentError("DETECTOR_UNCALIBRATED", $"expect detector '{w.ExpectDet}' has no threshold yet",
+                            $"a success state often cannot be sampled before the first success: give expect a provisional threshold, e.g. \"expect\":{{\"det\":\"{w.ExpectDet}\",\"minScore\":0.5}} (detector probe {w.ExpectDet} shows today's score), and sample it once it has happened",
+                            new JsonObject { ["det"] = w.ExpectDet });
                     if (e.Threshold == null)
-                        throw new AgentError("DETECTOR_UNCALIBRATED", $"expect detector '{w.ExpectDet}' has no threshold yet", StateOf(e, false).Next, new JsonObject { ["det"] = w.ExpectDet });
+                        warnings.Add(new JsonObject
+                        {
+                            ["code"] = "EXPECT_PROVISIONAL", ["message"] = $"outcomes use the provisional minScore {w.ExpectMin} because '{w.ExpectDet}' is not calibrated",
+                            ["next"] = $"after the first confirmed outcome: detector sample {w.ExpectDet} pos (success on screen); later neg; then calibrate {w.ExpectDet}",
+                        });
                 }
                 else if (w.Acts)
                     warnings.Add(new JsonObject
@@ -943,7 +986,7 @@ internal static class WatchOps
                 ["watches"] = new JsonArray(_watches.Select(w => (JsonNode)new JsonObject
                 {
                     ["id"] = w.Id, ["det"] = w.Det, ["owner"] = w.Owner, ["then"] = StepsJson(w.Then), ["settleMs"] = w.SettleMs,
-                    ["releaseHeld"] = w.ReleaseHeld, ["once"] = w.Once, ["shadow"] = w.Shadow, ["expect"] = w.ExpectDet,
+                    ["releaseHeld"] = w.ReleaseHeld, ["once"] = w.Once, ["shadow"] = w.Shadow, ["edge"] = w.Edge, ["expect"] = w.ExpectDet,
                     ["fires"] = w.FireCount, ["maxScore"] = double.IsNaN(w.MaxScore) ? null : Math.Round(w.MaxScore, 4),
                     ["expiresInMs"] = w.Expires is DateTime e ? (int)(e - now).TotalMilliseconds : null,
                 }).ToArray()),
@@ -1032,7 +1075,10 @@ internal static class WatchOps
                 if (double.IsNaN(w.MaxScore) || v > w.MaxScore) w.MaxScore = v;
                 double? thr; bool fireRights; string state;
                 lock (DetLock) { var d = Dets[w.Det]; thr = d.Threshold; fireRights = d.Fire; state = d.Schema == 1 || d.Armed ? "armed" : "calibrated"; }
-                if (thr == null || v < thr) continue;
+                bool over = thr != null && v >= thr, wasOver = w.WasOver;
+                w.WasOver = over;
+                if (!over) continue;
+                if (w.Edge && wasOver) continue;   // still the same appearance
                 if ((now - w.Last).TotalMilliseconds < w.RefireMs) continue;
                 if (w.RequireHwnd != 0 && NativeMethods.GetForegroundWindow().ToInt64() != w.RequireHwnd) continue;
                 if (w.RequireFg != null && !DesktopOps.ForegroundInfo().Title.StartsWith(w.RequireFg, StringComparison.Ordinal)) continue;
@@ -1093,7 +1139,7 @@ internal static class WatchOps
                     if (s is double v)
                     {
                         if (double.IsNaN(best) || v > best) best = v;
-                        if (e.Threshold is double th && v >= th) { ok = true; latency = sw.ElapsedMilliseconds; break; }
+                        if ((e.Threshold ?? w.ExpectMin) is double th && v >= th) { ok = true; latency = sw.ElapsedMilliseconds; break; }
                     }
                 }
                 catch { }
@@ -1104,6 +1150,13 @@ internal static class WatchOps
                 ["result"] = ok ? "confirmed" : "unconfirmed",
             };
             if (ok) ev["latencyMs"] = latency;
+            bool provisional;
+            lock (DetLock) provisional = Dets.TryGetValue(w.ExpectDet!, out var ed) && ed.Threshold == null;
+            if (provisional)
+            {
+                ev["provisional"] = true;
+                if (ok) ev["next"] = $"the success state is on screen now: detector sample {w.ExpectDet} pos (3x), then neg in the other state, then calibrate {w.ExpectDet}";
+            }
             else
             {
                 ev["withinMs"] = w.ExpectWithinMs;

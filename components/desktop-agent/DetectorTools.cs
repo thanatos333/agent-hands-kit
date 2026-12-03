@@ -341,10 +341,12 @@ internal static class DetectorTools
                 foreach (var part in spec.Split(',', StringSplitOptions.RemoveEmptyEntries))
                 {
                     var kv = part.Split('=');
+                    if (kv[0] == "all") continue;   // --mark all=real is the same as --all real
                     if (kv.Length != 2 || !long.TryParse(kv[0], out long seq) || kv[1] is not ("real" or "false"))
                         throw new AgentError("BAD_ARGUMENT", $"--mark '{part}': use seq=real or seq=false", $"detector review {id} --mark 12=real,15=false");
                     marks[seq] = kv[1] == "real";
                 }
+            if (marks.Count == 0 && req["mark"]?.GetValue<string>() is string ms0 && ms0.StartsWith("all=")) req["all"] = ms0[4..];
             if (req["all"]?.GetValue<string>() is string all)
             {
                 if (all is not ("real" or "false")) throw new AgentError("BAD_ARGUMENT", "--all real|false");
@@ -383,7 +385,7 @@ internal static class DetectorTools
             }).ToArray());
             var st = StateOf(d, false);
             string next = falseN > 0 ? $"detector calibrate {id}   (with the new negatives; then a new shadow trial)"
-                        : unl > 0 ? $"look at each frame (it shows 0 s after the fire; -1 and -2 show 0.5 and 1.5 s later), then: detector review {id} --mark <seq>=real|false,..."
+                        : unl > 0 ? $"look at each frame (it shows 0 s after the fire; -1 and -2 show 0.5 and 1.5 s later), then: detector review {id} --mark <seq>=real|false,...   (or --all real / --all false when every fire is the same)"
                         : d.Armed ? $"watch '[{{\"det\":\"{id}\",\"then\":[\"<key>\"],\"settleMs\":250,\"expect\":{{\"det\":\"<success detector>\",\"withinMs\":2000}}}}]'"
                         : "keep the shadow watch running and repeat the task, then review again";
             return new JsonObject

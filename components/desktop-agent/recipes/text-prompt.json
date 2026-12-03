@@ -3,9 +3,22 @@
   "title": "Colored text prompt that appears near a fixed place",
   "useWhen": "a prompt, label or button text (\"[E] Enter\", \"Press F\", \"Board\") shows for a short time when an action is possible",
   "notWhen": "the text is in a normal window control (use snapshot/find: UIA sees it) or changes wording every time (use find-text OCR, slower)",
-  "tags": ["prompt", "text", "game", "interact", "button", "hint", "react", "key", "press"],
+  "tags": [
+    "prompt",
+    "text",
+    "game",
+    "interact",
+    "button",
+    "hint",
+    "react",
+    "key",
+    "press"
+  ],
   "kind": "template",
-  "defaults": { "keyTol": 80, "minMargin": 0.1 },
+  "defaults": {
+    "keyTol": 80,
+    "minMargin": 0.1
+  },
   "fill": {
     "anchor": "process name of the window (windows -> process)",
     "rect": "client-relative x,y,w,h around where the prompt appears, with ~16 px slack on each side",
@@ -22,6 +35,7 @@
     "detector sample <id> neg  (x3 empty, x3 look-alikes)",
     "detector calibrate <id>",
     "watch '[{\"det\":\"<id>\",\"shadow\":true}]' --add ; do the task ; detector review <id>",
-    "watch '[{\"det\":\"<id>\",\"then\":[\"<key>\"],\"settleMs\":250,\"expect\":{\"det\":\"<success>\",\"withinMs\":2000}}]'"
-  ]
+    "watch '[{\"det\":\"<id>\",\"then\":[\"<key>\"],\"settleMs\":<measured>,\"expect\":{\"det\":\"<success>\",\"withinMs\":2000}}]'   (success detector not sampled yet? expect with \"minScore\": see hud-indicator)"
+  ],
+  "settle": "settleMs: the time the target needs to slow down enough for the action. 250 ms suits a character that stops quickly; if it coasts (inertia), measure: send a short plan, then probe or screenshot until it stops, and use that time (or approach slowly so it arrives almost still)."
 }
