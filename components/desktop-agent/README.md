@@ -60,7 +60,62 @@ and restart the resident task.
 | `wait-for <condition> [--timeout ms] [--not]` | [v1.5] Wait until a condition holds: `--window-exists` / `--window-gone` / `--fg-title` / `--process` / `--uia-text` / `--text [--rect]` (OCR) / `--pixel x,y,#RRGGBB[,tol]` / `--cond '<json>'`. Timeout → `WAIT_TIMEOUT` with `observed` and a small `failShot` |
 | `screenshot ... --changed [--reset] [--tol n] [--min-pixels n]` | [v1.5] Only the box that changed since this owner's last `--changed` shot of the same scope; no change → no image |
 | `sequence ... [--quiet]` | [v1.5] Steps may carry `settle` (wait until still); conditions gain `windowExists` / `windowGone` / `text` (OCR) / `not`; a failure returns `code` + `failShot`; `--quiet` returns only `{ok,executed,totalMs}` |
+| `detector add <id> --rect x,y,w,h [--kind template\|color] ...` | [v1.6] Define a named screen test. `template`: normalized cross-correlation of a picture (`--template-rect` captures it now, or `--template f.png`), optionally on closeness to a text color (`--key-color`) and minus a look-alike (`--lookalike`). `color`: fraction of pixels near `--color` |
+| `detector sample <id> pos\|neg [--file img --origin x,y]` / `detector calibrate <id>` | [v1.6] Store labelled samples (default: captured live, the same path the watcher uses), then calibrate. **Fire rights only if every positive beats every negative by `--min-margin` (0.05)**; the threshold is the midpoint |
+| `detector probe [id ...]` / `detector list` / `detector remove <id>` | [v1.6] Scores now / definitions with calibration summaries / remove |
+| `watch '<json>' [--add] [--interval ms]` / `watch clear` | [v1.6] Arm server-side reflexes: when a detector fires, release held keys, cancel the running plan, wait `settleMs`, press `then`. Checked every ~15 ms, independent of the caller |
+| `plan '<json steps>' [--cancel]` | [v1.6] Asynchronous timed keys (`["w:300", {"key":"b","ms":80,"at":400}]`); returns at once. A newer plan or a firing watch supersedes it; held keys are always released |
+| `events [--since n]` / `watch-status` / `release-all [--clear-watches]` | [v1.6] What fired (with the keys sent), was blocked or saved frames / armed watches, tick cost, last scores, held keys / let go of everything |
 | global `--compact` | [v1.5] Token-saving output (also `DESKTOP_AGENT_COMPACT=1`): one line, Japanese printed as is in UTF-8 instead of `\uXXXX`. Without it the output is unchanged (indented, escaped) |
+
+### v1.6 (2026-12-03) — reflexes: react while the model is still thinking
+
+A model's decide-act cycle takes seconds. In a real-time app that is too slow for things that are on screen for half a
+second: a prompt that appears while a character walks past a hatch, a button that is enabled only briefly. v1.6 lets the
+agent arm **reflexes** in the server: "when this is on screen, press these keys", checked every ~15 ms, while the model
+keeps planning. Design and numbers come from a real-time control prototype (2026-12, a Python stand-in with the same
+design, driving a game's EVA re-boarding task from a resident model loop); the pattern and its lessons are in
+[`patterns/reflex-watch.md`](../../patterns/reflex-watch.md).
+
+- **Only calibrated detectors may act.** A detector is a named screen test that returns a score. `detector calibrate`
+  scores the stored positive and negative samples; the detector gets **fire rights** only if the lowest positive beats
+  the highest negative by the margin (default 0.05, at least 3 samples each), and its threshold is set to the midpoint.
+  A watch that would press or release keys on a detector without fire rights is refused (`DETECTOR_NO_FIRE_RIGHTS`);
+  a notify-only watch (`"releaseHeld":false`, no `then`) is allowed, for logging. Changing a detector drops its rights.
+- **Calibrate on the live path.** `detector sample` captures the rect from the live screen by default, exactly as the
+  watcher sees it. Samples from files are accepted, with a warning for JPEG: in the prototype the same on-screen line
+  scored 0.83 from a JPEG crop and 0.685 raw, so a threshold set on JPEG samples silently missed live prompts.
+- **Settle before acting.** On fire, a watch by default releases every key a plan holds and cancels the running plan,
+  then waits `settleMs` before its own keys. In the prototype, pressing the board key while the character was still
+  moving boarded on 12 of 23 fires; releasing and waiting 250 ms first boarded on 8 of 10 (all runs that reached the
+  hatch). Small samples, not yet statistically significant (p≈0.25), but the mechanism costs ~0.25 s and nothing else.
+- **Same gates as direct input, checked at fire time.** Arming a watch or a plan is an input action (lease, `--hwnd`).
+  When a watch fires it re-checks the STOP file, the lease (another owner's lease blocks it) and the lock state; a blocked
+  fire is an event with `blocked`, and nothing is pressed. `requireFg` / `requireHwnd` limit it to one window.
+- **Everything is an event.** `events --since n` returns fires (score, threshold, the exact keys sent, the plan id),
+  blocked fires, aborted plans and saved frames. With `"saveFrames":true` the foreground window (or `frameRect`) is
+  saved at the fire and 0.5 s / 1.5 s after, half-scale JPG, under `shotsires\`: in the prototype these frames showed
+  why fires failed (the character was still moving or in the air), which the logs alone could not.
+- **Plans** are the model's chunk of input: `plan '["w:800", "a:200@300"]'` returns at once and runs server-side.
+  A newer plan supersedes the older one (nothing new is pressed by it; what it holds is still released on time).
+  `--hwnd` makes each press check that window is still in front, else the plan stops (`plan-aborted` event).
+- **A minimal loop:** the model observes, sends `plan` (its next 1-2 s of input) and `watch` (what to do the instant
+  the thing it is waiting for appears), then observes again; `events` tells it what happened in between. Success is
+  confirmed by a detector (for example a "now inside the vessel" HUD element), never by the model saying so.
+
+Measured on the author's PC (2026-12-03, 2560×1440, test instance on its own port, against the game window):
+
+| What | Result |
+|---|---|
+| One watcher tick, template detector (520×170 region, 128×24 color-keyed template) | mean 9.2 ms, max 13.7 ms over 110 ticks; with `--interval 15` a tick every ~27 ms |
+| One watcher tick, color detector (130×16) | ~12 ms (screen capture dominates) |
+| Calibration of that template detector on 7 positive / 200 negative recorded frames (40 of them the hardest look-alikes) | lowest positive 0.489, highest negative 0.324, margin 0.165 → fire rights, threshold 0.406 |
+| Live: plan holding W, watch armed on a true detector with `then:["d:300"], settleMs:250` | fired on the first tick; W released, D pressed 250 ms later; `held` empty afterwards; three frames saved |
+| Arming a watch on a detector whose calibration failed / while another owner holds the lease | refused: `DETECTOR_NO_FIRE_RIGHTS` / `DESKTOP_LEASED` |
+
+Detectors live in `<baseDir>\detectors\` (`detectors.json`, one folder per detector with its template and samples), so
+they survive restarts. Screen capture is GDI (`CopyFromScreen`), as for screenshots; keep detector rects small.
+Watches and plans do not take the desktop lock that `sequence` holds: do not run a long `sequence` while reflexes are armed.
 
 ### v1.5 (2026-11-29) — fewer round trips, fewer images
 

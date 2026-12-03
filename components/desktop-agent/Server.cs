@@ -49,6 +49,7 @@ internal static class Server
         "click", "drag", "scroll", "move", "path", "key", "keydown", "keyup", "hold",
         "raw", "sequence", "type", "setvalue", "scrollintoview", "paste", "focus", "launch",
         "pen-down", "pen-move", "pen-up", "pen-stroke", "close",
+        "plan", "watch", "release-all",   // v1.6: watches press keys later, so arming one is input too
     };
     /// <summary>Actions where a --hwnd binding is enforced (focus/launch are
     /// exempt: changing the foreground is their job; close is exempt because it
@@ -57,7 +58,7 @@ internal static class Server
     {
         "click", "drag", "scroll", "move", "path", "key", "keydown", "keyup", "hold",
         "raw", "sequence", "type", "setvalue", "scrollintoview", "paste",
-        "pen-down", "pen-move", "pen-up", "pen-stroke",
+        "pen-down", "pen-move", "pen-up", "pen-stroke", "plan",
     };
 
     private static string CallerOwner(JsonObject req) => Opt(req, "owner") ?? "default";
@@ -80,6 +81,14 @@ internal static class Server
                 else _lease = new LeaseState { Owner = owner, Expires = now + AutoLeaseTtl, Explicit = false };
             }
         }
+    }
+
+    /// <summary>v1.6: for watches, which press keys long after they were armed: the holder of a live lease
+    /// other than this owner, else null.</summary>
+    public static string? LeaseHolderOtherThan(string owner)
+    {
+        lock (LeaseLock)
+            return _lease != null && _lease.Expires > DateTime.Now && _lease.Owner != owner ? _lease.Owner : null;
     }
 
     private static void HwndBindGate(JsonObject req, string action)
@@ -222,6 +231,7 @@ internal static class Server
 
     public static void Shutdown()
     {
+        try { WatchOps.ReleaseAll(clearWatches: true); } catch { }   // v1.6: never leave a key held down
         _running = false;
         try { _listener?.Stop(); } catch { }
         if (_trayForm != null)
@@ -480,6 +490,25 @@ internal static class Server
                         ["explicit"] = _lease.Explicit,
                     };
                 }
+            }
+            // ---------------------------------------------------- v1.6 reflexes (WatchOps.cs)
+            case "detector-add": return WatchOps.Add(req);
+            case "detector-remove": return WatchOps.Remove(Req(req, "id"));
+            case "detector-list": return WatchOps.List();
+            case "detector-sample": EnsureUnlocked(action); return WatchOps.Sample(req);
+            case "detector-calibrate": return WatchOps.Calibrate(req);
+            case "detector-probe": EnsureUnlocked(action); return WatchOps.Probe(req);
+            case "watch": return WatchOps.SetWatches(req, CallerOwner(req));
+            case "watch-status": return WatchOps.Status();
+            case "events": return WatchOps.Events(req["since"]?.GetValue<long>() ?? 0);
+            case "release-all": return WatchOps.ReleaseAll(OptBool(req, "clearWatches", false));
+            case "plan":
+            {
+                EnsureUnlocked(action);
+                var steps = WatchOps.ParseSteps(req["steps"]);
+                long guard = req["hwnd"] != null ? req["hwnd"]!.GetValue<long>() : 0;
+                long gen = WatchOps.StartPlan(steps, 0, OptBool(req, "cancel", false), guard, "plan");
+                return new JsonObject { ["plan"] = gen, ["steps"] = steps.Count, ["endsInMs"] = steps.Count == 0 ? 0 : steps.Max(x => x.At + x.Ms) };
             }
             case "pixel":
             {

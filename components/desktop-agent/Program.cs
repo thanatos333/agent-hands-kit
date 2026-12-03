@@ -433,6 +433,87 @@ internal static class Program
                 req["events"] = JsonNode.Parse(json) ?? throw new InvalidOperationException("raw: invalid JSON events");
                 break;
             }
+            // ---------------------------------------------------- v1.6 reflexes
+            case "detector":
+            {
+                string sub = p.Pos(0).ToLowerInvariant();
+                req["action"] = "detector-" + sub;
+                static JsonArray Rect(string v, string flag)
+                {
+                    var a = v.Split(',').Select(int.Parse).ToArray();
+                    if (a.Length != 4) throw new InvalidOperationException($"--{flag} needs x,y,w,h");
+                    return new JsonArray(a[0], a[1], a[2], a[3]);
+                }
+                switch (sub)
+                {
+                    case "add":
+                        req["id"] = p.Pos(1);
+                        req["kind"] = p.Flag("kind") ?? "template";
+                        req["rect"] = Rect(p.Flag("rect") ?? throw new InvalidOperationException("detector add needs --rect x,y,w,h"), "rect");
+                        foreach (var nm in new[] { "template", "lookalike" })
+                        {
+                            if (p.Flag(nm + "-rect") is string tr) req[nm + "Rect"] = Rect(tr, nm + "-rect");
+                            else if (p.Flag(nm) is string tf) req[nm + "Base64"] = Convert.ToBase64String(File.ReadAllBytes(tf));
+                        }
+                        if (p.Flag("key-color") is string kc) req["keyColor"] = kc;
+                        if (p.Flag("key-tol") is string kt) req["keyTol"] = int.Parse(kt);
+                        if (p.Flag("color") is string cc) req["color"] = cc;
+                        if (p.Flag("tol") is string ct) req["tol"] = int.Parse(ct);
+                        break;
+                    case "sample":
+                        req["id"] = p.Pos(1); req["label"] = p.Pos(2);
+                        if (p.Flag("file") is string sf) req["file"] = Path.GetFullPath(sf);
+                        if (p.Flag("origin") is string so) req["origin"] = so;
+                        break;
+                    case "calibrate":
+                        req["id"] = p.Pos(1);
+                        if (p.Flag("min-margin") is string mm) req["minMargin"] = double.Parse(mm, System.Globalization.CultureInfo.InvariantCulture);
+                        if (p.Flag("min-samples") is string ms) req["minSamples"] = int.Parse(ms);
+                        break;
+                    case "probe":
+                    {
+                        var ids = new JsonArray();
+                        for (int i = 1; ; i++) { string? id = p.Pos(i, ""); if (string.IsNullOrEmpty(id)) break; ids.Add(id); }
+                        if (ids.Count > 0) req["ids"] = ids;
+                        break;
+                    }
+                    case "remove": req["id"] = p.Pos(1); break;
+                    case "list": break;
+                    default: throw new InvalidOperationException("detector add|sample|calibrate|probe|list|remove");
+                }
+                break;
+            }
+            case "watch":
+            {
+                req["action"] = "watch";
+                string first = p.Pos(0, "");
+                if (first == "clear") req["watches"] = new JsonArray();
+                else
+                {
+                    string json = p.Flag("file") is string wf ? File.ReadAllText(wf) : p.Rest(0);
+                    req["watches"] = JsonNode.Parse(json) ?? throw new InvalidOperationException("watch: invalid JSON");
+                }
+                if (p.Switch("add")) req["add"] = true;
+                if (p.Flag("interval") is string wi) req["intervalMs"] = int.Parse(wi);
+                break;
+            }
+            case "watch-status": req["action"] = "watch-status"; break;
+            case "events":
+                req["action"] = "events";
+                if (p.Flag("since") is string es) req["since"] = long.Parse(es);
+                break;
+            case "plan":
+            {
+                req["action"] = "plan";
+                string json = p.Flag("file") is string stepsFile ? File.ReadAllText(stepsFile) : p.Rest(0);
+                req["steps"] = JsonNode.Parse(json) ?? throw new InvalidOperationException("plan: invalid JSON steps");
+                if (p.Switch("cancel")) req["cancel"] = true;
+                break;
+            }
+            case "release-all":
+                req["action"] = "release-all";
+                if (p.Switch("clear-watches")) req["clearWatches"] = true;
+                break;
             case "sequence":
             {
                 req["action"] = "sequence";
@@ -625,6 +706,28 @@ internal static class Program
                      (OCR, textRect) / not; a step may carry "settle": ms (wait until
                      the screen is still); --quiet returns only {ok,executed,totalMs}
                      on success; a failure returns code + failShot (small image path).
+          --- reflexes (v1.6): react in milliseconds while the model is still thinking ---
+          detector add <id> --rect x,y,w,h [--kind template|color]
+                     template: --template-rect x,y,w,h (captured now) | --template f.png
+                     [--lookalike-rect r | --lookalike f.png] (score = match - lookalike)
+                     [--key-color #RRGGBB [--key-tol 80]] (match on that text color)
+                     color: --color #RRGGBB [--tol 24] (score = fraction of matching pixels)
+          detector sample <id> pos|neg [--file img --origin x,y]
+                     store a labelled sample; default = capture the rect live now
+          detector calibrate <id> [--min-margin 0.05] [--min-samples 3]
+                     FIRE RIGHTS only if every positive beats every negative by the margin
+          detector probe [id ...] | detector list | detector remove <id>
+          watch '<json array>' | watch --file f.json [--add] [--interval 15] | watch clear
+                     each: {"det":id,"then":["b:80",{"key":"w","ms":300,"at":0}],
+                     "settleMs":250,"releaseHeld":true,"ttlMs":2500,"once":true,
+                     "requireFg":"title prefix","requireHwnd":n,"saveFrames":true}
+                     on fire: release held keys + cancel the running plan, wait
+                     settleMs, press 'then'. Needs a calibrated detector with fire rights.
+          watch-status                                   armed watches, tick cost, last scores
+          events [--since n]                             fires, blocked fires, frames, aborts
+          plan '<json steps>' [--cancel]                 asynchronous timed keys (returns at once);
+                     a newer plan or a firing watch supersedes it
+          release-all [--clear-watches]                  release every key a plan holds
           setvalue <elementId> <text...>
           scrollintoview <elementId>
           launch <app> [--args "..."]
