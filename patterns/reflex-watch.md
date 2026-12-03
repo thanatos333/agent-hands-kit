@@ -2,7 +2,8 @@
 
 A model decides in seconds; some apps need an answer in a fraction of a second. Do not make the model observe faster.
 Let it arm reflexes in the server, act in short chunks, and read afterwards what the reflexes did.
-Commands: desktop-agent 1.6 (`detector`, `watch`, `plan`, `events`; see `components/desktop-agent/README.md`, v1.6).
+Commands: desktop-agent 1.6 (`detector`, `watch`, `plan`, `events`) and 1.7 (the guided build flow below); see
+`components/desktop-agent/README.md`. To practise, use the kit's test app [`components/reflex-gym`](../components/reflex-gym/).
 
 ## Where this came from
 
@@ -52,6 +53,25 @@ best evidence available, and the mechanisms cost almost nothing, which is why th
 - Save frames at each fire and look at the fires that did not lead to success before changing anything; in the prototype they showed the character still moving or in the air, which no log line did.
 
 - Tell the model facts that were read off success frames (where exactly the character stood when it worked), and replace guessed descriptions with them; a wrong hint was worse than none.
+
+## Build it the way 1.7 guides you (v0.7)
+
+The prototype's detectors were built by hand by someone who already knew the pitfalls. In 1.7 each pitfall is a step
+that the agent cannot skip by accident, and every response names the next command.
+
+- Ask first, build second: `capabilities --task "<what to react to>"` returns a recipe, and some recipes say not to
+  build a pixel detector at all (a real dialog is a window: wait for the window).
+- Anchor the detector to the window (`--anchor <process>`, client-relative rect), so a moved window does not turn a
+  working detector into a silent one; a closed window makes it idle, a changed window size makes it stale.
+- Write down what a fire means and what it does not prove (`--meaning`, `--not-meaning`). In the prototype the costliest
+  mistake was believing that a visible prompt meant the action would work.
+- When you do not know whether the thing is even visible, record first (`detector record`), then label the recording:
+  the contact sheet puts the highest-scoring frames first, which is where the look-alikes are.
+- Calibration also checks held-out samples; a margin that exists only on the training samples shows.
+- Before a detector may press anything, run it as a shadow watch during the real task and review every fire.
+  A false fire becomes a negative sample; no false fire makes the detector `armed`.
+- Give every acting watch an `expect` (the detector of the success state). Then "9 of 17 fires did nothing" is an
+  `unconfirmed` count on the first run, with the frames to look at, not a discovery two rounds later.
 
 ## Keep it general
 

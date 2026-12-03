@@ -68,6 +68,142 @@ and restart the resident task.
 | `events [--since n]` / `watch-status` / `release-all [--clear-watches]` | [v1.6] What fired (with the keys sent), was blocked or saved frames / armed watches, tick cost, last scores, held keys / let go of everything |
 | global `--compact` | [v1.5] Token-saving output (also `DESKTOP_AGENT_COMPACT=1`): one line, Japanese printed as is in UTF-8 instead of `\uXXXX`. Without it the output is unchanged (indented, escaped) |
 
+### Reference generated from the code (v1.7)
+
+`desktop-agent capabilities` prints all of this as JSON, offline; `capabilities --task "<words>"` narrows it to what a
+task needs. The tables below are generated from the same data (`check-docs.ps1` verifies them), so they cannot drift.
+
+<!-- generated:commands -->
+| Command | Use when | Gates | Since |
+|---|---|---|---|
+| `version` | check client version and paths (works offline) |  | 1.0 |
+| `capabilities [--task "words"] [--command name] [--code CODE] [--markdown commands\|errors]` | find the commands and recipes for a task; look up an error code (works offline) |  | 1.7 |
+| `status` | server version, elevation, lock state, paths |  | 1.0 |
+| `monitors` | screen layout and DPI |  | 1.0 |
+| `windows [--process name] [--title text]` | list windows with hwnd, process, window rect and client rect |  | 1.0 |
+| `look [--window w] [--rect x,y,w,h] [--ocr [--lang ja]]` | text-first observation of what is on screen, before any screenshot |  | 1.5 |
+| `screenshot [--window w] [--rect x,y,w,h] [--out p] [--format png\|jpg] [--scale s] [--changed]` | look at pixels; --changed returns only what changed |  | 1.0 |
+| `snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff]` | UIA controls of a normal app (clickable element ids) |  | 1.0 |
+| `pixel x y` | color of one screen point |  | 1.0 |
+| `histogram [--rect x,y,w,h \| --window w] [--top n]` | dominant colors of a region (state check, key color for a detector) |  | 1.4 |
+| `find-image --file t.png [--region r \| --window w] [--threshold 0.85]` | locate an element by its picture (one-off; for repeated fast checks use a detector) |  | 1.0 |
+| `find-text <text> [--region r \| --window w] [--lang ja-JP]` | locate visible text by OCR |  | 1.0 |
+| `wait-stable [--rect r \| --window w] [--stable ms] [--timeout ms]` | wait until a region stops changing (instead of sleeps) |  | 1.4 |
+| `wait-for --window-exists t \| --window-gone t \| --fg-title t \| --text t \| --pixel x,y,#RRGGBB [--timeout ms] [--not]` | wait until a condition holds (window, text, pixel) |  | 1.5 |
+| `focus <hwnd\|title> [--strict]` | bring a window to the front | lease | 1.0 |
+| `close <hwnd\|title> [--expect-process p] [--expect-title t]` | close a window safely (no keyboard, no focus needed) | lease | 1.4 |
+| `click <elementId> \| click --xy x,y \| click --anchor w --rel dx,dy [--button b] [--count n]` | click a control or a point | lease hwnd | 1.0 |
+| `type <text>` | type Unicode text | lease hwnd | 1.0 |
+| `paste <text> \| paste --file f [--verify strict\|lenient] [--fallback type]` | enter long text through the verified clipboard | lease hwnd | 1.4 |
+| `key <chord>` | press a key or chord (ctrl+s) | lease hwnd | 1.0 |
+| `hold <key> <ms>` | hold a key for an exact time (blocks until done) | lease hwnd | 1.0 |
+| `sequence <json> \| sequence --file f [--dry-run]` | a timed batch of steps with checks, executed server-side | lease hwnd | 1.0 |
+| `plan '<json steps>' [--cancel]` | asynchronous timed keys (returns at once); a newer plan or a firing watch supersedes it | lease hwnd | 1.6 |
+| `release-all [--clear-watches]` | release every key a plan holds (and disarm watches) | lease | 1.6 |
+| `watch '<json array>' \| watch --file f [--add] [--interval ms] \| watch clear` | react in milliseconds when a detector fires: press keys, shadow-trial a detector, check an expected outcome | lease | 1.6 |
+| `watch-status` | armed watches, best score so far, tick cost |  | 1.6 |
+| `events [--since n]` | what watches did: fire, outcome, watch-expired, frames, anchor-lost, plan-aborted |  | 1.6 |
+| `detector add <id> --meaning "..." [--not-meaning "..."] [--anchor process] --rect x,y,w,h [--recipe r] [--kind template\|color] [--template-rect r] [--key-color #RRGGBB] [--color #RRGGBB]` | define a screen test (rect client-relative with --anchor) |  | 1.6 |
+| `detector sample <id> pos\|neg [--file png --origin x,y]` | store a labelled sample (live capture by default) |  | 1.6 |
+| `detector calibrate <id> [--min-margin m] [--min-samples n]` | set the threshold; checks the margin and a held-out third of the samples |  | 1.6 |
+| `detector probe [id ...]` | score detectors on the live screen now |  | 1.6 |
+| `detector list` | one line per detector: state, meaning, margin, next |  | 1.6 |
+| `detector show <id>` | one detector's full card: state and why, meaning, anchor, calibration, shadow, outcomes, next |  | 1.7 |
+| `detector status <id>` | where the detector is in the build flow and the next command |  | 1.7 |
+| `detector verify <id>` | re-check a stale detector with samples from the current environment |  | 1.7 |
+| `detector review <id> [--mark seq=real\|false,...]` | label shadow-trial fires; zero false fires (and 2+ real) -> armed; marked fires become samples |  | 1.7 |
+| `detector arm <id> --force --reason "..."` | a human decision to arm without a shadow trial (recorded) |  | 1.7 |
+| `detector record <name> (--det id \| [--anchor p] --rect x,y,w,h) [--every ms] [--for s]` | record frames of a region during real work: is the thing visible at all, and how often? |  | 1.7 |
+| `detector recordings` | list recordings |  | 1.7 |
+| `detector suggest --from png [--point x,y] [--origin x,y] [--anchor p]` | propose rect, template rect and key color from one positive frame |  | 1.7 |
+| `detector label <recording> --det id [--apply]` | score a recording with a draft detector, contact sheet + labels.json (hardest first); --apply imports the labels as samples |  | 1.7 |
+| `detector report` | a self-contained HTML page of the registry for humans (in the shots folder) |  | 1.7 |
+| `detector export <id> --out f.zip` | pack a detector (definition, template, samples, calibration) for another PC; rights never travel |  | 1.7 |
+| `detector import <f.zip> [--as id] [--replace]` | unpack a detector; it arrives sampled and must calibrate and shadow-trial here |  | 1.7 |
+| `detector remove <id>` | forget a detector (its folder stays) |  | 1.6 |
+| `lease acquire [--ttl s] \| lease release [--force] \| lease status` | hold the desktop exclusively for a while |  | 1.3 |
+| `launch <app> [--args "..."] (or --args="--x y")` | start a program | lease | 1.0 |
+| `stop-server` | stop the resident server |  | 1.0 |
+<!-- /generated:commands -->
+
+Warnings (`warnings[]` in successful responses, each with `message` and `next`) and the reasons a watch fire can be blocked:
+
+<!-- generated:warnings -->
+| Warning `code` | Meaning |
+|---|---|
+| `UNANCHORED` | absolute screen rect: breaks when the window moves |
+| `NO_NOT_MEANING` | the detector does not say what a fire does not prove |
+| `MARGIN_WEAK` | calibration margin below twice the minimum |
+| `NO_HARD_NEGATIVES` | every negative is easy: look-alikes were not sampled |
+| `JPEG_SAMPLE` | a sample came from a JPEG file (lossy: scores shift) |
+| `JPEG_SAMPLES` | calibration used JPEG samples |
+| `MIXED_ENVIRONMENT` | samples from a different screen/window environment |
+| `REARM_NEEDED` | recalibration reset the shadow trial |
+| `ARMED_WITHOUT_SHADOW` | armed by a human without a live trial |
+| `ACTING_ON_CALIBRATED` | an acting watch on a detector without a shadow trial (allowCalibrated) |
+| `NO_EXPECT` | an acting watch without an expected outcome |
+| `NO_SETTLE` | an acting watch presses without settling first |
+| `OUTCOMES_UNCONFIRMED` | many fires did not lead to the expected result |
+| `blocked: DETECTOR_NO_FIRE_RIGHTS` | calibration failed meanwhile |
+| `blocked: DETECTOR_NOT_ARMED` | the detector lost its armed state (recalibrated) and the watch has no allowCalibrated |
+| `blocked: AGENT_STOPPED` | STOP file present |
+| `blocked: DESKTOP_LEASED:<holder>` | another owner holds the lease |
+| `blocked: DESKTOP_LOCKED` | the desktop is locked or on the secure desktop |
+<!-- /generated:warnings -->
+
+The error codes are in [AGENTS.md, section 5](../../AGENTS.md#5-error-codes-desktop-agent).
+
+### v1.7 (2026-12-03) — a new agent can build its own reflexes
+
+v1.6 gave agents reflexes; building a good detector still took an expert. v1.7 makes the build flow something an agent
+can follow by reading responses only. Design and the evidence behind each piece (E1–E11, from the 2026-12 real-time
+prototype): [`design/ai-onboarding.md`](../../design/ai-onboarding.md).
+
+- **One source of truth.** `capabilities` (offline) lists every command with usage, gates and error codes, every error
+  code with its meaning and next step, warning codes and recipes; `--task "<words>"` returns only what is relevant.
+  Every coded error now carries `next` (a command to run) and `see` (`capabilities --code X`).
+- **Detectors have a lifecycle and a meaning.** `draft → sampled → calibrated → shadow → armed`, and `stale`.
+  `detector add` needs `--meaning` ("the [E] Enter prompt is on screen") and takes `--not-meaning` ("that pressing E
+  now works"): the prototype's costliest error was a wrong meaning, not a wrong pixel (E3). `detector show` (card),
+  `detector status` (where in the flow) and `detector list` (one line each) always end with the literal next command.
+- **Calibration checks held-out samples.** Every third sample is held out; the threshold set on the rest must also
+  classify them. Warnings: weak margin, no hard negatives (no look-alike sampled), JPEG samples, mixed environments.
+- **Acting needs a live trial.** A calibrated detector may run a **shadow watch** (`{"det":id,"shadow":true}`): it never
+  presses anything, saves the detector crop and frames of every fire. `detector review <id>` lists them; the agent marks
+  each fire `real` or `false` (marked fires become samples: a false fire is the hardest negative there is). No false
+  fire and at least 2 real ones → `armed`. Acting watches need `armed`, or `"allowCalibrated":true` (a warning), or a
+  human's `detector arm <id> --force --reason "..."`. 1.6 detectors keep working unchanged (marked `unanchored`).
+- **Window anchors.** `--anchor <process>` makes the rect relative to that window's client area; the watcher follows
+  the window every tick, and while it is closed or minimized the detector is idle instead of scoring whatever is there.
+  `windows` now shows each window's `client` rect, and `screenshot --client <process>` captures exactly the client area,
+  so image pixels are anchor coordinates. Each calibration stores an environment fingerprint (monitor layout and DPI,
+  client size, the app's file version); a change makes the detector `stale` (no rights, the change named) until
+  `detector verify` passes on a fresh positive and negative sample.
+- **Did the reflex achieve anything?** A watch may declare `"expect":{"det":"inside","withinMs":2000}`; every fire is
+  followed by an `outcome` event, `confirmed` (with latency) or `unconfirmed` (with the best score seen and the frames
+  to look at). `detector show` counts them and warns when many fires do nothing (E6: 9 of 17 fires in the prototype).
+  A watch that runs out without firing writes `watch-expired` with its best score; a plan superseded before it pressed
+  anything writes `plan-superseded`.
+- **Guided build.** `detector record` collects frames of a region during real work (is the thing visible at all? E4);
+  `detector suggest --from <frame> --point x,y` proposes rect, template and key color (E10); `detector label` scores a
+  recording with a draft detector and writes a contact sheet with the highest-scoring frames first, where the hard
+  negatives are (E5), and `--pos 1-5 --neg 6-30` imports the ranks as samples.
+- **Recipes** (embedded, no app pixels): `text-prompt`, `hud-indicator`, and two that say *not* to build a pixel
+  detector: `dialog-appeared` (wait for the window) and `region-changed` (`screenshot --changed`, `wait-stable`).
+  `detector add --recipe text-prompt ...` fills kind and defaults.
+- **For humans and other PCs.** `detector report` writes one self-contained HTML page of the registry (cards with
+  template, sample thumbnails, state, outcomes) under `shots\`. `detector export <id> --out f.zip` / `detector import`
+  move a detector; rights never travel (it arrives `sampled`).
+- **CLI.** `--name=value` for any option (so `launch app --args="--seed 3"` works), and `--owner` / `--hwnd` /
+  `--compact` may come before the command (both were stumbling blocks in the v0.6 onboarding trials).
+
+Tested end to end on the kit's test app ([`components/reflex-gym`](../reflex-gym/)) on a test instance, 2026-12-03:
+31 of 31 checks (suggest → add with recipe/anchor/meaning → samples → calibrate with held-out check → shadow trial →
+review → armed → acting watch with `expect`: E pressed by the server 0.7 s after settling, outcome `confirmed` 714 ms
+later, the app's own log says `entered`; `watch-expired`; record → label → import; report; export/import; the window
+jumps and the anchored detector still scores 1.0 at the new place; window closed → no score), plus stale → refused →
+verify → armed again.
+
 ### v1.6 (2026-12-03) — reflexes: react while the model is still thinking
 
 A model's decide-act cycle takes seconds. In a real-time app that is too slow for things that are on screen for half a

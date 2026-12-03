@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reflexes and the AI guide — Agent Hands Kit</title>
+<meta name="description" content="How Agent Hands Kit lets an AI agent react within milliseconds on a Windows desktop (v0.6 watches and events), and how a newly introduced AI builds and verifies its own reflexes (v0.7).">
+<style>
+  :root{
+    --bg:#0b0e14; --surface:#12161f; --surface2:#171c28; --border:#232a3a;
+    --text:#e8ecf3; --muted:#9aa7ba; --accent:#58a6ff; --accent2:#3fb950;
+    --radius:14px;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:"Segoe UI",system-ui,-apple-system,sans-serif;
+    line-height:1.75;font-size:16px}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .wrap{max-width:960px;margin:0 auto;padding:0 20px}
+  header.site{position:sticky;top:0;background:rgba(11,14,20,.88);backdrop-filter:blur(8px);
+    border-bottom:1px solid var(--border);z-index:10}
+  .nav{display:flex;align-items:center;gap:22px;height:60px}
+  .brand{font-weight:700;font-size:17px;color:var(--text);letter-spacing:.02em}
+  .brand:hover{text-decoration:none}
+  .nav .sp{flex:1}
+  .nav a.nl{color:var(--muted);font-size:14px}
+  .nav a.nl:hover{color:var(--text);text-decoration:none}
+  .btn{display:inline-block;padding:10px 22px;border-radius:10px;font-weight:600;font-size:15px;
+    border:1px solid var(--border);color:var(--text);background:var(--surface2)}
+  .btn:hover{text-decoration:none;border-color:var(--accent)}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  .btn.primary:hover{background:#4793e8}
+  .hero{padding:84px 0 64px;text-align:center}
+  .hero h1{font-size:42px;line-height:1.35;margin:0 0 18px;font-weight:800;letter-spacing:.01em}
+  .hero p.lead{color:var(--muted);font-size:18px;max-width:720px;margin:0 auto 34px}
+  .hero .cta{display:flex;gap:14px;justify-content:center;flex-wrap:wrap}
+  .badges{margin-top:26px;color:var(--muted);font-size:13px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+  .badge{border:1px solid var(--border);border-radius:999px;padding:3px 12px;background:var(--surface)}
+  section{padding:52px 0 8px}
+  h2{font-size:26px;margin:0 0 8px;font-weight:700}
+  h2 + p.sub{color:var(--muted);margin:0 0 26px}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:16px}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:24px}
+  .card h3{margin:0 0 8px;font-size:18px}
+  .card p{margin:0;color:var(--muted);font-size:15px}
+  .card .tag{display:inline-block;font-size:12px;color:var(--accent2);border:1px solid var(--border);
+    border-radius:999px;padding:1px 10px;margin-bottom:12px;background:var(--surface2)}
+  table{width:100%;border-collapse:collapse;background:var(--surface);border:1px solid var(--border);
+    border-radius:var(--radius);overflow:hidden;font-size:15px}
+  th,td{padding:13px 16px;text-align:left;border-bottom:1px solid var(--border);vertical-align:top}
+  th{background:var(--surface2);font-weight:600}
+  tr:last-child td{border-bottom:none}
+  td.c{color:var(--muted)}
+  code{background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:1px 7px;
+    font-family:"Cascadia Code",Consolas,monospace;font-size:13.5px}
+  pre{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
+    padding:18px 20px;overflow-x:auto;font-size:14px;line-height:1.7}
+  pre code{background:none;border:none;padding:0}
+  ul.principles{list-style:none;padding:0;margin:0;display:grid;gap:12px}
+  ul.principles li{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:16px 20px}
+  ul.principles b{color:var(--text)}
+  ul.principles span{color:var(--muted)}
+  .support{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
+    padding:30px;text-align:center;margin:20px 0 0}
+  .support p{color:var(--muted);margin:6px 0 20px}
+  footer{border-top:1px solid var(--border);margin-top:64px;padding:28px 0 40px;color:var(--muted);font-size:14px}
+  footer .wrap{display:flex;gap:18px;flex-wrap:wrap;align-items:center}
+  @media (max-width:640px){.hero h1{font-size:31px}.hero{padding:56px 0 44px}}
+  ol.flow{padding-left:22px}
+  ol.flow li{margin:0 0 12px}
+  ol.flow li b{color:var(--text)}
+  .muted{color:var(--muted)}
+</style>
+</head>
+<body>
+<header class="site">
+  <div class="wrap nav">
+    <a class="brand" href="./">Agent Hands Kit</a>
+    <span class="sp"></span>
+    <a class="nl" href="#why">Why</a>
+    <a class="nl" href="#v06">Watches &amp; events</a>
+    <a class="nl" href="#v07">AI guide</a>
+    <a class="nl" href="#try">Try it</a>
+    <a class="nl" href="https://github.com/thanatos333/agent-hands-kit">GitHub</a>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="hero" style="padding-bottom:36px">
+    <h1>Reflexes for AI agents.</h1>
+    <p class="lead">An agent that thinks in seconds can still act within milliseconds: it arms the reaction in the desktop agent, keeps thinking, and reads afterwards what happened. Since v0.7 it can also build and verify those reflexes on its own.</p>
+    <div class="badges">
+      <span class="badge">desktop-agent 1.6: watches &amp; events</span>
+      <span class="badge">desktop-agent 1.7: guided build</span>
+      <span class="badge">Kit v0.7</span>
+    </div>
+  </div>
+
+  <section id="why">
+    <h2>Why a model loop is too slow</h2>
+    <p class="sub">The idea came from a real-time control prototype (December 2026): a model drove a game character back into a lander. The "board" prompt is on screen only while the character stands within about a metre of the hatch — often well under a second. The model's cycle was 1–3 s.</p>
+    <ul class="principles">
+      <li><b>Observing faster does not help</b> <span>— by the time the screenshot is read, the moment has passed.</span></li>
+      <li><b>So the reaction moves into the server</b> <span>— the model says "when this appears, press that" and keeps planning; the server checks every ~15 ms.</span></li>
+      <li><b>And reactions must be trustworthy</b> <span>— a reflex presses keys while nobody is looking, so only measured detectors may act, and every fire is logged with the frames around it.</span></li>
+    </ul>
+  </section>
+
+  <section id="v06">
+    <h2>v0.6 — watches, plans and events</h2>
+    <p class="sub">Four pieces, all inside the resident desktop agent (localhost, token auth, the same lease and window gates as every input).</p>
+    <table>
+      <tr><th style="width:24%">Piece</th><th>What it does</th></tr>
+      <tr><td><code>detector</code></td><td class="c">A named screen test with a score: template match (optionally keyed on the text color, minus a look-alike) or the fraction of pixels of a color. Calibrated on positive and negative samples captured through the live path; it gets fire rights only if every positive beats every negative by a margin.</td></tr>
+      <tr><td><code>plan</code></td><td class="c">The model's next 1–2 s of input as timed keys, run asynchronously. A newer plan or a firing watch supersedes it; held keys are always released.</td></tr>
+      <tr><td><code>watch</code></td><td class="c">"When detector D fires, release held keys, wait <code>settleMs</code>, press these keys." Bound to a window, optionally expiring.</td></tr>
+      <tr><td><code>events</code></td><td class="c">What happened while the model was thinking: fires with score and the exact keys sent, blocked fires, aborted plans, saved frames (0, 0.5 and 1.5 s after a fire).</td></tr>
+    </table>
+    <p class="muted" style="margin-top:14px">Field numbers from the prototype: pressing while the character was still moving boarded on 12 of 23 fires; releasing and waiting 250 ms first boarded on 8 of 10. A detector calibrated on JPEG crops silently missed live prompts (0.83 vs 0.685 for the same line), which is why samples are captured live. Small samples, stated as such.</p>
+  </section>
+
+  <section id="v07">
+    <h2>v0.7 — the AI guide is in the responses</h2>
+    <p class="sub">The question for v0.7: can a newly introduced AI discover these features, use them, and build and verify its own detectors without an expert? Each step below exists because of a mistake made in the prototype (the evidence is in <a href="https://github.com/thanatos333/agent-hands-kit/blob/main/design/ai-onboarding.md">design/ai-onboarding.md</a>).</p>
+    <ol class="flow">
+      <li><b>Ask what fits the task.</b> <code>desktop-agent capabilities --task "press E when a prompt appears"</code> returns the recipe and the few commands that matter — generated from the code, offline. Some recipes say <i>not</i> to build a pixel detector (a real dialog is a window: wait for it).</li>
+      <li><b>Anchor to the window.</b> <code>--anchor &lt;process&gt;</code> makes the rect relative to the window's client area. The window moves: the detector follows. The window closes: the detector is idle. The window's size or the app version changes: the detector is <i>stale</i> until verified again.</li>
+      <li><b>Say what a fire means — and what it does not prove.</b> <code>--meaning "the [E] Enter prompt is on screen"</code>, <code>--not-meaning "that pressing E now will work"</code>. The costliest prototype error was a wrong meaning, not a wrong pixel.</li>
+      <li><b>Get the samples that matter.</b> <code>detector suggest</code> proposes rect, template and key color from one frame. <code>detector record</code> and <code>detector label</code> score a whole recording and put the highest-scoring frames first on a contact sheet — that is where the look-alikes hide.</li>
+      <li><b>Calibrate with a held-out check.</b> A threshold set on two thirds of the samples must also classify the rest. Warnings name weak margins, missing look-alikes and JPEG samples.</li>
+      <li><b>Shadow trial before rights.</b> The detector runs during the real task without pressing anything; the agent reviews each fire's frame and marks it real or false. A false fire becomes a negative sample. No false fire: <code>armed</code>.</li>
+      <li><b>Every fire has an expected outcome.</b> <code>"expect":{"det":"inside","withinMs":2000}</code> turns each fire into a <code>confirmed</code> or <code>unconfirmed</code> event. "9 of 17 fires did nothing" becomes a count on the first run, with the frames to look at.</li>
+    </ol>
+    <p class="muted">Each response carries its <code>state</code> and a literal <code>next</code> command; each error carries a <code>code</code> and a <code>next</code>. An agent can follow the whole flow by reading responses only. Humans get <code>detector report</code>, one self-contained HTML page of all detectors; <code>detector export / import</code> moves them to another PC, where they must earn their rights again.</p>
+  </section>
+
+  <section id="try">
+    <h2>Try it on the test app</h2>
+    <p class="sub">The kit ships a small test app, <code>components/reflex-gym</code>: a figure with inertia, a door whose prompt shows only nearby, a look-alike sign, and a HUD that turns green on success. Its own log is the ground truth, not the agent's report.</p>
+    <pre><code>dotnet publish components\reflex-gym -c Release -o $env:USERPROFILE\tools\reflex-gym
+&amp; $env:USERPROFILE\tools\reflex-gym\reflex-gym.exe --seed 3
+
+desktop-agent capabilities --task "press E when the Enter prompt appears"
+desktop-agent windows --process reflex-gym          # hwnd and client rect</code></pre>
+    <p class="muted">Then follow the <code>next</code> field of each response. The operating procedure for agents is <a href="https://github.com/thanatos333/agent-hands-kit/blob/main/AGENTS.md">AGENTS.md</a> (section 3b); the pattern with its field evidence is <a href="https://github.com/thanatos333/agent-hands-kit/blob/main/patterns/reflex-watch.md">patterns/reflex-watch.md</a>.</p>
+  </section>
+</div>
+
+<footer>
+  <div class="wrap">
+    <span>© 2026 thanatos333</span>
+    <span>MIT License</span>
+    <span style="flex:1"></span>
+    <a href="./">Home</a>
+    <a href="https://github.com/thanatos333/agent-hands-kit">GitHub</a>
+  </div>
+</footer>
+</body>
+</html>

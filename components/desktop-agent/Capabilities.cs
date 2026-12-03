@@ -248,7 +248,7 @@ internal static class Capabilities
                 sb.AppendLine("| `code` | Meaning | Next | Since |");
                 sb.AppendLine("|---|---|---|---|");
                 foreach (var e in Errors)
-                    sb.AppendLine($"| `{e.Code}` | {Cell(e.Meaning)} | `{Cell(e.Next)}` | {e.Since} |");
+                    sb.AppendLine($"| `{e.Code}` | {Cell(e.Meaning)} | {Cell(e.Next)} | {e.Since} |");
                 break;
             case "warnings":
                 sb.AppendLine("| Warning `code` | Meaning |");

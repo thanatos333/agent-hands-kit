@@ -18,14 +18,16 @@ A user may only say something like "Set yourself up to operate this PC. Apply <t
 
 1. **Read the manifest, not the folder names.** `ahk-manifest.json` (repository root, or `<home>\tools\` after install)
    lists every tool, its result marker, what it needs and how to verify it.
-2. **Run the self-check.**
+2. **Ask the agent what it can do for your task**: `desktop-agent capabilities --task "<words>"` (offline, generated
+   from the code: the relevant commands, recipes and error codes). `capabilities --code <CODE>` explains any error.
+3. **Run the self-check.**
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File <tools>\doctor.ps1
    ```
    It prints one JSON object (`checks[]` with `id`, `status` ok|warn|fail|skip, `detail`, `fix`) and a last line
    `DOCTOR_OK ...` or `DOCTOR_FAILED fail=<n> first=<id> next: <fix>`. Act on `fix`; do not guess.
    Add `-Deep` to also prove the eyes work (a real screenshot is taken and checked).
-3. **Always call scripts the same way:** `powershell -NoProfile -ExecutionPolicy Bypass -File <script> ...`.
+4. **Always call scripts the same way:** `powershell -NoProfile -ExecutionPolicy Bypass -File <script> ...`.
    Profiles, execution policy and the current directory then cannot change the result.
 
 ## 2. Rules that make results reproducible
@@ -113,25 +115,34 @@ in `checkpoint` also `pixelChanged` / `regionChanged` against the sequence start
 - **Logs and receipts:** every action is a JSON line in `logs\agent-YYYYMMDD.log`; screenshots and sequence receipt crops go to
   `shots\` (paths: `desktop-agent version` or `status`). A supervisor can follow your progress from there.
 
-### 3b. Reacting faster than you think: reflexes (v1.6)
+### 3b. Reacting faster than you think: reflexes (v1.6, guided in v1.7)
 
 Your own round trip (observe → decide → act) takes seconds. When the app needs a reaction within a fraction of a second
 (a prompt that is on screen only while a character passes a door, a timing window in a game, a button enabled briefly),
 do not try to observe faster. Arm a **reflex** in the server instead, and keep thinking. Full pattern:
 [`patterns/reflex-watch.md`](patterns/reflex-watch.md).
 
-1. **Define a detector** for the thing you wait for, small rect, while it is on screen:
-   `desktop-agent detector add board --rect x,y,w,h --template-rect x,y,w,h [--key-color #RRGGBB]`
-   (or `--kind color --color #RRGGBB` for a colored HUD element).
-2. **Collect samples on the live path**: `detector sample board pos` while it is visible, `detector sample board neg` while
-   it is not (at least 3 each, more is better; include look-alikes). Do not calibrate on JPEG screenshots.
-3. **Calibrate**: `detector calibrate board`. Read `fire` and `calibration.margin`. `fire:false` means the samples overlap:
-   fix the detector (tighter rect, key color, a look-alike template), do not lower the margin to force it.
-4. **Act in chunks, arm the reflex**: `plan '["w:800"]'` for your next 1–2 s of input, and
-   `watch '[{"det":"board","then":["b:80"],"settleMs":250,"requireHwnd":<hwnd>,"saveFrames":true}]'`.
-   The watch releases what the plan holds, waits 250 ms (the character stops), then presses.
-5. **Read what happened**: `events --since <next>`. Confirm success with a second detector (the state after success),
-   never by assuming the reflex worked. If fires do not succeed, open the saved frames (`frames` event) before changing anything.
+You do not need to remember the steps: **every detector response carries `state` and a literal `next` command.**
+Start with `desktop-agent capabilities --task "<what you want to react to>"`; it returns the recipe and commands.
+
+1. **Find the window and its client area**: `windows --process <name>` (see `client`), `screenshot --client <process>`
+   while the thing is visible. Use `--anchor <process>` on detectors: rects are then client-relative and follow the window.
+2. **Define the detector with its meaning**: `detector suggest --from <that png> --point x,y --anchor <process>` proposes
+   rect, template and key color; then `detector add <id> --recipe text-prompt --anchor <process> --rect ... --template ...
+   --key-color ... --meaning "the [E] Enter prompt is on screen" --not-meaning "that pressing E now will work"`.
+   Write the meaning as what you can see, and the not-meaning as what you might wrongly conclude from it.
+3. **Samples on the live path**: `detector sample <id> pos` while it is visible, `detector sample <id> neg` while it is
+   not **and** while every look-alike is visible (3+ each). Many frames: `detector record` + `detector label`.
+4. **Calibrate**: `detector calibrate <id>`. `fire:false` means the samples overlap: fix the detector, never lower the
+   margin to force it. Read `warnings` (no hard negatives, weak margin).
+5. **Shadow trial, then review**: `watch '[{"det":"<id>","shadow":true}]' --add`, do the real task, then
+   `detector review <id>`: look at each fire's frame and mark it `real` or `false`. No false fire → `armed`.
+6. **Act in chunks, with an expected outcome**: `plan '["w:800"]'` for your next 1–2 s of input, and
+   `watch '[{"det":"<id>","then":["e:80"],"settleMs":250,"requireHwnd":<hwnd>,"expect":{"det":"<success detector>","withinMs":2000}}]'`.
+   The watch releases what the plan holds, waits 250 ms (the target stops), then presses.
+7. **Read what happened**: `events --since <next>`: `fire`, then `outcome` `confirmed` or `unconfirmed`; `watch-expired`
+   if it never fired (with the best score it saw). Success is the app's own state (a second detector, a log), never
+   your assumption. If fires do not succeed, open the saved frames before changing anything.
 
 ## 4. Environment facts to check, not assume
 
@@ -145,30 +156,53 @@ do not try to observe faster. Arm a **reflex** in the server instead, and keep t
 | UI language | `snapshot` / `find-text --lang` | Button names differ (`保存` / `Save`); prefer UIA element IDs or `--lang` to match. |
 | STOP file | doctor `desktop-agent:stopfile` | A human stopped the agent on purpose. Never remove it yourself. |
 
-## 5. Error codes (desktop-agent, v1.4–1.6)
+## 5. Error codes (desktop-agent)
 
-| `code` | Meaning | What to do |
-|---|---|---|
-| `WINDOW_NOT_FOREGROUND` | `--hwnd` target was not in front; **nothing was sent**. `detail.foreground` says what was. | `focus <hwnd> --strict`, then retry the same command. To close a window use `close`. |
-| `FOCUS_FAILED` | `focus --strict` could not bring the window to the front. | Look at a screenshot (dialog? UAC? another app holding focus?). Do not send input meanwhile. |
-| `WINDOW_NOT_FOUND` / `WINDOW_AMBIGUOUS` | Selector matched no / several windows. | `windows --process ...`, then use the numeric hwnd. |
-| `WINDOW_MISMATCH` | `close --expect-process/--expect-title` did not match; nothing closed. | Re-list windows; the hwnd may have been reused. |
-| `CLOSE_BLOCKED` | The window is still open after the timeout; `detail.dialogs` lists the app's open dialogs. | Handle the dialog explicitly, then `close` again. |
-| `CLOSE_FAILED` | The close request could not be delivered (an elevated window refuses a non-elevated sender). | Check `status.elevated`; ask the user. |
-| `DESKTOP_LEASED` | Another owner holds the desktop lease (`detail.holder`, `secondsLeft`). | Wait and retry, or coordinate with the holder. Use the same `--owner` on all your calls. |
-| `PASTE_READBACK_UNREADABLE` | The clipboard could not be read back (another program kept it open). Nothing was pressed. | Retry with `--fallback type`, or use `type`. `--verify lenient` would accept this case. |
-| `PASTE_CLIPBOARD_OVERWRITTEN` | Another program replaced the clipboard after the write. Nothing was pressed. | `--fallback type` or `type`. (Refused in every mode: pasting would insert someone else's text.) |
-| `PASTE_READBACK_MISMATCH` | The readback differs from the text. Nothing was pressed. | `--fallback type` or `type`. |
-| `PASTE_CLIPBOARD_BUSY` | The clipboard could not be written, or stayed locked so a Ctrl+V would be ignored. | Retry once, then `--fallback type`. |
-| `WAIT_TIMEOUT` | `wait-stable`: the region kept changing (cursor, caret, animation). `wait-for` (v1.5): the condition did not hold in time; `detail.observed` says what was seen, `detail.failShot` is a small image. | wait-stable: smaller region, longer `--timeout`, or move the cursor away. wait-for: read `observed`, then decide. |
-| `EXPECT_FAILED` / `PRECOND_FAILED` / `CHECKPOINT_FAILED` / `SETTLE_TIMEOUT` | (v1.5, in a `sequence` result) a step's check did not hold; `failedAt` is the step, `error` has the observation, `failShot` the image. Steps after it did not run. | Read `error`; open `failShot` only if needed. Fix the cause, then rerun from that step. |
-| `DETECTOR_NOT_FOUND` | (v1.6) No detector with that id. | `detector list`. |
-| `DETECTOR_NO_FIRE_RIGHTS` | (v1.6) The watch would press or release keys, but its detector failed calibration (or was never calibrated, or changed since). `detail.calibration` has the scores and the reason. | Add samples and `detector calibrate`. Fix the detector if positives and negatives overlap; do not lower the margin to force it. A notify-only watch (`"releaseHeld":false`, no `then`) is allowed. |
-| `DETECTOR_UNCALIBRATED` | (v1.6) The detector has no threshold yet. | `detector calibrate <id>`. |
-| `BAD_ARGUMENT` | An option value is invalid. | Fix the command (`desktop-agent help`). |
+Generated from the code (`desktop-agent capabilities --code <CODE>` gives one entry). Every coded error also carries
+`next`, a command to run, in the response itself.
+
+<!-- generated:errors -->
+| `code` | Meaning | Next | Since |
+|---|---|---|---|
+| `WINDOW_NOT_FOREGROUND` | `--hwnd` target was not in front; nothing was sent. `detail.foreground` says what was. | focus <hwnd> --strict, then retry the same command (to close a window: close <hwnd>) | 1.4 |
+| `FOCUS_FAILED` | `focus --strict` could not bring the window to the front. | screenshot to see why (dialog? UAC? another app holding focus?); send no input meanwhile | 1.4 |
+| `WINDOW_NOT_FOUND` | The window selector matched no window. | windows --process <name>, then use the numeric hwnd | 1.4 |
+| `WINDOW_AMBIGUOUS` | The window selector matched several windows. | windows --title <text>, then use the numeric hwnd | 1.4 |
+| `WINDOW_MISMATCH` | `close --expect-process/--expect-title` did not match; nothing closed. | windows (the hwnd may have been reused), then close the right one | 1.4 |
+| `CLOSE_BLOCKED` | The window is still open after the timeout; `detail.dialogs` lists the app's open dialogs. | decide the dialog explicitly (never discard the user's work unasked), then close again | 1.4 |
+| `CLOSE_FAILED` | The close request could not be delivered (an elevated window refuses a non-elevated sender). | status (elevated?); ask the user | 1.4 |
+| `DESKTOP_LEASED` | Another owner holds the desktop lease (`detail.holder`, `secondsLeft`). | lease status; wait and retry, or use the same --owner on all your calls | 1.4 |
+| `PASTE_READBACK_UNREADABLE` | The clipboard could not be read back (another program kept it open). Nothing was pressed. | paste --fallback type <text> | 1.4 |
+| `PASTE_CLIPBOARD_OVERWRITTEN` | Another program replaced the clipboard after the write. Nothing was pressed. | paste --fallback type <text> | 1.4 |
+| `PASTE_READBACK_MISMATCH` | The readback differs from the text. Nothing was pressed. | paste --fallback type <text> | 1.4 |
+| `PASTE_CLIPBOARD_BUSY` | The clipboard could not be written, or stayed locked so a Ctrl+V would be ignored. | retry once, then paste --fallback type <text> | 1.4 |
+| `WAIT_TIMEOUT` | `wait-stable`: the region kept changing. `wait-for`: the condition did not hold in time; `detail.observed` says what was seen, `detail.failShot` is a small image. | read detail.observed; smaller region or longer --timeout | 1.4 |
+| `EXPECT_FAILED` | A `sequence` step's expect check did not hold; steps after it did not run. | read error and failShot, fix the cause, rerun from failedAt | 1.5 |
+| `PRECOND_FAILED` | A `sequence` step's precondition did not hold; the step did not run. | read error and failShot, fix the cause, rerun from failedAt | 1.5 |
+| `CHECKPOINT_FAILED` | A `sequence` checkpoint did not hold. | read error and failShot, fix the cause, rerun from failedAt | 1.5 |
+| `SETTLE_TIMEOUT` | A `sequence` step's settle wait ran out (the screen kept changing). | longer settle, or a smaller region to settle on | 1.5 |
+| `STEP_FAILED` | A `sequence` step threw an error. | read error; rerun from failedAt | 1.5 |
+| `BAD_ARGUMENT` | An option value is missing or invalid. | capabilities --command <name> (usage), or desktop-agent help | 1.6 |
+| `DETECTOR_NOT_FOUND` | No detector with that id. | detector list | 1.6 |
+| `DETECTOR_UNCALIBRATED` | The detector has no threshold yet (not calibrated, or calibration failed). | detector status <id> (says which samples are missing), then detector calibrate <id> | 1.6 |
+| `DETECTOR_NO_FIRE_RIGHTS` | The watch would press or release keys, but its detector failed calibration. `detail.calibration` has the scores and the reason. | fix the detector (tighter rect, key color, look-alike negatives) and calibrate again; never lower the margin to force it | 1.6 |
+| `DETECTOR_NOT_ARMED` | The detector passed calibration on samples but has not passed a live shadow trial; an acting watch is refused. | watch '[{"det":"<id>","shadow":true}]' --add, do the task, detector review <id>; or "allowCalibrated":true in the watch (your risk) | 1.7 |
+| `DETECTOR_STALE` | The environment changed since calibration (window size, monitors/DPI, app version); `detail.changed` lists what. | detector sample <id> pos and neg now (1+ each), then detector verify <id> | 1.7 |
+| `MEANING_REQUIRED` | `detector add` needs --meaning (what a fire means); --not-meaning is strongly recommended. | detector add <id> ... --meaning "..." --not-meaning "..." | 1.7 |
+| `ANCHOR_NOT_FOUND` | No visible, non-minimized window matches the anchor (process name, title part or hwnd). | windows; use the process name of the target; restore it if minimized | 1.7 |
+| `RECT_OUTSIDE_ANCHOR` | With --anchor, rects are client-relative and must lie inside the window's client area. | windows shows "client" [x,y,w,h]; subtract its x,y from screen coordinates | 1.7 |
+| `RECT_OUTSIDE_IMAGE` | `detector sample --file`: the detector rect is not inside the image. | pass --origin x,y (where the image's top-left is), or sample live without --file | 1.7 |
+| `VERIFY_NEEDS_SAMPLES` | `detector verify` needs at least one positive and one negative sample taken in the current environment. | detector sample <id> pos / neg now, then detector verify <id> | 1.7 |
+| `RECIPE_NOT_FOUND` | No recipe with that name. | capabilities (lists recipes) | 1.7 |
+| `RECIPE_NO_DETECTOR` | This recipe's advice is to not build a pixel detector (a window or a region change is better observed another way). | read detail.advice and detail.steps | 1.7 |
+| `RECORDING_NOT_FOUND` | No recording with that name. | detector record <name> --rect ... --for 60 (or list: detector recordings) | 1.7 |
+| `NOTHING_TO_REVIEW` | The detector has no shadow fires. | watch '[{"det":"<id>","shadow":true}]' --add, then do the task | 1.7 |
+| `IMPORT_CONFLICT` | A detector with that id exists already. | detector import <zip> --as <new id> (or --replace) | 1.7 |
+| `SERVER_UNREACHABLE` | The client could not reach the server (not running, other port, other user). | status; start the server (desktop-agent serve, usually a scheduled task); check DESKTOP_AGENT_PORT | 1.7 |
+<!-- /generated:errors -->
 
 A watch that fires but may not act records an event with `blocked` instead of pressing anything:
-`DETECTOR_NO_FIRE_RIGHTS`, `AGENT_STOPPED` (STOP file), `DESKTOP_LEASED:<holder>`, `DESKTOP_LOCKED`.
+`DETECTOR_NO_FIRE_RIGHTS`, `DETECTOR_NOT_ARMED`, `AGENT_STOPPED` (STOP file), `DESKTOP_LEASED:<holder>`, `DESKTOP_LOCKED`.
 
 Errors without a `code` are older plain messages; read `error`. The client's exit code is 1 whenever `ok` is false.
 

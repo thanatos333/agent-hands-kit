@@ -1,7 +1,7 @@
 {
   "manifestVersion": 1,
   "kit": "agent-hands-kit",
-  "kitVersion": "0.6.0",
+  "kitVersion": "0.7.0",
   "about": "Machine-readable capability list for AI agents. Read this instead of guessing from folder names. Human docs: README.md, SETUP.md, AGENTS.md.",
   "whereToFindThisFile": [
     "<repository root>/ahk-manifest.json",
@@ -23,11 +23,13 @@
     {
       "id": "desktop-agent",
       "kind": "resident-exe",
-      "summary": "GUI hands and eyes: UIA snapshots, screenshots, input (type/paste/keys/mouse paths/virtual pen), pixel/histogram checks, find-image/OCR, sequences with checkpoints, focus lease, and (1.6) reflexes: server-side watches on calibrated detectors that react in ~30 ms while the model thinks.",
+      "summary": "GUI hands and eyes: UIA snapshots, screenshots, input (type/paste/keys/mouse paths/virtual pen), pixel/histogram checks, find-image/OCR, sequences with checkpoints, focus lease, and (1.6) reflexes: server-side watches on calibrated detectors that react in ~30 ms while the model thinks; (1.7) a guided, self-describing detector build flow.",
+      "capabilities": { "since": "1.7.0", "command": "desktop-agent.exe capabilities [--task \"<words>\"] [--code CODE]", "about": "Offline, generated from the code: every command (usage, gates, error codes), every error code (meaning, next), warning codes and recipes. Prefer it to any copied list, this file included." },
       "reflexes": {
         "since": "1.6.0",
-        "commands": ["detector add|sample|calibrate|probe|list|remove", "watch", "watch-status", "events", "plan", "release-all"],
-        "rule": "Only a detector whose calibration separated positive from negative samples by the margin (fire rights) may press or release keys.",
+        "commands": ["detector add|sample|calibrate|probe|list|show|status|verify|review|arm|record|recordings|suggest|label|report|export|import|remove", "watch", "watch-status", "events", "plan", "release-all"],
+        "rule": "Only a detector whose calibration separated positive from negative samples by the margin (fire rights) may press or release keys; since 1.7 it must also pass a live shadow trial (state armed), unless the watch says allowCalibrated.",
+        "lifecycle": "draft -> sampled -> calibrated -> shadow -> armed; stale when the window/screen/app changed (detector verify). Every detector response has state and a literal next command.",
         "docs": "patterns/reflex-watch.md; AGENTS.md section 3b"
       },
       "source": "components/desktop-agent/",
@@ -43,6 +45,15 @@
       "receipts": "%USERPROFILE%/tools/desktop-agent/shots/ (screenshots and sequence receipt crops)",
       "docs": "components/desktop-agent/README.md",
       "inputAdvice": "Prefer `paste --fallback type <text>` for text entry; `type <text>` never uses the clipboard."
+    },
+    {
+      "id": "reflex-gym",
+      "kind": "test-app",
+      "optional": true,
+      "summary": "A small window to learn and test reflexes on (a figure with inertia, a door whose prompt shows only nearby, a look-alike sign, a success HUD); its own log is the ground truth.",
+      "source": "components/reflex-gym/",
+      "build": "dotnet publish components/reflex-gym -c Release -o %USERPROFILE%/tools/reflex-gym",
+      "docs": "components/reflex-gym/README.md"
     },
     {
       "id": "powershell-tools",

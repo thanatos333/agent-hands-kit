@@ -728,6 +728,9 @@ internal static class Program
         Usage: desktop-agent <command> [args]     (server: desktop-agent serve)
 
           version                                        client version and paths (works offline)
+          capabilities [--task "words"] [--command name] [--code CODE] [--markdown commands|errors|warnings]
+                     v1.7, offline: what this agent can do, generated from the code. --task
+                     returns only the commands and recipes for what you want to do.
           ping | status | idle | monitors
           windows [--process name] [--title text]        visible top-level windows (filters: v1.4)
           wait-stable [--rect x,y,w,h | --window w] [--stable ms] [--timeout ms]
@@ -753,7 +756,7 @@ internal static class Program
                      --uia-text t | --text t [--rect x,y,w,h] [--lang ja] |
                      --pixel x,y,#RRGGBB[,tol] | --cond '<json>'. Timeout -> WAIT_TIMEOUT
                      with 'observed' and a small failShot image path.
-          screenshot [--window <hwnd|title>] [--rect x,y,w,h] [--out <path>]
+          screenshot [--window <hwnd|title> | --client <process|title> | --rect x,y,w,h] [--out <path>]
                      [--format png|jpg] [--quality n] [--scale 0.5]
                      [--changed [--reset] [--tol n] [--min-pixels n]]
                      --changed (v1.5): only the box that changed since your last --changed
@@ -801,8 +804,12 @@ internal static class Program
                      (OCR, textRect) / not; a step may carry "settle": ms (wait until
                      the screen is still); --quiet returns only {ok,executed,totalMs}
                      on success; a failure returns code + failShot (small image path).
-          --- reflexes (v1.6): react in milliseconds while the model is still thinking ---
-          detector add <id> --rect x,y,w,h [--kind template|color]
+          --- reflexes (v1.6/1.7): react in milliseconds while the model is still thinking ---
+          Start with: capabilities --task "<what to react to>"; every detector response
+          carries "state" and a literal "next" command (v1.7).
+          detector add <id> --meaning "..." [--not-meaning "..."] [--anchor <process>]
+                     --rect x,y,w,h [--recipe text-prompt|hud-indicator] [--kind template|color]
+                     --anchor: rects are client-relative to that window and follow it (v1.7)
                      template: --template-rect x,y,w,h (captured now) | --template f.png
                      [--lookalike-rect r | --lookalike f.png] (score = match - lookalike)
                      [--key-color #RRGGBB [--key-tol 80]] (match on that text color)
@@ -812,12 +819,23 @@ internal static class Program
           detector calibrate <id> [--min-margin 0.05] [--min-samples 3]
                      FIRE RIGHTS only if every positive beats every negative by the margin
           detector probe [id ...] | detector list | detector remove <id>
+          detector show <id> | detector status <id>      card / where in the flow + next (v1.7)
+          detector record <name> (--det id | [--anchor p] --rect r) [--every ms] [--for s]
+          detector suggest --from png [--point x,y] [--origin x,y] [--anchor p]
+          detector label <recording> --det id [--pos ranks --neg ranks]   contact sheet / import
+          detector review <id> [--mark seq=real|false,...] [--all real|false]
+                     shadow-trial fires; 0 false and 2+ real -> armed (v1.7)
+          detector verify <id> | detector arm <id> --force --reason "..."
+          detector report | detector export <id> --out f.zip | detector import f.zip [--as id]
           watch '<json array>' | watch --file f.json [--add] [--interval 15] | watch clear
                      each: {"det":id,"then":["b:80",{"key":"w","ms":300,"at":0}],
                      "settleMs":250,"releaseHeld":true,"ttlMs":2500,"once":true,
                      "requireFg":"title prefix","requireHwnd":n,"saveFrames":true}
                      on fire: release held keys + cancel the running plan, wait
-                     settleMs, press 'then'. Needs a calibrated detector with fire rights.
+                     settleMs, press 'then'. v1.7: needs an ARMED detector (shadow trial
+                     passed) or "allowCalibrated":true; {"det":id,"shadow":true} is a
+                     notify-only trial; "expect":{"det":id2,"withinMs":2000} turns each
+                     fire into an outcome event (confirmed / unconfirmed).
           watch-status                                   armed watches, tick cost, last scores
           events [--since n]                             fires, blocked fires, frames, aborts
           plan '<json steps>' [--cancel]                 asynchronous timed keys (returns at once);
@@ -825,7 +843,7 @@ internal static class Program
           release-all [--clear-watches]                  release every key a plan holds
           setvalue <elementId> <text...>
           scrollintoview <elementId>
-          launch <app> [--args "..."]
+          launch <app> [--args "..."]   (args starting with --: --args="--seed 3")
           clipboard get | clipboard set <text...>
           paste <text...> | paste --file f.txt [--verify strict|lenient] [--fallback none|type]
                      set clipboard, verify readback, then Ctrl+V. On refusal the error
@@ -837,6 +855,8 @@ internal static class Program
         All commands print JSON. Coordinates are physical pixels (see `monitors`).
         Element IDs are stable across snapshots of the same window while the
         element's identity is unchanged.
+        Any option may be written --name=value (v1.7). --owner/--hwnd/--compact may
+        also come before the command.
         Global options: --hwnd <n> binds input to that window (refused when it
         is not in front; on sequence it also guards every step), --owner <name>
         identifies this client for the focus lease (env: DESKTOP_AGENT_OWNER).

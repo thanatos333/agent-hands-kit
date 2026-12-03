@@ -77,6 +77,7 @@
     <span class="sp"></span>
     <a class="nl" href="#tools">Components</a>
     <a class="nl" href="#example">In practice</a>
+    <a class="nl" href="reflexes.html">Reflexes &amp; AI guide</a>
     <a class="nl" href="setup.html">Setup guide</a>
     <a class="nl" href="#start">Get started</a>
     <a class="nl" href="#safety">Safety</a>
@@ -133,6 +134,7 @@
       <tr><td><code>powershell-tools/</code></td><td class="c">Twelve tools: delegation, jobs, locking, web reading, full-text search, self-scheduling, and more</td></tr>
       <tr><td><code>voicevox-harness/</code></td><td class="c">Drives the VOICEVOX speech engine through its API (no GUI): accent/pitch plan display plus F0-measured verification of the output</td></tr>
       <tr><td><code>notification-watcher/</code></td><td class="c">Turns Windows notifications into an event source for agents</td></tr>
+      <tr><td><code>reflex-gym/</code></td><td class="c">A small test app for reflexes (v0.7): a figure with inertia, a door prompt that shows only nearby, a look-alike, a success HUD; its own log is the ground truth</td></tr>
       <tr><td><code>patterns/ · mailbox/</code></td><td class="c">The delegation harness pattern, plus the file-mailbox design and templates</td></tr>
     </table>
   </section>
@@ -149,6 +151,29 @@
       <li><b>Narration</b> <span>— The <code>voicevox-harness</code> (vv-say) drove VOICEVOX without its GUI and generated scene-by-scene commentary matched to the captions, verified by measuring the output's F0 contour.</span></li>
       <li><b>Assembly</b> <span>— The narration was placed at each scene's start and mixed into the final video. Scriptwriting included — the only human input was the instructions.</span></li>
     </ul>
+  </section>
+
+  <section id="reflexes">
+    <h2>Reflexes: react faster than the model thinks</h2>
+    <p class="sub">A model's observe-decide-act loop takes seconds. Some things are on screen for half a second. Since v0.6 the agent arms the reaction in the server; since v0.7 a newly introduced AI can build those reactions on its own.</p>
+    <div class="cards">
+      <div class="card">
+        <span class="tag">v0.6 · watch &amp; events</span>
+        <h3>"When this appears, press that"</h3>
+        <p>Named detectors (template or color) are checked every ~15 ms by the server. A watch fires within one tick, releases the keys the model's plan holds, waits for the scene to settle, then presses. Every fire, block and saved frame is an event the model reads afterwards. Only detectors whose calibration separated positive from negative samples may press anything.</p>
+      </div>
+      <div class="card">
+        <span class="tag">v0.7 · AI onboarding</span>
+        <h3>A guide built into the responses</h3>
+        <p><code>capabilities --task "..."</code> tells an agent which commands and recipe fit its task. Every detector response names its state and the next command. Detectors carry a meaning, follow their window, must pass a live shadow trial before they act, and every fire is checked against an expected outcome.</p>
+      </div>
+      <div class="card">
+        <span class="tag">Measured</span>
+        <h3>From a real-time game task</h3>
+        <p>In the prototype that motivated it, releasing held keys and waiting 250 ms before the reflex pressed raised re-boarding from 12/23 to 8/10 fires. The v0.7 flow was tested end to end on the kit's own test app: from nothing to an armed detector whose fire the app's own log confirms.</p>
+      </div>
+    </div>
+    <p style="margin-top:18px"><a class="btn primary" href="reflexes.html">How reflexes work, and the AI guide</a></p>
   </section>
 
   <section id="start">
