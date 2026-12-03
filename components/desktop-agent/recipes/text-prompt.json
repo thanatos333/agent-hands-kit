@@ -1,0 +1,27 @@
+{
+  "id": "text-prompt",
+  "title": "Colored text prompt that appears near a fixed place",
+  "useWhen": "a prompt, label or button text (\"[E] Enter\", \"Press F\", \"Board\") shows for a short time when an action is possible",
+  "notWhen": "the text is in a normal window control (use snapshot/find: UIA sees it) or changes wording every time (use find-text OCR, slower)",
+  "tags": ["prompt", "text", "game", "interact", "button", "hint", "react", "key", "press"],
+  "kind": "template",
+  "defaults": { "keyTol": 80, "minMargin": 0.1 },
+  "fill": {
+    "anchor": "process name of the window (windows -> process)",
+    "rect": "client-relative x,y,w,h around where the prompt appears, with ~16 px slack on each side",
+    "templateRect": "client-relative tight box around the prompt text (capture while it is visible)",
+    "keyColor": "the text color (histogram on the prompt, or detector suggest)",
+    "meaning": "\"the <prompt> is on screen\"",
+    "notMeaning": "what it does not prove, e.g. \"that pressing the key now will work (movement may need to settle)\""
+  },
+  "sampling": "positives: 3+ live samples while the prompt shows (different backgrounds if the scene varies). Negatives: 3+ with no prompt AND 3+ with every look-alike prompt that appears in the same place (other actions, other objects). Look-alikes are the hard negatives that matter.",
+  "steps": [
+    "detector suggest --from <png of a frame with the prompt> --point <x,y on the prompt> --anchor <process>",
+    "detector add <id> --recipe text-prompt --anchor <process> --rect ... --template-rect ... --key-color #RRGGBB --meaning \"...\" --not-meaning \"...\"",
+    "detector sample <id> pos  (x3, prompt visible)",
+    "detector sample <id> neg  (x3 empty, x3 look-alikes)",
+    "detector calibrate <id>",
+    "watch '[{\"det\":\"<id>\",\"shadow\":true}]' --add ; do the task ; detector review <id>",
+    "watch '[{\"det\":\"<id>\",\"then\":[\"<key>\"],\"settleMs\":250,\"expect\":{\"det\":\"<success>\",\"withinMs\":2000}}]'"
+  ]
+}

@@ -21,35 +21,64 @@ namespace DesktopAgent;
 /// - Watches: "when detector D fires, run these keys". By default a firing watch first releases every held key and
 ///   cancels the running plan, then waits settleMs before its own keys (field result: pressing while still moving
 ///   boarded 12 of 23 times, settling 250 ms first 8 of 10). Every fire is an event; frames can be saved for analysis.
+///
+/// v1.7 (AI onboarding, design/ai-onboarding.md section 4): detectors have a lifecycle
+/// (draft -> sampled -> calibrated -> shadow -> armed, and stale), a meaning and a not-meaning, an optional window
+/// anchor (rect relative to a window's client area) and an environment fingerprint; calibration also checks a
+/// held-out part of the samples; watches can run as a shadow trial (notify-only, fires reviewed by the agent) and can
+/// declare an expected outcome, which turns every fire into a confirmed or unconfirmed outcome event. Every response
+/// of the flow carries `state` and a literal `next` command.
 /// </summary>
 internal static class WatchOps
 {
     // ================================================================ detectors
+    internal sealed class ShadowFire
+    {
+        public long Seq;
+        public string At = "";
+        public double Score;
+        public string? Crop;            // raw PNG of the detector rect at fire time (becomes a sample when reviewed)
+        public string? Frame;           // first saved frame (JPG, for looking)
+        public bool? Real;              // the reviewer's verdict: true = the meaning really held, false = false fire
+    }
+
     internal sealed class Detector
     {
+        public int Schema = 1;                      // 1 = made by 1.6 (absolute rect, no lifecycle); 2 = 1.7
         public string Id = "";
         public string Kind = "template";            // template | color
-        public int[] Rect = new int[4];             // screen x,y,w,h
+        public int[] Rect = new int[4];             // x,y,w,h: screen pixels, or client pixels of the anchor window
+        public string? Anchor;                      // v1.7: window selector (process name, title substring); null = absolute
+        public string? Meaning, NotMeaning;         // v1.7: what a fire means, and what it does not prove
+        public string? Recipe;
         public string? Template;                    // file name in the detector folder (template kind)
         public string? Lookalike;                   // optional: score = match(template) - match(lookalike)
         public string? KeyColor;                    // optional "#RRGGBB": match on closeness to this color instead of gray
         public int KeyTol = 80;
         public string? Color;                       // color kind
         public int Tol = 24;
+        public double MinMargin = 0.05;
         public double? Threshold;                   // set by calibration
-        public bool Fire;                           // set by calibration only
+        public bool Fire;                           // calibration passed (rights to act need Armed in schema 2)
         public JsonObject? Calibration;
+        public JsonObject? Fingerprint;             // v1.7: environment at calibration
+        public bool Armed;                          // v1.7: passed a shadow trial (or armed by a human with --force)
+        public string? ArmedBy;
+        public List<ShadowFire> Shadow = new();
+        public int Fires, Confirmed, Unconfirmed;   // v1.7: outcome counts of acting watches with "expect"
+        public string? LastFire;
         [System.Text.Json.Serialization.JsonIgnore] public float[]? TplCache, LookCache;
         [System.Text.Json.Serialization.JsonIgnore] public int TplW, TplH, LookW, LookH;
+        [System.Text.Json.Serialization.JsonIgnore] public bool AnchorLost;
     }
 
-    private static readonly object DetLock = new();
+    internal static readonly object DetLock = new();
     private static Dictionary<string, Detector>? _dets;
     public static string DetDir => Path.Combine(Server.BaseDir, "detectors");
     private static string DetFile => Path.Combine(DetDir, "detectors.json");
-    private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true, IncludeFields = true };
+    internal static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true, IncludeFields = true };
 
-    private static Dictionary<string, Detector> Dets
+    internal static Dictionary<string, Detector> Dets
     {
         get
         {
@@ -66,7 +95,7 @@ internal static class WatchOps
         }
     }
 
-    private static void SaveDets()
+    internal static void SaveDets()
     {
         Directory.CreateDirectory(DetDir);
         string tmp = DetFile + ".tmp";
@@ -74,61 +103,183 @@ internal static class WatchOps
         File.Move(tmp, DetFile, true);
     }
 
-    private static string FolderOf(string id) => Path.Combine(DetDir, id);
+    internal static string FolderOf(string id) => Path.Combine(DetDir, id);
 
-    private static Detector Get(string id) =>
+    internal static Detector Get(string id) =>
         Dets.TryGetValue(id, out var d) ? d
         : throw new AgentError("DETECTOR_NOT_FOUND", $"no detector '{id}'", "list them with: detector list", new JsonObject { ["id"] = id });
 
-    private static void CheckId(string id)
+    internal static void CheckId(string id)
     {
         if (id.Length is 0 or > 40 || !id.All(c => char.IsLetterOrDigit(c) || c is '_' or '-'))
-            throw new InvalidOperationException("detector id: 1-40 letters, digits, '_' or '-'");
+            throw new AgentError("BAD_ARGUMENT", "detector id: 1-40 letters, digits, '_' or '-'", null, new JsonObject { ["id"] = id });
     }
 
-    public static JsonNode DetectorJson(Detector d) => new JsonObject
-    {
-        ["id"] = d.Id, ["kind"] = d.Kind, ["rect"] = new JsonArray(d.Rect.Select(v => (JsonNode)v).ToArray()),
-        ["keyColor"] = d.KeyColor, ["lookalike"] = d.Lookalike != null, ["color"] = d.Color,
-        ["threshold"] = d.Threshold, ["fire"] = d.Fire,
-        ["samples"] = new JsonObject { ["pos"] = CountSamples(d.Id, "pos"), ["neg"] = CountSamples(d.Id, "neg") },
-        ["calibration"] = d.Calibration?.DeepClone(),
-    };
+    // ---------------------------------------------------------------- lifecycle
+    internal sealed record StateInfo(string State, string Why, string Next, List<string> Stale);
 
-    private static int CountSamples(string id, string label)
+    /// <summary>The state of a detector and the one command that moves it on. fpNow: pass a current fingerprint to
+    /// detect staleness (costs a window enumeration); null skips the check.</summary>
+    internal static StateInfo StateOf(Detector d, bool checkEnv = true)
+    {
+        int nPos = CountSamples(d.Id, "pos"), nNeg = CountSamples(d.Id, "neg");
+        string id = d.Id;
+        if (d.Threshold == null)
+        {
+            if (nPos + nNeg == 0)
+                return new("draft", "no samples yet",
+                    d.Anchor != null || d.Schema == 1
+                        ? $"detector sample {id} pos   (while the thing it means is on screen; 3+ times, also: detector record + detector label)"
+                        : $"detector sample {id} pos", new());
+            string why = d.Calibration?["reason"]?.GetValue<string>() ?? "not calibrated yet";
+            string next = nPos < 3 || nNeg < 3
+                ? $"detector sample {id} {(nPos < 3 ? "pos" : "neg")}   (have {nPos} pos / {nNeg} neg; need 3+ each, negatives should include look-alikes)"
+                : $"detector calibrate {id}";
+            return new("sampled", why, next, new());
+        }
+        var stale = new List<string>();
+        JsonObject? fpNow = null;
+        if (checkEnv && d.Fingerprint != null)
+            stale = Anchor.Diff(d.Fingerprint, fpNow = Anchor.Fingerprint(d.Anchor));
+        if (stale.Count > 0)
+            return new("stale", "environment changed since calibration: " + string.Join("; ", stale),
+                $"detector sample {id} pos and detector sample {id} neg (now, at least one each), then: detector verify {id}", stale);
+        if (d.Schema == 1)
+            return new("armed", "1.6 detector (calibrated before the lifecycle existed; kept usable)",
+                $"optional: redefine with --anchor <process> and --meaning to get anchoring and a shadow trial", stale);
+        if (d.Armed) return new("armed", (d.ArmedBy ?? "shadow trial passed") + AnchorNote(d, fpNow), "use it: watch '[{\"det\":\"" + id + "\",\"then\":[\"<key>\"],\"expect\":{\"det\":\"<success detector>\",\"withinMs\":2000}}]'", stale);
+        var (labelled, real, falseFires) = ShadowCounts(d);
+        bool running;
+        lock (WatchLock) running = _watches.Any(w => w.Det == id && w.Shadow);
+        if (falseFires > 0)
+            return new("calibrated", $"shadow trial had {falseFires} false fire(s): the detector also fires when its meaning does not hold",
+                $"detector review {id}   (marking a fire false adds it as a negative sample), then: detector calibrate {id}", stale);
+        int unl = d.Shadow.Count - labelled;
+        if (unl > 0)
+            return new(running ? "shadow" : "calibrated", $"{unl} shadow fire(s) to review", $"detector review {id}", stale);
+        if (running)
+            return new("shadow", $"shadow trial running ({real} confirmed real fire(s) so far)", "do the real task now; then: detector review " + id, stale);
+        return new("calibrated", "calibration passed; not yet tried live",
+            $"watch '[{{\"det\":\"{id}\",\"shadow\":true}}]' --add   (shadow trial: notify-only, fires are saved for review)", stale);
+    }
+
+    /// <summary>An anchored detector whose window is not open now is idle, not stale: say so in "why".</summary>
+    private static string AnchorNote(Detector d, JsonObject? fpNow) =>
+        d.Anchor != null && fpNow != null && !fpNow.ContainsKey("anchorClient") ? $" (anchor window '{d.Anchor}' is not open now: watches on it are idle)" : "";
+
+    internal static (int Labelled, int Real, int False) ShadowCounts(Detector d) =>
+        (d.Shadow.Count(s => s.Real != null), d.Shadow.Count(s => s.Real == true), d.Shadow.Count(s => s.Real == false));
+
+    internal static JsonObject Card(Detector d, bool full)
+    {
+        var st = StateOf(d);
+        var cal = d.Calibration;
+        var o = new JsonObject
+        {
+            ["id"] = d.Id, ["state"] = st.State, ["why"] = st.Why, ["next"] = st.Next,
+            ["meaning"] = d.Meaning, ["notMeaning"] = d.NotMeaning,
+            ["kind"] = d.Kind, ["anchor"] = d.Anchor ?? "(none: absolute screen pixels)",
+            ["rect"] = new JsonArray(d.Rect.Select(v => (JsonNode)v).ToArray()),
+            ["threshold"] = d.Threshold,
+            ["margin"] = cal?["margin"]?.DeepClone(), ["heldOut"] = cal?["heldOut"]?["separated"]?.DeepClone(),
+            ["samples"] = new JsonObject { ["pos"] = CountSamples(d.Id, "pos"), ["neg"] = CountSamples(d.Id, "neg") },
+        };
+        if (d.Fires > 0 || d.Confirmed + d.Unconfirmed > 0)
+            o["outcomes"] = new JsonObject { ["fires"] = d.Fires, ["confirmed"] = d.Confirmed, ["unconfirmed"] = d.Unconfirmed, ["lastFire"] = d.LastFire };
+        if (d.Shadow.Count > 0)
+        {
+            var (l, r, f) = ShadowCounts(d);
+            o["shadow"] = new JsonObject { ["fires"] = d.Shadow.Count, ["reviewed"] = l, ["real"] = r, ["false"] = f };
+        }
+        var warns = Warnings(d, st);
+        if (warns.Count > 0) o["warnings"] = warns;
+        if (full)
+        {
+            o["keyColor"] = d.KeyColor; o["keyTol"] = d.KeyTol; o["color"] = d.Color; o["tol"] = d.Tol;
+            o["lookalike"] = d.Lookalike != null; o["recipe"] = d.Recipe; o["schema"] = d.Schema;
+            o["calibration"] = cal?.DeepClone(); o["fingerprint"] = d.Fingerprint?.DeepClone();
+            o["armedBy"] = d.ArmedBy; o["folder"] = FolderOf(d.Id);
+            if (st.Stale.Count > 0) o["staleBecause"] = new JsonArray(st.Stale.Select(s => (JsonNode)s).ToArray());
+        }
+        return o;
+    }
+
+    internal static JsonArray Warnings(Detector d, StateInfo? st = null)
+    {
+        var w = new JsonArray();
+        void Add(string code, string msg, string next) => w.Add(new JsonObject { ["code"] = code, ["message"] = msg, ["next"] = next });
+        if (d.Anchor == null)
+            Add("UNANCHORED", "rect is in absolute screen pixels: if the window moves, the detector looks at the wrong place",
+                $"detector add {d.Id} --anchor <process name> ... (rect relative to the window's client area), then sample and calibrate again");
+        if (d.Schema >= 2 && string.IsNullOrWhiteSpace(d.NotMeaning))
+            Add("NO_NOT_MEANING", "no notMeaning: say what a fire does NOT prove (field error E3: the prompt was on screen, the action still failed)",
+                $"detector add {d.Id} ... --not-meaning \"...\"");
+        if (d.Calibration?["margin"]?.GetValue<double>() is double m && d.Fire && m < 2 * d.MinMargin)
+            Add("MARGIN_WEAK", $"calibration margin {m:0.###} is less than twice the minimum ({d.MinMargin})",
+                $"add harder negatives and more positives (detector sample {d.Id} pos|neg), then: detector calibrate {d.Id}");
+        if (d.Confirmed + d.Unconfirmed >= 3 && d.Unconfirmed * 3 > d.Confirmed + d.Unconfirmed)
+            Add("OUTCOMES_UNCONFIRMED", $"{d.Unconfirmed} of {d.Confirmed + d.Unconfirmed} fires did not lead to the expected result",
+                $"look at the saved frames of unconfirmed fires: events (type outcome, result unconfirmed) -> frames; the meaning may be wrong, or the action needs settling (settleMs)");
+        return w;
+    }
+
+    /// <summary>1.6-compatible JSON (kept for list --json consumers) extended with the v1.7 state.</summary>
+    public static JsonNode DetectorJson(Detector d) => Card(d, full: false);
+
+    internal static int CountSamples(string id, string label)
     {
         string dir = Path.Combine(FolderOf(id), label);
-        return Directory.Exists(dir) ? Directory.GetFiles(dir).Length : 0;
+        return Directory.Exists(dir) ? Directory.GetFiles(dir, "*.png").Length : 0;
     }
 
     /// <summary>detector-add: define (or redefine) a detector. Any change drops fire rights until it is recalibrated.</summary>
     public static JsonNode Add(JsonObject req)
     {
-        string id = req["id"]?.GetValue<string>() ?? throw new InvalidOperationException("detector add needs 'id'");
+        string id = req["id"]?.GetValue<string>() ?? throw new AgentError("BAD_ARGUMENT", "detector add needs 'id'");
         CheckId(id);
+        Recipes.Apply(req);   // --recipe fills defaults (kind, keyTol, minMargin, ...) without overriding given values
         string kind = req["kind"]?.GetValue<string>() ?? "template";
-        if (kind is not ("template" or "color")) throw new InvalidOperationException("kind must be template or color");
-        int[] rect = IntArr(req["rect"], 4) ?? throw new InvalidOperationException("detector add needs 'rect' [x,y,w,h]");
+        if (kind is not ("template" or "color")) throw new AgentError("BAD_ARGUMENT", "kind must be template or color");
+        int[] rect = IntArr(req["rect"], 4) ?? throw new AgentError("BAD_ARGUMENT", "detector add needs 'rect' [x,y,w,h]");
         if (rect[2] <= 0 || rect[3] <= 0 || rect[2] * rect[3] > 1920 * 1080)
-            throw new InvalidOperationException("rect w,h must be positive and the area at most 1920x1080");
-        var d = new Detector { Id = id, Kind = kind, Rect = rect };
+            throw new AgentError("BAD_ARGUMENT", "rect w,h must be positive and the area at most 1920x1080");
+        string? meaning = req["meaning"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(meaning))
+            throw new AgentError("MEANING_REQUIRED",
+                "detector add needs --meaning: one sentence on what a fire means (e.g. \"the [E] Enter prompt is on screen\")",
+                "add --meaning \"...\" and --not-meaning \"...\" (what a fire does NOT prove, e.g. \"that pressing E now will work\")");
+        string? anchor = req["anchor"]?.GetValue<string>();
+        Anchor.Resolved? anc = anchor != null ? Anchor.Require(anchor) : null;
+        if (anc != null && (rect[0] < 0 || rect[1] < 0 || rect[0] + rect[2] > anc.W || rect[1] + rect[3] > anc.H))
+            throw new AgentError("RECT_OUTSIDE_ANCHOR",
+                $"rect {string.Join(",", rect)} is not inside the client area of '{anchor}' ({anc.W}x{anc.H}); with --anchor, rects are client-relative",
+                $"subtract the client origin ({anc.X},{anc.Y}) from screen coordinates (windows shows it as \"client\")",
+                new JsonObject { ["client"] = new JsonArray(anc.X, anc.Y, anc.W, anc.H) });
+        var d = new Detector
+        {
+            Schema = 2, Id = id, Kind = kind, Rect = rect, Anchor = anchor, Meaning = meaning.Trim(),
+            NotMeaning = req["notMeaning"]?.GetValue<string>()?.Trim(), Recipe = req["recipe"]?.GetValue<string>(),
+            MinMargin = req["minMargin"]?.GetValue<double>() ?? 0.05,
+        };
         string folder = FolderOf(id);
         Directory.CreateDirectory(folder);
+        int ox = anc?.X ?? 0, oy = anc?.Y ?? 0;
         if (kind == "template")
         {
             d.KeyColor = req["keyColor"]?.GetValue<string>();
             if (d.KeyColor != null) DesktopOps.ParseHex(d.KeyColor);
             d.KeyTol = Math.Clamp(req["keyTol"]?.GetValue<int>() ?? 80, 8, 255);
-            d.Template = SaveImageParam(req, "template", folder, "template.png")
-                         ?? throw new InvalidOperationException("template kind needs 'templateRect' [x,y,w,h] (captured now) or 'templateBase64'");
-            d.Lookalike = SaveImageParam(req, "lookalike", folder, "lookalike.png");
+            d.Template = SaveImageParam(req, "template", folder, "template.png", ox, oy)
+                         ?? throw new AgentError("BAD_ARGUMENT", "template kind needs 'templateRect' [x,y,w,h] (captured now) or 'templateBase64'",
+                             "detector suggest --from <png of a positive frame> --point x,y proposes a template rect and key color");
+            d.Lookalike = SaveImageParam(req, "lookalike", folder, "lookalike.png", ox, oy);
             using (var t = new Bitmap(Path.Combine(folder, d.Template)))
                 if (t.Width > rect[2] || t.Height > rect[3])
-                    throw new InvalidOperationException($"template {t.Width}x{t.Height} is larger than the detector rect {rect[2]}x{rect[3]}");
+                    throw new AgentError("BAD_ARGUMENT", $"template {t.Width}x{t.Height} is larger than the detector rect {rect[2]}x{rect[3]}");
         }
         else
         {
-            d.Color = req["color"]?.GetValue<string>() ?? throw new InvalidOperationException("color kind needs 'color' #RRGGBB");
+            d.Color = req["color"]?.GetValue<string>() ?? throw new AgentError("BAD_ARGUMENT", "color kind needs 'color' #RRGGBB");
             DesktopOps.ParseHex(d.Color);
             d.Tol = Math.Clamp(req["tol"]?.GetValue<int>() ?? 24, 0, 255);
         }
@@ -137,15 +288,15 @@ internal static class WatchOps
             bool existed = Dets.ContainsKey(id);
             Dets[id] = d;
             SaveDets();
-            return new JsonObject
-            {
-                ["detector"] = DetectorJson(d), ["replaced"] = existed,
-                ["next"] = "add samples (detector sample <id> pos|neg, at least 3 each, captured live), then: detector calibrate <id>",
-            };
+            var card = Card(d, false);
+            if (existed && CountSamples(id, "pos") + CountSamples(id, "neg") > 0)
+                card["note"] = "redefined: existing samples were kept; samples of a different rect size are ignored by calibrate";
+            card["replaced"] = existed;
+            return card;
         }
     }
 
-    private static string? SaveImageParam(JsonObject req, string name, string folder, string file)
+    private static string? SaveImageParam(JsonObject req, string name, string folder, string file, int ox, int oy)
     {
         string path = Path.Combine(folder, file);
         if (req[name + "Base64"]?.GetValue<string>() is string b64)
@@ -158,7 +309,7 @@ internal static class WatchOps
         }
         if (IntArr(req[name + "Rect"], 4) is int[] r)
         {
-            using var bmp = DesktopOps.CaptureBitmap(r[0], r[1], r[2], r[3]);
+            using var bmp = DesktopOps.CaptureBitmap(ox + r[0], oy + r[1], r[2], r[3]);
             bmp.Save(path, ImageFormat.Png);
             return file;
         }
@@ -177,68 +328,170 @@ internal static class WatchOps
         return new JsonObject { ["removed"] = id, ["note"] = $"samples and templates stay in {FolderOf(id)}" };
     }
 
+    /// <summary>detector list: one line per detector (state, meaning, margin, next).</summary>
     public static JsonNode List()
     {
         lock (DetLock)
-            return new JsonObject { ["detectors"] = new JsonArray(Dets.Values.OrderBy(d => d.Id).Select(DetectorJson).ToArray()), ["dir"] = DetDir };
+        {
+            var arr = new JsonArray();
+            foreach (var d in Dets.Values.OrderBy(d => d.Id))
+            {
+                var st = StateOf(d);
+                var line = new JsonObject
+                {
+                    ["id"] = d.Id, ["state"] = st.State, ["anchor"] = d.Anchor, ["meaning"] = d.Meaning,
+                    ["margin"] = d.Calibration?["margin"]?.DeepClone(), ["next"] = st.Next,
+                };
+                if (d.Anchor == null) line["unanchored"] = true;
+                if (d.Fires > 0) line["outcomes"] = $"{d.Confirmed} confirmed / {d.Unconfirmed} unconfirmed of {d.Fires} fires";
+                arr.Add(line);
+            }
+            var res = new JsonObject { ["detectors"] = arr, ["dir"] = DetDir };
+            if (arr.Count == 0) res["next"] = "start with a recipe: capabilities --task \"<what you want to react to>\"; or: detector record <name> --anchor <process> --rect x,y,w,h --for 60";
+            return res;
+        }
+    }
+
+    public static JsonNode Show(string id) { lock (DetLock) return Card(Get(id), full: true); }
+
+    /// <summary>detector status: where is this detector in the build flow, and the next command.</summary>
+    public static JsonNode StatusOf(string id)
+    {
+        lock (DetLock)
+        {
+            var d = Get(id);
+            var st = StateOf(d);
+            string[] order = { "draft", "sampled", "calibrated", "shadow", "armed" };
+            int at = Array.IndexOf(order, st.State);
+            var flow = new JsonArray();
+            foreach (var (s, i) in order.Select((s, i) => (s, i)))
+                flow.Add($"{(st.State == "stale" ? "?" : i < at ? "x" : i == at ? ">" : " ")} {s}");
+            return new JsonObject { ["id"] = id, ["state"] = st.State, ["why"] = st.Why, ["next"] = st.Next, ["flow"] = flow };
+        }
+    }
+
+    // ---------------------------------------------------------------- samples
+    /// <summary>One line per sample in samples.jsonl: where it came from and under which environment.</summary>
+    internal static void IndexSample(string id, string file, string label, string source, double score)
+    {
+        try
+        {
+            string fpHash;
+            lock (DetLock) fpHash = FpHash(Anchor.Fingerprint(Dets.TryGetValue(id, out var d) ? d.Anchor : null));
+            var line = new JsonObject
+            {
+                ["file"] = Path.GetFileName(file), ["label"] = label, ["source"] = source, ["fp"] = fpHash,
+                ["score"] = Math.Round(score, 4), ["at"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss"),
+            };
+            File.AppendAllText(Path.Combine(FolderOf(id), "samples.jsonl"), line.ToJsonString() + Environment.NewLine);
+        }
+        catch { /* the index is advisory */ }
+    }
+
+    internal static List<JsonObject> SampleIndex(string id)
+    {
+        string f = Path.Combine(FolderOf(id), "samples.jsonl");
+        var list = new List<JsonObject>();
+        if (!File.Exists(f)) return list;
+        foreach (var line in File.ReadAllLines(f))
+            try { if (JsonNode.Parse(line) is JsonObject o) list.Add(o); } catch { }
+        return list;
+    }
+
+    internal static string FpHash(JsonObject fp) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(fp.ToJsonString())))[..10];
+
+    /// <summary>Capture the detector rect now (resolving the anchor), or throw ANCHOR_NOT_FOUND.</summary>
+    internal static Bitmap CaptureDet(Detector d)
+    {
+        int[] r = Anchor.ScreenRect(d.Rect, d.Anchor) ?? throw new AgentError("ANCHOR_NOT_FOUND",
+            $"anchor window '{d.Anchor}' of detector '{d.Id}' is not visible now", "bring the window up (not minimized), then retry",
+            new JsonObject { ["anchor"] = d.Anchor, ["det"] = d.Id });
+        return DesktopOps.CaptureBitmap(r[0], r[1], r[2], r[3]);
     }
 
     /// <summary>detector-sample: store a labelled sample. Default = capture the detector rect from the live screen now,
     /// which is the same path the watcher uses (the calibration lesson). A file may be given instead.</summary>
     public static JsonNode Sample(JsonObject req)
     {
-        string id = req["id"]?.GetValue<string>() ?? throw new InvalidOperationException("detector sample needs 'id'");
-        string label = req["label"]?.GetValue<string>() ?? throw new InvalidOperationException("label must be pos or neg");
-        if (label is not ("pos" or "neg")) throw new InvalidOperationException("label must be pos or neg");
+        string id = req["id"]?.GetValue<string>() ?? throw new AgentError("BAD_ARGUMENT", "detector sample needs 'id'");
+        string label = req["label"]?.GetValue<string>() ?? "";
+        if (label is not ("pos" or "neg")) throw new AgentError("BAD_ARGUMENT", "label must be pos or neg", $"detector sample {id} pos   (or neg)");
         Detector d;
         lock (DetLock) d = Get(id);
         string dir = Path.Combine(FolderOf(id), label);
         Directory.CreateDirectory(dir);
         string path = Path.Combine(dir, $"{label}-{DateTime.Now:yyyyMMdd-HHmmss-fff}.png");
-        string? warning = null;
+        var warnings = new JsonArray();
+        string source = "live";
         Bitmap crop;
         if (req["file"]?.GetValue<string>() is string file)
         {
             using var src = new Bitmap(file);
+            source = "file";
             if (file.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) || file.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase))
-                warning = "JPEG sample: lossy compression shifts template scores (by up to 0.15 in the field). The watcher scores raw frames, so prefer live samples (omit --file) or PNG.";
+            {
+                source = "jpeg";
+                warnings.Add(new JsonObject
+                {
+                    ["code"] = "JPEG_SAMPLE",
+                    ["message"] = "lossy compression shifts template scores (by up to 0.15 in the field); the watcher scores raw frames",
+                    ["next"] = $"prefer live samples (detector sample {id} {label}) or PNG files",
+                });
+            }
             int ox, oy;
             if (IntArr(req["origin"], 2) is int[] o) { ox = o[0]; oy = o[1]; }
             else if (src.Width == d.Rect[2] && src.Height == d.Rect[3]) { ox = d.Rect[0]; oy = d.Rect[1]; }
+            else if (d.Anchor != null) { ox = 0; oy = 0; }   // anchored: the image is taken to be a client-area capture
             else { var vs = DesktopOps.VirtualScreenRect(); ox = vs.x; oy = vs.y; }
             var cr = new Rectangle(d.Rect[0] - ox, d.Rect[1] - oy, d.Rect[2], d.Rect[3]);
             if (cr.X < 0 || cr.Y < 0 || cr.Right > src.Width || cr.Bottom > src.Height)
-                throw new InvalidOperationException($"the detector rect is not inside the image (image {src.Width}x{src.Height} at screen {ox},{oy}); pass --origin x,y = the screen position of the image's top-left");
+                throw new AgentError("RECT_OUTSIDE_IMAGE",
+                    $"the detector rect is not inside the image (image {src.Width}x{src.Height} at {ox},{oy})",
+                    d.Anchor != null ? "pass --origin x,y = the client position of the image's top-left (0,0 for a client-area capture)"
+                                     : "pass --origin x,y = the screen position of the image's top-left");
             crop = src.Clone(cr, PixelFormat.Format32bppArgb);
         }
-        else crop = DesktopOps.CaptureBitmap(d.Rect[0], d.Rect[1], d.Rect[2], d.Rect[3]);
+        else crop = CaptureDet(d);
         using (crop)
         {
             crop.Save(path, ImageFormat.Png);
-            double score = Score(d, crop);
-            var res = new JsonObject { ["id"] = id, ["label"] = label, ["path"] = path, ["score"] = Math.Round(score, 4), ["count"] = CountSamples(id, label) };
-            if (warning != null) res["warning"] = warning;
+            double score;
+            lock (DetLock) score = Score(d, crop);
+            IndexSample(id, path, label, source, score);
+            int nPos = CountSamples(id, "pos"), nNeg = CountSamples(id, "neg");
+            var res = new JsonObject
+            {
+                ["id"] = id, ["label"] = label, ["path"] = path, ["score"] = Math.Round(score, 4),
+                ["count"] = CountSamples(id, label), ["have"] = $"{nPos} pos / {nNeg} neg",
+            };
+            res["next"] = nPos < 3 || nNeg < 3
+                ? $"detector sample {id} {(nPos < 3 ? "pos" : "neg")}   (3+ each; negatives: the empty scene AND look-alikes)"
+                : $"detector calibrate {id}";
+            if (warnings.Count > 0) res["warnings"] = warnings;
             return res;
         }
     }
 
     /// <summary>detector-calibrate: score every sample; grant fire rights only if positives and negatives separate
-    /// with at least minMargin (and there are at least minSamples of each). The threshold is the midpoint.</summary>
+    /// with at least minMargin (and there are at least minSamples of each). The threshold is the midpoint.
+    /// v1.7: every third sample is held out; a threshold set on the rest must also classify the held-out ones.</summary>
     public static JsonNode Calibrate(JsonObject req)
     {
-        string id = req["id"]?.GetValue<string>() ?? throw new InvalidOperationException("detector calibrate needs 'id'");
-        double minMargin = req["minMargin"]?.GetValue<double>() ?? 0.05;
+        string id = req["id"]?.GetValue<string>() ?? throw new AgentError("BAD_ARGUMENT", "detector calibrate needs 'id'");
         int minSamples = Math.Max(1, req["minSamples"]?.GetValue<int>() ?? 3);
         lock (DetLock)
         {
             var d = Get(id);
+            double minMargin = req["minMargin"]?.GetValue<double>() ?? d.MinMargin;
+            d.MinMargin = minMargin;
             d.TplCache = d.LookCache = null;
             List<double> Scores(string label)
             {
                 var list = new List<double>();
                 string dir = Path.Combine(FolderOf(id), label);
                 if (!Directory.Exists(dir)) return list;
-                foreach (var f in Directory.GetFiles(dir).OrderBy(f => f))
+                foreach (var f in Directory.GetFiles(dir, "*.png").OrderBy(f => f))
                 {
                     using var b = new Bitmap(f);
                     if (b.Width != d.Rect[2] || b.Height != d.Rect[3]) continue;   // from an older rect
@@ -252,8 +505,32 @@ internal static class WatchOps
             double margin = minPos - maxNeg;
             if (pos.Count < minSamples || neg.Count < minSamples) why = $"need at least {minSamples} positive and {minSamples} negative samples of the current rect (have {pos.Count} / {neg.Count})";
             else if (!(margin >= minMargin)) why = $"positives and negatives overlap or are too close: lowest positive {minPos:0.####}, highest negative {maxNeg:0.####}, margin {margin:0.####} < {minMargin}";
+
+            // held-out check: threshold from 2/3 of the samples must separate the other third
+            JsonObject? held = null;
+            if (pos.Count >= 3 && neg.Count >= 3)
+            {
+                var pTr = pos.Where((_, i) => i % 3 != 2).ToList(); var pHo = pos.Where((_, i) => i % 3 == 2).ToList();
+                var nTr = neg.Where((_, i) => i % 3 != 2).ToList(); var nHo = neg.Where((_, i) => i % 3 == 2).ToList();
+                double thrTr = (pTr.Min() + nTr.Max()) / 2;
+                int missed = pHo.Count(v => v < thrTr), falseHits = nHo.Count(v => v >= thrTr);
+                bool sep = missed == 0 && falseHits == 0;
+                held = new JsonObject
+                {
+                    ["nPos"] = pHo.Count, ["nNeg"] = nHo.Count, ["trainThreshold"] = Math.Round(thrTr, 4),
+                    ["trainMargin"] = Math.Round(pTr.Min() - nTr.Max(), 4),
+                    ["heldOutMargin"] = Math.Round(pHo.Min() - nHo.Max(), 4),
+                    ["missed"] = missed, ["falseHits"] = falseHits, ["separated"] = sep,
+                };
+                if (why == null && !sep)
+                    why = $"held-out check failed: a threshold set on 2/3 of the samples misclassifies {missed} held-out positive(s) and {falseHits} held-out negative(s); the samples do not cover the variation yet";
+            }
+            bool wasArmed = d.Armed;
             d.Fire = why == null;
             d.Threshold = d.Fire ? Math.Round((minPos + maxNeg) / 2, 4) : null;
+            d.Armed = false; d.ArmedBy = null; d.Shadow.Clear();     // new threshold: earlier live evidence no longer applies
+            if (d.Schema == 1) d.Schema = 2;                         // recalibrated under 1.7: the lifecycle applies from now on
+            d.Fingerprint = d.Fire ? Anchor.Fingerprint(d.Anchor) : null;
             d.Calibration = new JsonObject
             {
                 ["at"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss"),
@@ -262,11 +539,81 @@ internal static class WatchOps
                 ["negHighest"] = new JsonArray(neg.OrderByDescending(v => v).Take(5).Select(v => (JsonNode)v).ToArray()),
                 ["minPos"] = double.IsNaN(minPos) ? null : minPos, ["maxNeg"] = double.IsNaN(maxNeg) ? null : maxNeg,
                 ["margin"] = double.IsNaN(margin) ? null : Math.Round(margin, 4), ["minMargin"] = minMargin,
-                ["fire"] = d.Fire, ["reason"] = why,
+                ["heldOut"] = held, ["fire"] = d.Fire, ["reason"] = why,
             };
             SaveDets();
             if (!d.Fire) lock (WatchLock) _watches.RemoveAll(w => w.Det == id && w.Acts);
-            return DetectorJson(d);
+            var card = Card(d, false);
+            card["calibration"] = d.Calibration.DeepClone();
+            var warns = card["warnings"] as JsonArray ?? new JsonArray();
+            if (d.Fire)
+            {
+                if (d.Kind == "template" && maxNeg < minPos / 2)
+                    warns.Add(new JsonObject
+                    {
+                        ["code"] = "NO_HARD_NEGATIVES",
+                        ["message"] = $"every negative is easy (highest {maxNeg:0.###} vs lowest positive {minPos:0.###}): look-alikes were not sampled",
+                        ["next"] = $"put a look-alike on screen (another prompt in the same place/color) and: detector sample {id} neg; then calibrate again",
+                    });
+                var idx = SampleIndex(id);
+                if (idx.Any(s => s["source"]?.GetValue<string>() == "jpeg"))
+                    warns.Add(new JsonObject { ["code"] = "JPEG_SAMPLES", ["message"] = "some samples came from JPEG files", ["next"] = $"replace them with live samples (detector sample {id} pos|neg)" });
+                string fpNow = FpHash(d.Fingerprint!);
+                int other = idx.Count(s => s["fp"]?.GetValue<string>() is string h && h != fpNow);
+                if (other > 0)
+                    warns.Add(new JsonObject { ["code"] = "MIXED_ENVIRONMENT", ["message"] = $"{other} sample(s) were taken under a different screen/window environment", ["next"] = "fine if intended (robustness); otherwise resample under the current setup" });
+                if (wasArmed)
+                    warns.Add(new JsonObject { ["code"] = "REARM_NEEDED", ["message"] = "recalibration resets the shadow trial (the threshold changed)", ["next"] = $"watch '[{{\"det\":\"{id}\",\"shadow\":true}}]' --add" });
+            }
+            if (warns.Count > 0) card["warnings"] = warns;
+            return card;
+        }
+    }
+
+    /// <summary>detector verify: after the environment changed (stale), recalibrate on all samples, requiring at least
+    /// one positive and one negative taken under the current environment. Keeps "armed" if it passes: the detector
+    /// was proven live before, and new live samples confirm it still separates.</summary>
+    public static JsonNode Verify(string id)
+    {
+        Detector d;
+        lock (DetLock) d = Get(id);
+        string now = FpHash(Anchor.Fingerprint(d.Anchor));
+        var idx = SampleIndex(id).Where(s => s["fp"]?.GetValue<string>() == now).ToList();
+        int p = idx.Count(s => s["label"]?.GetValue<string>() == "pos"), n = idx.Count(s => s["label"]?.GetValue<string>() == "neg");
+        if (p < 1 || n < 1)
+            throw new AgentError("VERIFY_NEEDS_SAMPLES", $"verify needs at least 1 positive and 1 negative sample taken in the current environment (have {p} / {n})",
+                $"detector sample {id} pos   (while it holds) and detector sample {id} neg   (while it does not), then: detector verify {id}");
+        bool armed, schema1;
+        string? by;
+        lock (DetLock) { armed = d.Armed; by = d.ArmedBy; schema1 = d.Schema == 1; }
+        var res = (JsonObject)Calibrate(new JsonObject { ["id"] = id });
+        lock (DetLock)
+        {
+            if (d.Fire && (armed || schema1)) { d.Armed = true; d.ArmedBy = (by ?? "1.6 calibration").Split(" | verified after an environment change")[0] + $" | verified after an environment change {DateTime.Now:yyyy-MM-dd}"; SaveDets(); }
+            var card = Card(d, false);
+            card["calibration"] = res["calibration"]?.DeepClone();
+            card["verified"] = d.Fire;
+            return card;
+        }
+    }
+
+    /// <summary>detector arm --force: a human decision to skip the shadow trial (recorded as such).</summary>
+    public static JsonNode ArmForce(string id, string reason)
+    {
+        lock (DetLock)
+        {
+            var d = Get(id);
+            if (!d.Fire || d.Threshold == null)
+                throw new AgentError("DETECTOR_UNCALIBRATED", $"detector '{id}' has not passed calibration", $"detector calibrate {id}");
+            d.Armed = true; d.ArmedBy = "forced: " + reason;
+            SaveDets();
+            var c = Card(d, false);
+            (c["warnings"] as JsonArray ?? (JsonArray)(c["warnings"] = new JsonArray())).Add(new JsonObject
+            {
+                ["code"] = "ARMED_WITHOUT_SHADOW", ["message"] = "armed without a live shadow trial: false fires are possible",
+                ["next"] = "use watches with \"expect\" so every fire is checked",
+            });
+            return c;
         }
     }
 
@@ -279,9 +626,12 @@ internal static class WatchOps
         lock (DetLock) list = ids == null ? Dets.Values.ToList() : ids.Select(Get).ToList();
         foreach (var d in list)
         {
-            using var b = DesktopOps.CaptureBitmap(d.Rect[0], d.Rect[1], d.Rect[2], d.Rect[3]);
-            double s = Score(d, b);
-            res[d.Id] = new JsonObject { ["score"] = Math.Round(s, 4), ["threshold"] = d.Threshold, ["fire"] = d.Fire, ["over"] = d.Threshold is double t && s >= t };
+            int[]? r = Anchor.ScreenRect(d.Rect, d.Anchor);
+            if (r == null) { res[d.Id] = new JsonObject { ["score"] = null, ["anchor"] = "not found (window gone or minimized)" }; continue; }
+            using var b = DesktopOps.CaptureBitmap(r[0], r[1], r[2], r[3]);
+            double s;
+            lock (DetLock) s = Score(d, b);
+            res[d.Id] = new JsonObject { ["score"] = Math.Round(s, 4), ["threshold"] = d.Threshold, ["over"] = d.Threshold is double t && s >= t, ["screenRect"] = new JsonArray(r[0], r[1], r[2], r[3]) };
         }
         return new JsonObject { ["scores"] = res, ["ms"] = sw.ElapsedMilliseconds };
     }
@@ -315,7 +665,7 @@ internal static class WatchOps
         return s;
     }
 
-    private static (byte[] buf, int stride) Bytes(Bitmap b)
+    internal static (byte[] buf, int stride) Bytes(Bitmap b)
     {
         var data = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
         try
@@ -360,13 +710,13 @@ internal static class WatchOps
     {
         var list = new List<Step>();
         if (node is not JsonArray arr) return list;
-        if (arr.Count > 32) throw new InvalidOperationException("at most 32 steps");
+        if (arr.Count > 32) throw new AgentError("BAD_ARGUMENT", "at most 32 steps");
         foreach (var n in arr)
         {
             string key; int ms = 50, at = 0;
             if (n is JsonObject o)
             {
-                key = o["key"]?.GetValue<string>() ?? throw new InvalidOperationException("step needs 'key'");
+                key = o["key"]?.GetValue<string>() ?? throw new AgentError("BAD_ARGUMENT", "step needs 'key'");
                 ms = o["ms"]?.GetValue<int>() ?? 50; at = o["at"]?.GetValue<int>() ?? 0;
             }
             else
@@ -380,7 +730,7 @@ internal static class WatchOps
                 else key = a;
             }
             DesktopOps.ResolveKeyToken(key);   // validates the name now, not at press time
-            if (ms is < 10 or > 10000 || at < 0 || at > maxAt) throw new InvalidOperationException($"step '{key}': ms 10..10000, at 0..{maxAt}");
+            if (ms is < 10 or > 10000 || at < 0 || at > maxAt) throw new AgentError("BAD_ARGUMENT", $"step '{key}': ms 10..10000, at 0..{maxAt}");
             list.Add(new Step(key, ms, at));
         }
         return list;
@@ -403,7 +753,7 @@ internal static class WatchOps
         var t = new Thread(() =>
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            bool aborted = false;
+            bool aborted = false, pressedAny = false, reported = false;
             foreach (var (at, key, down) in evs)
             {
                 double wait = at - sw.Elapsed.TotalMilliseconds;
@@ -412,14 +762,22 @@ internal static class WatchOps
                 {
                     if (down)
                     {
-                        if (_planGen != gen || aborted) continue;   // superseded: start nothing new
+                        if (_planGen != gen || aborted)
+                        {
+                            if (!aborted && !pressedAny && !reported)
+                            {   // v1.7: a plan that never pressed anything is worth knowing about
+                                reported = true;
+                                AddEvent(new JsonObject { ["type"] = "plan-superseded", ["gen"] = gen, ["origin"] = origin, ["pressedAny"] = false });
+                            }
+                            continue;   // superseded: start nothing new
+                        }
                         if (guardHwnd != 0 && NativeMethods.GetForegroundWindow().ToInt64() != guardHwnd)
                         {
                             aborted = true;
                             AddEvent(new JsonObject { ["type"] = "plan-aborted", ["gen"] = gen, ["origin"] = origin, ["reason"] = "guard window not in front" });
                             continue;
                         }
-                        DesktopOps.KeyDown(key); Held.Add(key);
+                        DesktopOps.KeyDown(key); Held.Add(key); pressedAny = true;
                     }
                     else if (Held.Remove(key)) DesktopOps.KeyUp(key);   // always release what this or an older plan pressed
                 }
@@ -450,17 +808,21 @@ internal static class WatchOps
     {
         public string Id = "", Det = "", Owner = "default";
         public List<Step> Then = new();
-        public bool Once = true, ReleaseHeld = true, SaveFrames;
+        public bool Once = true, ReleaseHeld = true, SaveFrames, Shadow, AllowCalibrated;
         public int RefireMs = 500, SettleMs;
         public DateTime? Expires;
         public string? RequireFg;          // foreground title prefix
         public long RequireHwnd;           // or an exact window
         public int[]? FrameRect;
+        public string? ExpectDet;          // v1.7: outcome detector
+        public int ExpectWithinMs = 2000;
         public DateTime Last = DateTime.MinValue;
-        public bool Acts => Then.Count > 0 || ReleaseHeld;
+        public double MaxScore = double.NaN;
+        public int FireCount;
+        public bool Acts => !Shadow && (Then.Count > 0 || ReleaseHeld);
     }
 
-    private static readonly object WatchLock = new();
+    internal static readonly object WatchLock = new();
     private static readonly List<Watch> _watches = new();
     private static Thread? _watcher;
     private static int _intervalMs = 15;
@@ -471,35 +833,81 @@ internal static class WatchOps
     public static JsonNode SetWatches(JsonObject req, string owner)
     {
         var parsed = new List<Watch>();
+        var warnings = new JsonArray();
         int i = 0;
         foreach (var n in req["watches"] as JsonArray ?? new JsonArray())
         {
-            var o = n as JsonObject ?? throw new InvalidOperationException("each watch is an object");
-            string det = o["det"]?.GetValue<string>() ?? throw new InvalidOperationException("watch needs 'det'");
+            var o = n as JsonObject ?? throw new AgentError("BAD_ARGUMENT", "each watch is an object");
+            string det = o["det"]?.GetValue<string>() ?? throw new AgentError("BAD_ARGUMENT", "watch needs 'det'");
+            bool shadow = o["shadow"]?.GetValue<bool>() ?? false;
             var w = new Watch
             {
-                Id = o["id"]?.GetValue<string>() ?? $"w{i}:{det}", Det = det, Owner = owner,
-                Then = ParseSteps(o["then"], 3000),
-                Once = o["once"]?.GetValue<bool>() ?? true,
-                RefireMs = Math.Clamp(o["refireMs"]?.GetValue<int>() ?? 500, 50, 60000),
+                Id = o["id"]?.GetValue<string>() ?? $"w{i}:{det}", Det = det, Owner = owner, Shadow = shadow,
+                Then = shadow ? new() : ParseSteps(o["then"], 3000),
+                Once = o["once"]?.GetValue<bool>() ?? !shadow,
+                RefireMs = Math.Clamp(o["refireMs"]?.GetValue<int>() ?? (shadow ? 1500 : 500), 50, 60000),
                 SettleMs = Math.Clamp(o["settleMs"]?.GetValue<int>() ?? 0, 0, 3000),
-                ReleaseHeld = o["releaseHeld"]?.GetValue<bool>() ?? true,
-                SaveFrames = o["saveFrames"]?.GetValue<bool>() ?? false,
+                ReleaseHeld = !shadow && (o["releaseHeld"]?.GetValue<bool>() ?? true),
                 RequireFg = o["requireFg"]?.GetValue<string>(),
                 RequireHwnd = o["requireHwnd"]?.GetValue<long>() ?? 0,
                 FrameRect = IntArr(o["frameRect"], 4),
+                AllowCalibrated = o["allowCalibrated"]?.GetValue<bool>() ?? false,
             };
+            if (shadow && o["then"] is JsonArray ta && ta.Count > 0)
+                throw new AgentError("BAD_ARGUMENT", "a shadow watch never presses keys: remove \"then\"", "watch '[{\"det\":\"" + det + "\",\"shadow\":true}]' --add");
+            if (o["expect"] is JsonObject ex)
+            {
+                w.ExpectDet = ex["det"]?.GetValue<string>() ?? throw new AgentError("BAD_ARGUMENT", "expect needs 'det'");
+                w.ExpectWithinMs = Math.Clamp(ex["withinMs"]?.GetValue<int>() ?? 2000, 100, 60000);
+            }
+            w.SaveFrames = o["saveFrames"]?.GetValue<bool>() ?? (shadow || w.ExpectDet != null);
             if (o["ttlMs"]?.GetValue<int>() is int ttl && ttl > 0) w.Expires = DateTime.Now.AddMilliseconds(Math.Min(ttl, 3_600_000));
             lock (DetLock)
             {
                 var d = Get(det);
+                if (d.Threshold == null)
+                    throw new AgentError("DETECTOR_UNCALIBRATED", $"detector '{det}' has no threshold yet", StateOf(d, false).Next, new JsonObject { ["det"] = det, ["state"] = StateOf(d, false).State });
+                var st = StateOf(d);
+                if (st.State == "stale")
+                    throw new AgentError("DETECTOR_STALE", $"detector '{det}' is stale: {st.Why}", st.Next,
+                        new JsonObject { ["det"] = det, ["changed"] = new JsonArray(st.Stale.Select(s => (JsonNode)s).ToArray()) });
                 if (w.Acts && !d.Fire)
                     throw new AgentError("DETECTOR_NO_FIRE_RIGHTS",
-                        $"detector '{det}' has no fire rights, so a watch on it may not press or release keys",
-                        $"calibrate it (detector sample {det} pos|neg, then detector calibrate {det}); or arm a notify-only watch with \"releaseHeld\":false and no \"then\"",
+                        $"detector '{det}' has no fire rights, so a watch on it may not press or release keys", st.Next,
                         new JsonObject { ["det"] = det, ["calibration"] = d.Calibration?.DeepClone() });
-                if (d.Threshold == null)
-                    throw new AgentError("DETECTOR_UNCALIBRATED", $"detector '{det}' has no threshold yet", $"detector calibrate {det}", new JsonObject { ["det"] = det });
+                if (w.Acts && st.State != "armed")
+                {
+                    if (!w.AllowCalibrated)
+                        throw new AgentError("DETECTOR_NOT_ARMED",
+                            $"detector '{det}' is {st.State}, not armed: it passed calibration on samples but has not been tried live",
+                            $"shadow trial first: watch '[{{\"det\":\"{det}\",\"shadow\":true}}]' --add, do the task, then detector review {det}; or accept the risk with \"allowCalibrated\":true in this watch",
+                            new JsonObject { ["det"] = det, ["state"] = st.State });
+                    warnings.Add(new JsonObject
+                    {
+                        ["code"] = "ACTING_ON_CALIBRATED", ["message"] = $"'{det}' acts without a shadow trial (allowCalibrated)",
+                        ["next"] = w.ExpectDet == null ? "add \"expect\":{\"det\":\"<success detector>\",\"withinMs\":2000} so the fire is checked" : "check the outcome events after it fires",
+                    });
+                }
+                if (d.Anchor == null)
+                    warnings.Add(new JsonObject { ["code"] = "UNANCHORED", ["message"] = $"'{det}' uses absolute screen pixels; it breaks if the window moves", ["next"] = $"detector show {det}" });
+                if (w.ExpectDet != null)
+                {
+                    var e = Get(w.ExpectDet);
+                    if (e.Threshold == null)
+                        throw new AgentError("DETECTOR_UNCALIBRATED", $"expect detector '{w.ExpectDet}' has no threshold yet", StateOf(e, false).Next, new JsonObject { ["det"] = w.ExpectDet });
+                }
+                else if (w.Acts)
+                    warnings.Add(new JsonObject
+                    {
+                        ["code"] = "NO_EXPECT", ["message"] = "this watch acts but declares no expected outcome: you will not know whether the action worked",
+                        ["next"] = "add \"expect\":{\"det\":\"<detector of the success state>\",\"withinMs\":2000}",
+                    });
+                if (w.Acts && w.SettleMs == 0 && w.ReleaseHeld)
+                    warnings.Add(new JsonObject
+                    {
+                        ["code"] = "NO_SETTLE", ["message"] = "settleMs is 0: keys are pressed while things may still be moving (field: 12/23 boarded without settling, 8/10 with 250 ms)",
+                        ["next"] = "consider \"settleMs\":250 or more if the target has inertia",
+                    });
             }
             parsed.Add(w); i++;
         }
@@ -513,7 +921,15 @@ internal static class WatchOps
                 _watcher = new Thread(WatchLoop) { IsBackground = true, Name = "watcher", Priority = ThreadPriority.AboveNormal };
                 _watcher.Start();
             }
-            return new JsonObject { ["armed"] = new JsonArray(_watches.Select(w => (JsonNode)w.Id).ToArray()), ["intervalMs"] = _intervalMs };
+            var res = new JsonObject
+            {
+                ["armed"] = new JsonArray(_watches.Select(w => (JsonNode)w.Id).ToArray()), ["intervalMs"] = _intervalMs,
+                ["next"] = parsed.Any(w => w.Shadow)
+                    ? "do the real task; each shadow fire is saved. Then: detector review <id>"
+                    : $"events --since {NextSeq}   (fires, outcomes, watch-expired)",
+            };
+            if (warnings.Count > 0) res["warnings"] = warnings;
+            return res;
         }
     }
 
@@ -527,7 +943,8 @@ internal static class WatchOps
                 ["watches"] = new JsonArray(_watches.Select(w => (JsonNode)new JsonObject
                 {
                     ["id"] = w.Id, ["det"] = w.Det, ["owner"] = w.Owner, ["then"] = StepsJson(w.Then), ["settleMs"] = w.SettleMs,
-                    ["releaseHeld"] = w.ReleaseHeld, ["once"] = w.Once,
+                    ["releaseHeld"] = w.ReleaseHeld, ["once"] = w.Once, ["shadow"] = w.Shadow, ["expect"] = w.ExpectDet,
+                    ["fires"] = w.FireCount, ["maxScore"] = double.IsNaN(w.MaxScore) ? null : Math.Round(w.MaxScore, 4),
                     ["expiresInMs"] = w.Expires is DateTime e ? (int)(e - now).TotalMilliseconds : null,
                 }).ToArray()),
                 ["intervalMs"] = _intervalMs, ["ticks"] = _ticks,
@@ -544,6 +961,19 @@ internal static class WatchOps
     private static JsonArray StepsJson(List<Step> s) =>
         new(s.Select(x => (JsonNode)new JsonObject { ["key"] = x.Key, ["ms"] = x.Ms, ["at"] = x.At }).ToArray());
 
+    /// <summary>Score a detector on the live screen now; null if its anchor window is not available.</summary>
+    private static (double? Score, Bitmap? Crop) LiveScore(Detector d, bool keepCrop)
+    {
+        int[]? r = Anchor.ScreenRect(d.Rect, d.Anchor);
+        if (r == null) return (null, null);
+        var b = DesktopOps.CaptureBitmap(r[0], r[1], r[2], r[3]);
+        double s;
+        lock (DetLock) s = Score(d, b);
+        if (keepCrop) return (s, b);
+        b.Dispose();
+        return (s, null);
+    }
+
     private static void WatchLoop()
     {
         while (true)
@@ -555,35 +985,61 @@ internal static class WatchOps
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var now = DateTime.Now;
             var scores = new Dictionary<string, double>();
+            var crops = new Dictionary<string, Bitmap>();
             try
             {
                 foreach (var det in ws.Select(w => w.Det).Distinct())
                 {
                     Detector d;
                     lock (DetLock) { if (!Dets.TryGetValue(det, out d!)) continue; }
-                    using var b = DesktopOps.CaptureBitmap(d.Rect[0], d.Rect[1], d.Rect[2], d.Rect[3]);
-                    scores[det] = Score(d, b);
+                    int[]? r = Anchor.ScreenRect(d.Rect, d.Anchor);
+                    if (r == null)
+                    {   // anchored and the window is gone/minimized: idle, never score whatever is there now
+                        if (!d.AnchorLost) { d.AnchorLost = true; AddEvent(new JsonObject { ["type"] = "anchor-lost", ["det"] = det, ["anchor"] = d.Anchor }); }
+                        continue;
+                    }
+                    if (d.AnchorLost) { d.AnchorLost = false; AddEvent(new JsonObject { ["type"] = "anchor-found", ["det"] = det, ["anchor"] = d.Anchor }); }
+                    var b = DesktopOps.CaptureBitmap(r[0], r[1], r[2], r[3]);
+                    lock (DetLock) scores[det] = Score(d, b);
+                    crops[det] = b;
                 }
             }
             catch (Exception ex)
             {
+                foreach (var c in crops.Values) c.Dispose();
                 AddEvent(new JsonObject { ["type"] = "error", ["error"] = ex.Message });
                 Thread.Sleep(500);
                 continue;
             }
             foreach (var w in ws)
             {
+                if (w.Expires is DateTime e && now > e)
+                {   // v1.7: a watch that ran out without firing says so (field: the target stopped short; nobody noticed)
+                    lock (WatchLock) _watches.Remove(w);
+                    double? thr0; lock (DetLock) thr0 = Dets.TryGetValue(w.Det, out var d0) ? d0.Threshold : null;
+                    var ev0 = new JsonObject
+                    {
+                        ["type"] = "watch-expired", ["id"] = w.Id, ["det"] = w.Det, ["fires"] = w.FireCount,
+                        ["maxScore"] = double.IsNaN(w.MaxScore) ? null : Math.Round(w.MaxScore, 4), ["threshold"] = thr0,
+                    };
+                    if (w.FireCount == 0)
+                        ev0["hint"] = double.IsNaN(w.MaxScore) ? "the detector was never scored (anchor window missing?)"
+                            : $"never reached the threshold (best {w.MaxScore:0.###} < {thr0:0.###}): the condition did not occur, or occurred outside the rect";
+                    AddEvent(ev0);
+                    continue;
+                }
                 if (!scores.TryGetValue(w.Det, out double v)) continue;
-                double? thr; bool fireRights;
-                lock (DetLock) { var d = Dets[w.Det]; thr = d.Threshold; fireRights = d.Fire; }
+                if (double.IsNaN(w.MaxScore) || v > w.MaxScore) w.MaxScore = v;
+                double? thr; bool fireRights; string state;
+                lock (DetLock) { var d = Dets[w.Det]; thr = d.Threshold; fireRights = d.Fire; state = d.Schema == 1 || d.Armed ? "armed" : "calibrated"; }
                 if (thr == null || v < thr) continue;
-                if (w.Expires is DateTime e && now > e) continue;
                 if ((now - w.Last).TotalMilliseconds < w.RefireMs) continue;
                 if (w.RequireHwnd != 0 && NativeMethods.GetForegroundWindow().ToInt64() != w.RequireHwnd) continue;
                 if (w.RequireFg != null && !DesktopOps.ForegroundInfo().Title.StartsWith(w.RequireFg, StringComparison.Ordinal)) continue;
-                w.Last = now;
+                w.Last = now; w.FireCount++;
                 var ev = new JsonObject { ["type"] = "fire", ["id"] = w.Id, ["det"] = w.Det, ["score"] = Math.Round(v, 4), ["threshold"] = thr };
-                string? blocked = w.Acts ? Blocked(w.Owner, fireRights) : null;
+                if (w.Shadow) ev["shadow"] = true;
+                string? blocked = w.Acts ? Blocked(w.Owner, fireRights, state == "armed" || w.AllowCalibrated) : null;
                 if (blocked != null) ev["blocked"] = blocked;
                 else if (w.Acts)
                 {
@@ -591,10 +1047,25 @@ internal static class WatchOps
                     ev["then"] = StepsJson(w.Then); ev["settleMs"] = w.SettleMs; ev["releasedHeld"] = w.ReleaseHeld; ev["plan"] = gen;
                 }
                 long seq = AddEvent(ev);
-                if (w.SaveFrames) SaveFrames(seq, w);
-                Server.Log("watch-fire", $"id={w.Id} det={w.Det} score={v:0.####}", blocked == null, blocked);
+                string? cropPath = SaveCrop(seq, w, crops.GetValueOrDefault(w.Det));
+                string? framePath = w.SaveFrames ? SaveFrames(seq, w) : null;
+                lock (DetLock)
+                {
+                    var d = Dets[w.Det];
+                    d.LastFire = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss");
+                    if (w.Shadow)
+                    {
+                        d.Shadow.Add(new ShadowFire { Seq = seq, At = d.LastFire, Score = Math.Round(v, 4), Crop = cropPath, Frame = framePath });
+                        if (d.Shadow.Count > 50) d.Shadow.RemoveAt(0);
+                    }
+                    else if (blocked == null && w.Acts) d.Fires++;
+                    try { SaveDets(); } catch { }
+                }
+                if (w.ExpectDet != null && blocked == null && w.Acts) StartOutcome(seq, w);
+                Server.Log("watch-fire", $"id={w.Id} det={w.Det} score={v:0.####}{(w.Shadow ? " shadow" : "")}", blocked == null, blocked);
                 if (w.Once) lock (WatchLock) _watches.Remove(w);
             }
+            foreach (var c in crops.Values) c.Dispose();
             sw.Stop();
             lock (WatchLock)
             {
@@ -604,21 +1075,101 @@ internal static class WatchOps
         }
     }
 
+    /// <summary>v1.7 expect: after an acting fire, watch the expected detector for withinMs; write an outcome event.</summary>
+    private static void StartOutcome(long fireSeq, Watch w)
+    {
+        var t = new Thread(() =>
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            double best = double.NaN; bool ok = false; long latency = 0;
+            while (sw.ElapsedMilliseconds < w.ExpectWithinMs)
+            {
+                Thread.Sleep(Math.Max(15, _intervalMs));
+                Detector e;
+                lock (DetLock) { if (!Dets.TryGetValue(w.ExpectDet!, out e!)) break; }
+                try
+                {
+                    var (s, _) = LiveScore(e, false);
+                    if (s is double v)
+                    {
+                        if (double.IsNaN(best) || v > best) best = v;
+                        if (e.Threshold is double th && v >= th) { ok = true; latency = sw.ElapsedMilliseconds; break; }
+                    }
+                }
+                catch { }
+            }
+            var ev = new JsonObject
+            {
+                ["type"] = "outcome", ["of"] = fireSeq, ["id"] = w.Id, ["det"] = w.Det, ["expect"] = w.ExpectDet,
+                ["result"] = ok ? "confirmed" : "unconfirmed",
+            };
+            if (ok) ev["latencyMs"] = latency;
+            else
+            {
+                ev["withinMs"] = w.ExpectWithinMs;
+                ev["bestScore"] = double.IsNaN(best) ? null : Math.Round(best, 4);
+                ev["next"] = $"look at the frames of fire {fireSeq} (events: type frames, of {fireSeq}); was the meaning wrong, or did the action need settling?";
+            }
+            AddEvent(ev);
+            lock (DetLock)
+            {
+                if (Dets.TryGetValue(w.Det, out var d)) { if (ok) d.Confirmed++; else d.Unconfirmed++; try { SaveDets(); } catch { } }
+            }
+        }) { IsBackground = true, Name = "outcome-" + fireSeq };
+        t.Start();
+    }
+
     /// <summary>The same gates as direct input, checked at fire time (a watch may outlive the situation it was armed in).</summary>
-    private static string? Blocked(string owner, bool fireRights)
+    private static string? Blocked(string owner, bool fireRights, bool armedOrAllowed)
     {
         if (!fireRights) return "DETECTOR_NO_FIRE_RIGHTS";
+        if (!armedOrAllowed) return "DETECTOR_NOT_ARMED";
         if (File.Exists(Server.StopPath)) return "AGENT_STOPPED";
         if (Server.LeaseHolderOtherThan(owner) is string holder) return "DESKTOP_LEASED:" + holder;
         if (DesktopOps.GetLockState().locked) return "DESKTOP_LOCKED";
         return null;
     }
 
-    private static void SaveFrames(long seq, Watch w)
+    internal static string FiresDir => Path.Combine(Server.ShotsDir, "fires");
+    private static string Safe(string s) => new(s.Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray());
+
+    /// <summary>The raw detector crop of every fire (PNG, small): what review turns into a sample.</summary>
+    private static string? SaveCrop(long seq, Watch w, Bitmap? crop)
+    {
+        if (crop == null) return null;
+        try
+        {
+            Directory.CreateDirectory(FiresDir);
+            string p = Path.Combine(FiresDir, $"fire-{seq:D5}-{Safe(w.Id)}-crop.png");
+            crop.Save(p, ImageFormat.Png);
+            Prune();
+            return p;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Keep the fires folder bounded (newest ~400 files: crops and frames of the last fires).</summary>
+    private static void Prune()
+    {
+        try
+        {
+            var files = new DirectoryInfo(FiresDir).GetFiles("fire-*").OrderByDescending(f => f.Name).Skip(400).ToList();
+            foreach (var f in files)
+            {
+                bool inShadow;
+                lock (DetLock) inShadow = Dets.Values.Any(d => d.Shadow.Any(s => s.Crop == f.FullName || s.Frame == f.FullName));
+                if (!inShadow) f.Delete();
+            }
+        }
+        catch { }
+    }
+
+    private static string? SaveFrames(long seq, Watch w)
     {
         int[] r = w.FrameRect ?? ForegroundRect();
-        string dir = Path.Combine(Server.ShotsDir, "fires");
-        string safe = new(w.Id.Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray());
+        string dir = FiresDir;
+        string safe = Safe(w.Id);
+        string first = Path.Combine(dir, $"fire-{seq:D5}-{safe}-0.jpg");
         var t = new Thread(() =>
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -630,12 +1181,13 @@ internal static class WatchOps
                 {
                     using var b = DesktopOps.CaptureBitmap(r[0], r[1], r[2], r[3]);
                     var res = ObserveOps.Save(b, new Rectangle(0, 0, r[2], r[3]), dir, $"fire-{seq:D5}-{safe}-{k}", "jpg", 85, 0.5);
-                    if (k == 0) AddEvent(new JsonObject { ["type"] = "frames", ["of"] = seq, ["first"] = res.Path, ["dir"] = dir });
+                    if (k == 0) AddEvent(new JsonObject { ["type"] = "frames", ["of"] = seq, ["first"] = res.Path, ["dir"] = dir, ["at"] = "0, 0.5 and 1.5 s after the fire" });
                 }
                 catch (Exception ex) { AddEvent(new JsonObject { ["type"] = "error", ["error"] = "save frames: " + ex.Message }); }
             }
         }) { IsBackground = true };
         t.Start();
+        return first;
     }
 
     private static int[] ForegroundRect()
@@ -652,7 +1204,7 @@ internal static class WatchOps
     private static readonly List<JsonObject> _events = new();
     private static long _evBase;   // seq of _events[0]
     private const int MaxEvents = 5000;
-    private static long NextSeq { get { lock (EvLock) return _evBase + _events.Count; } }
+    internal static long NextSeq { get { lock (EvLock) return _evBase + _events.Count; } }
 
     public static long AddEvent(JsonObject ev)
     {
@@ -679,7 +1231,7 @@ internal static class WatchOps
     }
 
     // ================================================================ helpers
-    private static int[]? IntArr(JsonNode? n, int len)
+    internal static int[]? IntArr(JsonNode? n, int len)
     {
         if (n is JsonArray a && a.Count == len) return a.Select(v => v!.GetValue<int>()).ToArray();
         if (n is JsonValue v2 && v2.TryGetValue<string>(out var s))

@@ -338,6 +338,14 @@ internal static class Server
                 err["code"] = ae.Code;
                 if (ae.Hint != null) err["hint"] = ae.Hint;
                 if (ae.Detail != null) err["detail"] = ae.Detail;
+                // v1.7: every coded error carries a runnable next step (the site's own hint, else the catalogue's)
+                err["next"] = ae.Hint ?? Capabilities.Error(ae.Code)?.Next ?? "capabilities --code " + ae.Code;
+                err["see"] = "capabilities --code " + ae.Code;
+            }
+            else
+            {
+                // v1.7: uncoded errors (argument parsing, plain failures) still say where to look
+                err["next"] = action.Length > 0 ? $"capabilities --command \"{action.Replace('-', ' ')}\"" : "capabilities";
             }
             try { WriteJson(ctx, 200, err); } catch { }
         }
@@ -433,6 +441,11 @@ internal static class Server
     {
         if (req["rect"] is JsonArray ra)
             return (ra[0]!.GetValue<int>(), ra[1]!.GetValue<int>(), ra[2]!.GetValue<int>(), ra[3]!.GetValue<int>());
+        if (Opt(req, "client") is string csel)
+        {   // v1.7: the client area of a window (anchor coordinates start at its top-left)
+            var r = Anchor.Require(csel);
+            return (r.X, r.Y, r.W, r.H);
+        }
         if (Opt(req, "window") is string sel)
         {
             var win = DesktopOps.ResolveWindow(sel);
@@ -495,6 +508,21 @@ internal static class Server
             case "detector-add": return WatchOps.Add(req);
             case "detector-remove": return WatchOps.Remove(Req(req, "id"));
             case "detector-list": return WatchOps.List();
+            // ---------------------------------------------------- v1.7 detector lifecycle and guided flow
+            case "detector-show": return WatchOps.Show(Req(req, "id"));
+            case "detector-status": return WatchOps.StatusOf(Req(req, "id"));
+            case "detector-verify": EnsureUnlocked(action); return WatchOps.Verify(Req(req, "id"));
+            case "detector-arm":
+                if (!OptBool(req, "force", false)) throw new AgentError("BAD_ARGUMENT", "a detector is armed by passing a shadow trial (detector review); detector arm needs --force --reason \"...\" (a human decision)");
+                return WatchOps.ArmForce(Req(req, "id"), Opt(req, "reason") ?? "no reason given");
+            case "detector-review": return DetectorTools.Review(req);
+            case "detector-record": EnsureUnlocked(action); return DetectorTools.Record(req);
+            case "detector-recordings": return DetectorTools.Recordings();
+            case "detector-suggest": return DetectorTools.Suggest(req);
+            case "detector-label": return DetectorTools.Label(req);
+            case "detector-report": return DetectorTools.Report();
+            case "detector-export": return DetectorTools.Export(req);
+            case "detector-import": return DetectorTools.Import(req);
             case "detector-sample": EnsureUnlocked(action); return WatchOps.Sample(req);
             case "detector-calibrate": return WatchOps.Calibrate(req);
             case "detector-probe": EnsureUnlocked(action); return WatchOps.Probe(req);
@@ -696,6 +724,8 @@ internal static class Server
                         ["pid"] = w.Pid, ["process"] = w.ProcessName,
                         ["x"] = w.X, ["y"] = w.Y, ["width"] = w.Width, ["height"] = w.Height,
                         ["minimized"] = w.Minimized, ["foreground"] = w.Foreground, ["cloaked"] = w.Cloaked,
+                        // v1.7: the client area in screen pixels (what --anchor rects are relative to)
+                        ["client"] = Anchor.ClientRect(w.Hwnd) is { } cr ? new JsonArray(cr.X, cr.Y, cr.W, cr.H) : null,
                     });
                 }
                 return new JsonObject { ["windows"] = arr };
@@ -709,6 +739,12 @@ internal static class Server
                 {
                     x = ra[0]!.GetValue<int>(); y = ra[1]!.GetValue<int>(); w = ra[2]!.GetValue<int>(); h = ra[3]!.GetValue<int>();
                     scope = "rect";
+                }
+                else if (Opt(req, "client") is string csel)
+                {   // v1.7: client area only, so image pixels = client coordinates (what --anchor rects use)
+                    var r = Anchor.Require(csel);
+                    x = r.X; y = r.Y; w = r.W; h = r.H;
+                    scope = "client:" + r.Hwnd;
                 }
                 else if (Opt(req, "window") is string sel)
                 {

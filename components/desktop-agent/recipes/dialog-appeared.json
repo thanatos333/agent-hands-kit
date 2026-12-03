@@ -1,0 +1,13 @@
+{
+  "id": "dialog-appeared",
+  "title": "A window or dialog appeared (no pixels needed)",
+  "useWhen": "you wait for a window, dialog, popup or message box to appear or close",
+  "notWhen": "the 'dialog' is drawn inside a game or canvas (no real window): use text-prompt or hud-indicator",
+  "tags": ["dialog", "window", "popup", "message box", "appear", "close", "wait"],
+  "kind": "none",
+  "advice": "Do not build a pixel detector. Wait on the window itself: wait-for --window-exists \"<title part>\" (or windows --title), then snapshot for its controls. Exact and immune to themes and DPI.",
+  "steps": [
+    "wait-for --window-exists \"<title part>\" --timeout 10000",
+    "snapshot \"<title part>\"   (UIA controls of the dialog)"
+  ]
+}

@@ -39,9 +39,19 @@ internal static class Program
         {
             return RunClient(args).GetAwaiter().GetResult();
         }
+        catch (AgentError ae)
+        {   // v1.7: offline/client-side coded errors look like server ones (code, next)
+            Console.WriteLine(new JsonObject
+            {
+                ["ok"] = false, ["error"] = ae.Message, ["code"] = ae.Code, ["hint"] = ae.Hint, ["detail"] = ae.Detail,
+                ["next"] = ae.Hint ?? Capabilities.Error(ae.Code)?.Next,
+            }.ToJsonString());
+            return 1;
+        }
         catch (Exception ex)
         {
-            Console.WriteLine(new JsonObject { ["ok"] = false, ["error"] = ex.Message }.ToJsonString());
+            string cmd0 = args.Length > 0 ? args[0] : "";
+            Console.WriteLine(new JsonObject { ["ok"] = false, ["error"] = ex.Message, ["next"] = $"capabilities --command \"{cmd0}\"   (usage)" }.ToJsonString());
             return 1;
         }
     }
@@ -66,7 +76,8 @@ internal static class Program
         }
         catch (HttpRequestException ex)
         {
-            throw new InvalidOperationException($"cannot reach the desktop agent server on 127.0.0.1:{Server.Port} ({ex.InnerException?.Message ?? ex.Message}). Start it with: Start-ScheduledTask -TaskName AronaDesktopAgent");
+            throw new AgentError("SERVER_UNREACHABLE", $"cannot reach the desktop agent server on 127.0.0.1:{Server.Port} ({ex.InnerException?.Message ?? ex.Message}). Start it with: Start-ScheduledTask -TaskName AronaDesktopAgent",
+                null, new JsonObject { ["port"] = Server.Port });
         }
         return await resp.Content.ReadAsStringAsync();
     }
@@ -111,7 +122,9 @@ internal static class Program
                 if (a.StartsWith("--"))
                 {
                     string name = a[2..];
-                    if (i + 1 < args.Length && !args[i + 1].StartsWith("--")) { _flags[name] = args[i + 1]; i += 2; }
+                    int eq = name.IndexOf('=');
+                    if (eq > 0) { _flags[name[..eq]] = name[(eq + 1)..]; i += 1; }   // v1.7: --args="--seed 3" keeps a value that starts with --
+                    else if (i + 1 < args.Length && !args[i + 1].StartsWith("--")) { _flags[name] = args[i + 1]; i += 2; }
                     else { _switches.Add(name); i += 1; }
                 }
                 else { _pos.Enqueue(a); i++; }
@@ -133,6 +146,24 @@ internal static class Program
         public int FlagInt(string name, int fallback) => _flags.TryGetValue(name, out var v) ? int.Parse(v) : fallback;
     }
 
+    /// <summary>v1.7: global flags (--owner x, --hwnd n, --compact) may come before the command
+    /// (field: "desktop-agent --owner trial windows" failed with "unknown command '--owner'").</summary>
+    private static string[] HoistGlobalFlags(string[] args)
+    {
+        var lead = new List<string>();
+        int i = 0;
+        while (i < args.Length && args[i].StartsWith("--"))
+        {
+            string n = args[i][2..];
+            string bare = n.Contains('=') ? n[..n.IndexOf('=')] : n;
+            if (bare is "owner" or "hwnd" && !n.Contains('=') && i + 1 < args.Length) { lead.Add(args[i]); lead.Add(args[i + 1]); i += 2; }
+            else if (bare is "owner" or "hwnd" or "compact") { lead.Add(args[i]); i += 1; }
+            else break;
+        }
+        if (lead.Count == 0 || i >= args.Length) return args;
+        return args[i..].Concat(lead).ToArray();
+    }
+
     private static async Task<int> RunClient(string[] args)
     {
         if (args.Length == 0 || args[0] is "help" or "--help" or "-h")
@@ -140,7 +171,20 @@ internal static class Program
             PrintHelp();
             return 0;
         }
+        args = HoistGlobalFlags(args);
+        if (args.Length == 0) { PrintHelp(); return 0; }
         string cmd = args[0].ToLowerInvariant();
+        if (cmd == "capabilities")
+        {   // v1.7: offline, generated from the code
+            var cp = new ArgParser(args, 1);
+            if (cp.Flag("markdown") is string md) { Console.WriteLine(Capabilities.Markdown(md)); return 0; }
+            JsonObject data = cp.Flag("task") is string task ? Capabilities.ForTask(task)
+                            : cp.Flag("code") is string code ? Capabilities.ForCode(code)
+                            : cp.Flag("command") is string cn ? Capabilities.ForCommand(cn)
+                            : Capabilities.All();
+            Console.WriteLine(new JsonObject { ["ok"] = true, ["data"] = data }.ToJsonString(OutputOptions(cp.Switch("compact"))));
+            return 0;
+        }
         if (cmd is "version" or "--version")
         {
             // Offline: works even when the server is not running (doctor / manifest checks).
@@ -178,6 +222,7 @@ internal static class Program
             {
                 req["action"] = "screenshot";
                 if (p.Flag("window") is string w) req["window"] = w;
+                if (p.Flag("client") is string scl) req["client"] = scl;   // v1.7: client area only (anchor coordinates)
                 if (p.Flag("out") is string o) req["out"] = o;
                 if (p.Flag("format") is string f) req["format"] = f;
                 req["quality"] = p.FlagInt("quality", 85);
@@ -448,7 +493,7 @@ internal static class Program
                 {
                     case "add":
                         req["id"] = p.Pos(1);
-                        req["kind"] = p.Flag("kind") ?? "template";
+                        req["kind"] = p.Flag("kind") ?? (p.Flag("recipe") is null ? "template" : null);
                         req["rect"] = Rect(p.Flag("rect") ?? throw new InvalidOperationException("detector add needs --rect x,y,w,h"), "rect");
                         foreach (var nm in new[] { "template", "lookalike" })
                         {
@@ -459,6 +504,56 @@ internal static class Program
                         if (p.Flag("key-tol") is string kt) req["keyTol"] = int.Parse(kt);
                         if (p.Flag("color") is string cc) req["color"] = cc;
                         if (p.Flag("tol") is string ct) req["tol"] = int.Parse(ct);
+                        // v1.7
+                        if (p.Flag("meaning") is string mn) req["meaning"] = mn;
+                        if (p.Flag("not-meaning") is string nmn) req["notMeaning"] = nmn;
+                        if (p.Flag("anchor") is string an) req["anchor"] = an;
+                        if (p.Flag("recipe") is string rc) req["recipe"] = rc;
+                        if (p.Flag("min-margin") is string amm) req["minMargin"] = double.Parse(amm, System.Globalization.CultureInfo.InvariantCulture);
+                        break;
+                    case "show": case "status": case "verify": req["id"] = p.Pos(1); break;
+                    case "arm":
+                        req["id"] = p.Pos(1);
+                        if (p.Switch("force")) req["force"] = true;
+                        if (p.Flag("reason") is string ar) req["reason"] = ar;
+                        break;
+                    case "review":
+                        req["id"] = p.Pos(1);
+                        if (p.Flag("mark") is string mk) req["mark"] = mk;
+                        if (p.Flag("all") is string al) req["all"] = al;
+                        if (p.Flag("min-real") is string mr) req["minReal"] = int.Parse(mr);
+                        break;
+                    case "record":
+                        req["name"] = p.Pos(1);
+                        if (p.Flag("det") is string rd) req["det"] = rd;
+                        if (p.Flag("anchor") is string ra) req["anchor"] = ra;
+                        if (p.Flag("rect") is string rr) req["rect"] = Rect(rr, "rect");
+                        if (p.Flag("every") is string re) req["everyMs"] = int.Parse(re.TrimEnd('m', 's'));
+                        if (p.Flag("for") is string rf) req["forSec"] = int.Parse(rf.TrimEnd('s'));
+                        break;
+                    case "recordings": case "report": break;
+                    case "suggest":
+                        req["from"] = Path.GetFullPath(p.Flag("from") ?? throw new InvalidOperationException("detector suggest needs --from <png>"));
+                        if (p.Flag("point") is string sp) req["point"] = sp;
+                        if (p.Flag("origin") is string sor) req["origin"] = sor;
+                        if (p.Flag("anchor") is string san) req["anchor"] = san;
+                        break;
+                    case "label":
+                        req["name"] = p.Pos(1);
+                        req["det"] = p.Flag("det") ?? throw new InvalidOperationException("detector label needs --det <id>");
+                        if (p.Switch("apply")) req["apply"] = true;
+                        if (p.Flag("pos") is string lp) req["pos"] = lp;
+                        if (p.Flag("neg") is string ln) req["neg"] = ln;
+                        if ((req["pos"] != null || req["neg"] != null)) req["apply"] = true;
+                        break;
+                    case "export":
+                        req["id"] = p.Pos(1);
+                        if (p.Flag("out") is string eo) req["out"] = Path.GetFullPath(eo);
+                        break;
+                    case "import":
+                        req["file"] = Path.GetFullPath(p.Pos(1));
+                        if (p.Flag("as") is string ias) req["as"] = ias;
+                        if (p.Switch("replace")) req["replace"] = true;
                         break;
                     case "sample":
                         req["id"] = p.Pos(1); req["label"] = p.Pos(2);
@@ -479,7 +574,7 @@ internal static class Program
                     }
                     case "remove": req["id"] = p.Pos(1); break;
                     case "list": break;
-                    default: throw new InvalidOperationException("detector add|sample|calibrate|probe|list|remove");
+                    default: throw new InvalidOperationException("detector add|sample|calibrate|probe|list|show|status|verify|review|arm|record|recordings|suggest|label|report|export|import|remove");
                 }
                 break;
             }

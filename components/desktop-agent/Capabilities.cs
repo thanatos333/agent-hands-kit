@@ -1,0 +1,302 @@
+using System.Reflection;
+using System.Text;
+using System.Text.Json.Nodes;
+
+namespace DesktopAgent;
+
+/// <summary>
+/// v1.7: one source of truth for what the agent can do (design/ai-onboarding.md 4.1, 4.6).
+/// `desktop-agent capabilities` prints this offline; the command and error tables in the README and AGENTS.md are
+/// generated from it (`capabilities --markdown commands|errors`, checked by check-docs.ps1), so docs cannot drift
+/// from the code. Errors carry a `next` from here when the throwing site gives none.
+/// </summary>
+internal static class Capabilities
+{
+    internal sealed record Err(string Code, string Meaning, string Next, string Since);
+    internal sealed record Cmd(string Name, string Usage, string UseWhen, string Gates, string Errors, string Since, string Tags);
+
+    // ------------------------------------------------------------ error catalogue
+    public static readonly Err[] Errors =
+    {
+        new("WINDOW_NOT_FOREGROUND", "`--hwnd` target was not in front; nothing was sent. `detail.foreground` says what was.", "focus <hwnd> --strict, then retry the same command (to close a window: close <hwnd>)", "1.4"),
+        new("FOCUS_FAILED", "`focus --strict` could not bring the window to the front.", "screenshot to see why (dialog? UAC? another app holding focus?); send no input meanwhile", "1.4"),
+        new("WINDOW_NOT_FOUND", "The window selector matched no window.", "windows --process <name>, then use the numeric hwnd", "1.4"),
+        new("WINDOW_AMBIGUOUS", "The window selector matched several windows.", "windows --title <text>, then use the numeric hwnd", "1.4"),
+        new("WINDOW_MISMATCH", "`close --expect-process/--expect-title` did not match; nothing closed.", "windows (the hwnd may have been reused), then close the right one", "1.4"),
+        new("CLOSE_BLOCKED", "The window is still open after the timeout; `detail.dialogs` lists the app's open dialogs.", "decide the dialog explicitly (never discard the user's work unasked), then close again", "1.4"),
+        new("CLOSE_FAILED", "The close request could not be delivered (an elevated window refuses a non-elevated sender).", "status (elevated?); ask the user", "1.4"),
+        new("DESKTOP_LEASED", "Another owner holds the desktop lease (`detail.holder`, `secondsLeft`).", "lease status; wait and retry, or use the same --owner on all your calls", "1.4"),
+        new("PASTE_READBACK_UNREADABLE", "The clipboard could not be read back (another program kept it open). Nothing was pressed.", "paste --fallback type <text>", "1.4"),
+        new("PASTE_CLIPBOARD_OVERWRITTEN", "Another program replaced the clipboard after the write. Nothing was pressed.", "paste --fallback type <text>", "1.4"),
+        new("PASTE_READBACK_MISMATCH", "The readback differs from the text. Nothing was pressed.", "paste --fallback type <text>", "1.4"),
+        new("PASTE_CLIPBOARD_BUSY", "The clipboard could not be written, or stayed locked so a Ctrl+V would be ignored.", "retry once, then paste --fallback type <text>", "1.4"),
+        new("WAIT_TIMEOUT", "`wait-stable`: the region kept changing. `wait-for`: the condition did not hold in time; `detail.observed` says what was seen, `detail.failShot` is a small image.", "read detail.observed; smaller region or longer --timeout", "1.4"),
+        new("EXPECT_FAILED", "A `sequence` step's expect check did not hold; steps after it did not run.", "read error and failShot, fix the cause, rerun from failedAt", "1.5"),
+        new("PRECOND_FAILED", "A `sequence` step's precondition did not hold; the step did not run.", "read error and failShot, fix the cause, rerun from failedAt", "1.5"),
+        new("CHECKPOINT_FAILED", "A `sequence` checkpoint did not hold.", "read error and failShot, fix the cause, rerun from failedAt", "1.5"),
+        new("SETTLE_TIMEOUT", "A `sequence` step's settle wait ran out (the screen kept changing).", "longer settle, or a smaller region to settle on", "1.5"),
+        new("STEP_FAILED", "A `sequence` step threw an error.", "read error; rerun from failedAt", "1.5"),
+        new("BAD_ARGUMENT", "An option value is missing or invalid.", "capabilities --command <name> (usage), or desktop-agent help", "1.6"),
+        new("DETECTOR_NOT_FOUND", "No detector with that id.", "detector list", "1.6"),
+        new("DETECTOR_UNCALIBRATED", "The detector has no threshold yet (not calibrated, or calibration failed).", "detector status <id> (says which samples are missing), then detector calibrate <id>", "1.6"),
+        new("DETECTOR_NO_FIRE_RIGHTS", "The watch would press or release keys, but its detector failed calibration. `detail.calibration` has the scores and the reason.", "fix the detector (tighter rect, key color, look-alike negatives) and calibrate again; never lower the margin to force it", "1.6"),
+        new("DETECTOR_NOT_ARMED", "The detector passed calibration on samples but has not passed a live shadow trial; an acting watch is refused.", "watch '[{\"det\":\"<id>\",\"shadow\":true}]' --add, do the task, detector review <id>; or \"allowCalibrated\":true in the watch (your risk)", "1.7"),
+        new("DETECTOR_STALE", "The environment changed since calibration (window size, monitors/DPI, app version); `detail.changed` lists what.", "detector sample <id> pos and neg now (1+ each), then detector verify <id>", "1.7"),
+        new("MEANING_REQUIRED", "`detector add` needs --meaning (what a fire means); --not-meaning is strongly recommended.", "detector add <id> ... --meaning \"...\" --not-meaning \"...\"", "1.7"),
+        new("ANCHOR_NOT_FOUND", "No visible, non-minimized window matches the anchor (process name, title part or hwnd).", "windows; use the process name of the target; restore it if minimized", "1.7"),
+        new("RECT_OUTSIDE_ANCHOR", "With --anchor, rects are client-relative and must lie inside the window's client area.", "windows shows \"client\" [x,y,w,h]; subtract its x,y from screen coordinates", "1.7"),
+        new("RECT_OUTSIDE_IMAGE", "`detector sample --file`: the detector rect is not inside the image.", "pass --origin x,y (where the image's top-left is), or sample live without --file", "1.7"),
+        new("VERIFY_NEEDS_SAMPLES", "`detector verify` needs at least one positive and one negative sample taken in the current environment.", "detector sample <id> pos / neg now, then detector verify <id>", "1.7"),
+        new("RECIPE_NOT_FOUND", "No recipe with that name.", "capabilities (lists recipes)", "1.7"),
+        new("RECIPE_NO_DETECTOR", "This recipe's advice is to not build a pixel detector (a window or a region change is better observed another way).", "read detail.advice and detail.steps", "1.7"),
+        new("RECORDING_NOT_FOUND", "No recording with that name.", "detector record <name> --rect ... --for 60 (or list: detector recordings)", "1.7"),
+        new("NOTHING_TO_REVIEW", "The detector has no shadow fires.", "watch '[{\"det\":\"<id>\",\"shadow\":true}]' --add, then do the task", "1.7"),
+        new("IMPORT_CONFLICT", "A detector with that id exists already.", "detector import <zip> --as <new id> (or --replace)", "1.7"),
+        new("SERVER_UNREACHABLE", "The client could not reach the server (not running, other port, other user).", "status; start the server (desktop-agent serve, usually a scheduled task); check DESKTOP_AGENT_PORT", "1.7"),
+    };
+
+    /// <summary>Watch fires that may not act are recorded with one of these in `blocked`.</summary>
+    public static readonly (string Code, string Meaning)[] Blocked =
+    {
+        ("DETECTOR_NO_FIRE_RIGHTS", "calibration failed meanwhile"),
+        ("DETECTOR_NOT_ARMED", "the detector lost its armed state (recalibrated) and the watch has no allowCalibrated"),
+        ("AGENT_STOPPED", "STOP file present"),
+        ("DESKTOP_LEASED:<holder>", "another owner holds the lease"),
+        ("DESKTOP_LOCKED", "the desktop is locked or on the secure desktop"),
+    };
+
+    /// <summary>Warning codes that responses may carry in `warnings[]` (each with message and next).</summary>
+    public static readonly (string Code, string Meaning)[] WarningCodes =
+    {
+        ("UNANCHORED", "absolute screen rect: breaks when the window moves"),
+        ("NO_NOT_MEANING", "the detector does not say what a fire does not prove"),
+        ("MARGIN_WEAK", "calibration margin below twice the minimum"),
+        ("NO_HARD_NEGATIVES", "every negative is easy: look-alikes were not sampled"),
+        ("JPEG_SAMPLE", "a sample came from a JPEG file (lossy: scores shift)"),
+        ("JPEG_SAMPLES", "calibration used JPEG samples"),
+        ("MIXED_ENVIRONMENT", "samples from a different screen/window environment"),
+        ("REARM_NEEDED", "recalibration reset the shadow trial"),
+        ("ARMED_WITHOUT_SHADOW", "armed by a human without a live trial"),
+        ("ACTING_ON_CALIBRATED", "an acting watch on a detector without a shadow trial (allowCalibrated)"),
+        ("NO_EXPECT", "an acting watch without an expected outcome"),
+        ("NO_SETTLE", "an acting watch presses without settling first"),
+        ("OUTCOMES_UNCONFIRMED", "many fires did not lead to the expected result"),
+    };
+
+    public static Err? Error(string code) => Errors.FirstOrDefault(e => e.Code == code);
+
+    // ------------------------------------------------------------ commands
+    private const string Lease = "lease", Hwnd = "hwnd", None = "-";
+
+    public static readonly Cmd[] Commands =
+    {
+        new("version", "version", "check client version and paths (works offline)", None, "", "1.0", "install check doctor"),
+        new("capabilities", "capabilities [--task \"words\"] [--command name] [--code CODE] [--markdown commands|errors]", "find the commands and recipes for a task; look up an error code (works offline)", None, "", "1.7", "help discover what can how"),
+        new("status", "status", "server version, elevation, lock state, paths", None, "SERVER_UNREACHABLE", "1.0", "health locked elevated"),
+        new("monitors", "monitors", "screen layout and DPI", None, "", "1.0", "screen dpi layout"),
+        new("windows", "windows [--process name] [--title text]", "list windows with hwnd, process, window rect and client rect", None, "", "1.0", "window hwnd find list client"),
+        new("look", "look [--window w] [--rect x,y,w,h] [--ocr [--lang ja]]", "text-first observation of what is on screen, before any screenshot", None, "", "1.5", "observe see read screen text"),
+        new("screenshot", "screenshot [--window w] [--rect x,y,w,h] [--out p] [--format png|jpg] [--scale s] [--changed]", "look at pixels; --changed returns only what changed", None, "", "1.0", "image picture observe changed"),
+        new("snapshot", "snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff]", "UIA controls of a normal app (clickable element ids)", None, "", "1.0", "ui controls elements buttons uia"),
+        new("pixel", "pixel x y", "color of one screen point", None, "", "1.0", "color check"),
+        new("histogram", "histogram [--rect x,y,w,h | --window w] [--top n]", "dominant colors of a region (state check, key color for a detector)", None, "", "1.4", "color region dominant"),
+        new("find-image", "find-image --file t.png [--region r | --window w] [--threshold 0.85]", "locate an element by its picture (one-off; for repeated fast checks use a detector)", None, "", "1.0", "image locate template"),
+        new("find-text", "find-text <text> [--region r | --window w] [--lang ja-JP]", "locate visible text by OCR", None, "", "1.0", "ocr text locate"),
+        new("wait-stable", "wait-stable [--rect r | --window w] [--stable ms] [--timeout ms]", "wait until a region stops changing (instead of sleeps)", None, "WAIT_TIMEOUT", "1.4", "wait stable animation settle"),
+        new("wait-for", "wait-for --window-exists t | --window-gone t | --fg-title t | --text t | --pixel x,y,#RRGGBB [--timeout ms] [--not]", "wait until a condition holds (window, text, pixel)", None, "WAIT_TIMEOUT", "1.5", "wait condition dialog appear window"),
+        new("focus", "focus <hwnd|title> [--strict]", "bring a window to the front", Lease, "FOCUS_FAILED WINDOW_NOT_FOUND WINDOW_AMBIGUOUS", "1.0", "window front activate"),
+        new("close", "close <hwnd|title> [--expect-process p] [--expect-title t]", "close a window safely (no keyboard, no focus needed)", Lease, "CLOSE_BLOCKED CLOSE_FAILED WINDOW_MISMATCH", "1.4", "close window quit"),
+        new("click", "click <elementId> | click --xy x,y | click --anchor w --rel dx,dy [--button b] [--count n]", "click a control or a point", Lease + " " + Hwnd, "WINDOW_NOT_FOREGROUND DESKTOP_LEASED", "1.0", "click mouse press button"),
+        new("type", "type <text>", "type Unicode text", Lease + " " + Hwnd, "WINDOW_NOT_FOREGROUND DESKTOP_LEASED", "1.0", "type text input"),
+        new("paste", "paste <text> | paste --file f [--verify strict|lenient] [--fallback type]", "enter long text through the verified clipboard", Lease + " " + Hwnd, "PASTE_READBACK_UNREADABLE PASTE_CLIPBOARD_OVERWRITTEN PASTE_READBACK_MISMATCH PASTE_CLIPBOARD_BUSY", "1.4", "paste text clipboard"),
+        new("key", "key <chord>", "press a key or chord (ctrl+s)", Lease + " " + Hwnd, "WINDOW_NOT_FOREGROUND DESKTOP_LEASED", "1.0", "key shortcut press"),
+        new("hold", "hold <key> <ms>", "hold a key for an exact time (blocks until done)", Lease + " " + Hwnd, "WINDOW_NOT_FOREGROUND", "1.0", "key hold game move"),
+        new("sequence", "sequence <json> | sequence --file f [--dry-run]", "a timed batch of steps with checks, executed server-side", Lease + " " + Hwnd, "EXPECT_FAILED PRECOND_FAILED CHECKPOINT_FAILED SETTLE_TIMEOUT STEP_FAILED", "1.0", "batch steps script timed"),
+        new("plan", "plan '<json steps>' [--cancel]", "asynchronous timed keys (returns at once); a newer plan or a firing watch supersedes it", Lease + " " + Hwnd, "WINDOW_NOT_FOREGROUND BAD_ARGUMENT", "1.6", "move keys async game chunk walk"),
+        new("release-all", "release-all [--clear-watches]", "release every key a plan holds (and disarm watches)", Lease, "", "1.6", "stop release keys"),
+        new("watch", "watch '<json array>' | watch --file f [--add] [--interval ms] | watch clear", "react in milliseconds when a detector fires: press keys, shadow-trial a detector, check an expected outcome", Lease, "DETECTOR_NOT_FOUND DETECTOR_UNCALIBRATED DETECTOR_NO_FIRE_RIGHTS DETECTOR_NOT_ARMED DETECTOR_STALE", "1.6", "react reflex fast prompt game timing press when appears"),
+        new("watch-status", "watch-status", "armed watches, best score so far, tick cost", None, "", "1.6", "watch status"),
+        new("events", "events [--since n]", "what watches did: fire, outcome, watch-expired, frames, anchor-lost, plan-aborted", None, "", "1.6", "events fires outcomes log"),
+        new("detector add", "detector add <id> --meaning \"...\" [--not-meaning \"...\"] [--anchor process] --rect x,y,w,h [--recipe r] [--kind template|color] [--template-rect r] [--key-color #RRGGBB] [--color #RRGGBB]", "define a screen test (rect client-relative with --anchor)", None, "MEANING_REQUIRED ANCHOR_NOT_FOUND RECT_OUTSIDE_ANCHOR RECIPE_NOT_FOUND RECIPE_NO_DETECTOR BAD_ARGUMENT", "1.6", "detector define prompt react"),
+        new("detector sample", "detector sample <id> pos|neg [--file png --origin x,y]", "store a labelled sample (live capture by default)", None, "DETECTOR_NOT_FOUND ANCHOR_NOT_FOUND RECT_OUTSIDE_IMAGE", "1.6", "sample label"),
+        new("detector calibrate", "detector calibrate <id> [--min-margin m] [--min-samples n]", "set the threshold; checks the margin and a held-out third of the samples", None, "DETECTOR_NOT_FOUND", "1.6", "calibrate threshold"),
+        new("detector probe", "detector probe [id ...]", "score detectors on the live screen now", None, "ANCHOR_NOT_FOUND", "1.6", "probe score test"),
+        new("detector list", "detector list", "one line per detector: state, meaning, margin, next", None, "", "1.6", "list registry"),
+        new("detector show", "detector show <id>", "one detector's full card: state and why, meaning, anchor, calibration, shadow, outcomes, next", None, "DETECTOR_NOT_FOUND", "1.7", "show card registry"),
+        new("detector status", "detector status <id>", "where the detector is in the build flow and the next command", None, "DETECTOR_NOT_FOUND", "1.7", "status flow next"),
+        new("detector verify", "detector verify <id>", "re-check a stale detector with samples from the current environment", None, "VERIFY_NEEDS_SAMPLES", "1.7", "stale verify moved resized"),
+        new("detector review", "detector review <id> [--mark seq=real|false,...]", "label shadow-trial fires; zero false fires (and 2+ real) -> armed; marked fires become samples", None, "NOTHING_TO_REVIEW", "1.7", "shadow review arm label"),
+        new("detector arm", "detector arm <id> --force --reason \"...\"", "a human decision to arm without a shadow trial (recorded)", None, "DETECTOR_UNCALIBRATED", "1.7", "arm force"),
+        new("detector record", "detector record <name> (--det id | [--anchor p] --rect x,y,w,h) [--every ms] [--for s]", "record frames of a region during real work: is the thing visible at all, and how often?", None, "ANCHOR_NOT_FOUND", "1.7", "record frames feasibility collect"),
+        new("detector recordings", "detector recordings", "list recordings", None, "", "1.7", "recordings list"),
+        new("detector suggest", "detector suggest --from png [--point x,y] [--origin x,y] [--anchor p]", "propose rect, template rect and key color from one positive frame", None, "ANCHOR_NOT_FOUND", "1.7", "suggest template crop color"),
+        new("detector label", "detector label <recording> --det id [--apply]", "score a recording with a draft detector, contact sheet + labels.json (hardest first); --apply imports the labels as samples", None, "RECORDING_NOT_FOUND DETECTOR_NOT_FOUND", "1.7", "label contact sheet samples"),
+        new("detector report", "detector report", "a self-contained HTML page of the registry for humans (in the shots folder)", None, "", "1.7", "report html human"),
+        new("detector export", "detector export <id> --out f.zip", "pack a detector (definition, template, samples, calibration) for another PC; rights never travel", None, "DETECTOR_NOT_FOUND", "1.7", "export share"),
+        new("detector import", "detector import <f.zip> [--as id] [--replace]", "unpack a detector; it arrives sampled and must calibrate and shadow-trial here", None, "IMPORT_CONFLICT", "1.7", "import share"),
+        new("detector remove", "detector remove <id>", "forget a detector (its folder stays)", None, "DETECTOR_NOT_FOUND", "1.6", "remove delete"),
+        new("lease", "lease acquire [--ttl s] | lease release [--force] | lease status", "hold the desktop exclusively for a while", None, "", "1.3", "lease exclusive"),
+        new("launch", "launch <app> [--args \"...\"] (or --args=\"--x y\")", "start a program", Lease, "", "1.0", "start run program"),
+        new("stop-server", "stop-server", "stop the resident server", None, "", "1.0", "stop server"),
+    };
+
+    // ------------------------------------------------------------ queries
+    public static JsonObject All()
+    {
+        var o = new JsonObject
+        {
+            ["version"] = Program.Version,
+            ["gates"] = new JsonObject
+            {
+                ["lease"] = "input is refused while another --owner holds the desktop lease (DESKTOP_LEASED)",
+                ["hwnd"] = "with --hwnd <n>, input is refused unless that window is in front (WINDOW_NOT_FOREGROUND)",
+                ["elevation"] = "input to an elevated window needs an elevated server (status.elevated)",
+                ["stop"] = "a STOP file refuses everything but status",
+            },
+            ["commands"] = new JsonArray(Commands.Select(CmdJson).ToArray()),
+            ["errors"] = new JsonArray(Errors.Select(ErrJson).ToArray()),
+            ["warnings"] = new JsonArray(WarningCodes.Select(w => (JsonNode)new JsonObject { ["code"] = w.Code, ["meaning"] = w.Meaning }).ToArray()),
+            ["blocked"] = new JsonArray(Blocked.Select(w => (JsonNode)new JsonObject { ["code"] = w.Code, ["meaning"] = w.Meaning }).ToArray()),
+            ["recipes"] = new JsonArray(Recipes.All().Select(r => (JsonNode)new JsonObject { ["id"] = r["id"]?.DeepClone(), ["useWhen"] = r["useWhen"]?.DeepClone() }).ToArray()),
+            ["next"] = "capabilities --task \"<what you want to do>\" narrows this to what is relevant",
+        };
+        return o;
+    }
+
+    private static JsonNode CmdJson(Cmd c) => new JsonObject
+    {
+        ["name"] = c.Name, ["usage"] = c.Usage, ["useWhen"] = c.UseWhen, ["gates"] = c.Gates == None ? "" : c.Gates,
+        ["errors"] = c.Errors, ["since"] = c.Since,
+    };
+
+    private static JsonNode ErrJson(Err e) => new JsonObject { ["code"] = e.Code, ["meaning"] = e.Meaning, ["next"] = e.Next, ["since"] = e.Since };
+
+    /// <summary>Keyword match (no model): words against tags, names and use-when text of commands and recipes.</summary>
+    public static JsonObject ForTask(string task)
+    {
+        var words = task.ToLowerInvariant().Split(new[] { ' ', ',', '.', '/', '-', '"', '\'' }, StringSplitOptions.RemoveEmptyEntries)
+                        .Where(w => w.Length > 2 && !Stop.Contains(w)).Distinct().ToList();
+        int ScoreText(string tags, string text)
+        {
+            int s = 0;
+            var tagSet = tags.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            string t = text.ToLowerInvariant();
+            foreach (var w in words)
+            {
+                if (tagSet.Any(tg => tg == w || (w.Length > 4 && tg.StartsWith(w[..^1])))) s += 3;
+                else if (t.Contains(w)) s += 1;
+            }
+            return s;
+        }
+        var recs = Recipes.All()
+            .Select(r => (R: r, S: ScoreText(string.Join(' ', (r["tags"] as JsonArray ?? new()).Select(x => x!.GetValue<string>())),
+                                          (r["title"] + " " + r["useWhen"]))))
+            .Where(x => x.S > 0).OrderByDescending(x => x.S).Take(2).ToList();
+        var cmds = Commands.Select(c => (C: c, S: ScoreText(c.Tags + " " + c.Name, c.UseWhen)))
+            .Where(x => x.S > 0).OrderByDescending(x => x.S).Take(8).ToList();
+        var o = new JsonObject
+        {
+            ["task"] = task,
+            ["recipes"] = new JsonArray(recs.Select(x => x.R.DeepClone()).ToArray()),
+            ["commands"] = new JsonArray(cmds.Select(x => CmdJson(x.C)).ToArray()),
+        };
+        if (recs.Count > 0)
+            o["next"] = recs[0].R["kind"]?.GetValue<string>() == "none"
+                ? recs[0].R["steps"]?[0]?.GetValue<string>()
+                : "follow recipes[0].steps; every detector response also says its next command";
+        else o["next"] = cmds.Count > 0 ? $"capabilities --command \"{cmds[0].C.Name}\"" : "capabilities (everything), or rephrase the task";
+        o["readFirst"] = "AGENTS.md section 3 (rules), patterns/reflex-watch.md for real-time reactions";
+        return o;
+    }
+
+    private static readonly HashSet<string> Stop = new() { "the", "and", "for", "with", "that", "this", "when", "into", "from", "want", "need", "how", "make", "use", "using", "able", "get" };
+
+    public static JsonObject ForCommand(string name)
+    {
+        var c = Commands.FirstOrDefault(x => x.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+             ?? Commands.FirstOrDefault(x => x.Name.StartsWith(name, StringComparison.OrdinalIgnoreCase))
+             ?? throw new AgentError("BAD_ARGUMENT", $"no command '{name}'", "capabilities (lists all)");
+        var o = (JsonObject)CmdJson(c);
+        o["errorDetails"] = new JsonArray(c.Errors.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Select(Error).Where(e => e != null).Select(e => ErrJson(e!)).ToArray());
+        return o;
+    }
+
+    public static JsonObject ForCode(string code)
+    {
+        var e = Error(code.ToUpperInvariant());
+        if (e != null) return (JsonObject)ErrJson(e);
+        var w = WarningCodes.FirstOrDefault(x => x.Code == code.ToUpperInvariant());
+        if (w.Code != null) return new JsonObject { ["code"] = w.Code, ["kind"] = "warning", ["meaning"] = w.Meaning };
+        throw new AgentError("BAD_ARGUMENT", $"unknown code '{code}'", "capabilities (lists errors and warnings)");
+    }
+
+    // ------------------------------------------------------------ generated docs
+    public static string Markdown(string which)
+    {
+        var sb = new StringBuilder();
+        static string Cell(string s) => s.Replace("|", "\\|");
+        switch (which)
+        {
+            case "commands":
+                sb.AppendLine("| Command | Use when | Gates | Since |");
+                sb.AppendLine("|---|---|---|---|");
+                foreach (var c in Commands)
+                    sb.AppendLine($"| `{Cell(c.Usage)}` | {Cell(c.UseWhen)} | {(c.Gates == None ? "" : c.Gates)} | {c.Since} |");
+                break;
+            case "errors":
+                sb.AppendLine("| `code` | Meaning | Next | Since |");
+                sb.AppendLine("|---|---|---|---|");
+                foreach (var e in Errors)
+                    sb.AppendLine($"| `{e.Code}` | {Cell(e.Meaning)} | `{Cell(e.Next)}` | {e.Since} |");
+                break;
+            case "warnings":
+                sb.AppendLine("| Warning `code` | Meaning |");
+                sb.AppendLine("|---|---|");
+                foreach (var w in WarningCodes) sb.AppendLine($"| `{w.Code}` | {Cell(w.Meaning)} |");
+                foreach (var b in Blocked) sb.AppendLine($"| `blocked: {Cell(b.Code)}` | {Cell(b.Meaning)} |");
+                break;
+            default: throw new AgentError("BAD_ARGUMENT", "--markdown commands|errors|warnings");
+        }
+        return sb.ToString().TrimEnd();
+    }
+}
+
+/// <summary>v1.7 recipes (design 4.7): small JSON files without app-specific pixels, embedded in the exe.</summary>
+internal static class Recipes
+{
+    private static List<JsonObject>? _all;
+
+    public static List<JsonObject> All()
+    {
+        if (_all != null) return _all;
+        var list = new List<JsonObject>();
+        var asm = Assembly.GetExecutingAssembly();
+        foreach (var name in asm.GetManifestResourceNames().Where(n => n.Contains(".recipes.") && n.EndsWith(".json")).OrderBy(n => n))
+        {
+            using var s = asm.GetManifestResourceStream(name)!;
+            using var r = new StreamReader(s);
+            if (JsonNode.Parse(r.ReadToEnd()) is JsonObject o) list.Add(o);
+        }
+        return _all = list;
+    }
+
+    public static JsonObject Get(string id) =>
+        All().FirstOrDefault(r => r["id"]?.GetValue<string>() == id)
+        ?? throw new AgentError("RECIPE_NOT_FOUND", $"no recipe '{id}'", "capabilities (lists recipes: " + string.Join(", ", All().Select(r => r["id"])) + ")");
+
+    /// <summary>detector add --recipe: fill kind and defaults; values given explicitly win.</summary>
+    public static void Apply(JsonObject req)
+    {
+        if (req["recipe"]?.GetValue<string>() is not string id) return;
+        var r = Get(id);
+        string kind = r["kind"]?.GetValue<string>() ?? "template";
+        if (kind == "none")
+            throw new AgentError("RECIPE_NO_DETECTOR", $"recipe '{id}' says: do not build a pixel detector for this", r["steps"]?[0]?.GetValue<string>(),
+                new JsonObject { ["advice"] = r["advice"]?.DeepClone(), ["steps"] = r["steps"]?.DeepClone() });
+        if (req["kind"] == null) req["kind"] = kind;
+        if (r["defaults"] is JsonObject def)
+            foreach (var kv in def)
+                if (req[kv.Key] == null) req[kv.Key] = kv.Value?.DeepClone();
+    }
+}

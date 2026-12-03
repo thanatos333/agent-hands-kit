@@ -1,0 +1,24 @@
+{
+  "id": "hud-indicator",
+  "title": "Colored HUD element that is present in one state",
+  "useWhen": "a fixed indicator (status lamp, colored badge, health bar segment, INSIDE/OUTSIDE box) shows a state by its color; also the usual success detector for \"expect\"",
+  "notWhen": "the state is readable from a window title or a UIA control (cheaper and exact)",
+  "tags": ["hud", "indicator", "status", "state", "success", "confirm", "outcome", "expect", "color", "lamp", "badge"],
+  "kind": "color",
+  "defaults": { "tol": 24, "minMargin": 0.2 },
+  "fill": {
+    "anchor": "process name of the window",
+    "rect": "client-relative box inside the indicator (only pixels of the indicator, not its border)",
+    "color": "the indicator color in the state you detect (pixel x y)",
+    "meaning": "\"the indicator shows <state>\"",
+    "notMeaning": "e.g. \"does not say how the state was reached\""
+  },
+  "sampling": "positives: 3+ in the state. Negatives: 3+ in every other state of the indicator (each color it can take) and with overlays/menus over it if they happen.",
+  "steps": [
+    "pixel <x> <y>   (screen coordinates; read the color)",
+    "detector add <id> --recipe hud-indicator --anchor <process> --rect ... --color #RRGGBB --meaning \"...\" --not-meaning \"...\"",
+    "detector sample <id> pos (x3) ; detector sample <id> neg (x3 per other state)",
+    "detector calibrate <id>",
+    "use as the expect detector of an acting watch, or in its own watch"
+  ]
+}

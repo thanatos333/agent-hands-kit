@@ -18,9 +18,14 @@
     <SelfContained>false</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-    <Version>1.6.0</Version>
+    <Version>1.7.0</Version>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Description>Desktop GUI automation agent: resident server in the interactive session + CLI client.</Description>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- v1.7 recipes (design/ai-onboarding.md 4.7), embedded so the single-file exe carries them -->
+    <EmbeddedResource Include="recipes\*.json" />
+  </ItemGroup>
 
 </Project>

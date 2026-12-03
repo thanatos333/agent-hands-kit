@@ -1,0 +1,13 @@
+{
+  "id": "region-changed",
+  "title": "Something in a region changed or stopped changing",
+  "useWhen": "you need to know that a part of the screen changed (a result rendered, a progress bar moved) or became stable (an animation ended), without knowing what it will look like",
+  "notWhen": "you know what the target looks like and must react within a second (use text-prompt/hud-indicator with a watch)",
+  "tags": ["change", "changed", "stable", "animation", "render", "loading", "progress", "wait", "region"],
+  "kind": "none",
+  "advice": "No detector needed: screenshot --changed --rect x,y,w,h answers 'did it change since my last look', and wait-stable / wait-for answer 'wait until it settles'. Detectors are for recognising a specific thing fast.",
+  "steps": [
+    "screenshot --rect x,y,w,h --changed   (first call stores the reference)",
+    "wait-stable --rect x,y,w,h"
+  ]
+}
