@@ -1,7 +1,7 @@
 {
   "manifestVersion": 1,
   "kit": "agent-hands-kit",
-  "kitVersion": "0.5.0",
+  "kitVersion": "0.6.0",
   "about": "Machine-readable capability list for AI agents. Read this instead of guessing from folder names. Human docs: README.md, SETUP.md, AGENTS.md.",
   "whereToFindThisFile": [
     "<repository root>/ahk-manifest.json",
@@ -23,7 +23,13 @@
     {
       "id": "desktop-agent",
       "kind": "resident-exe",
-      "summary": "GUI hands and eyes: UIA snapshots, screenshots, input (type/paste/keys/mouse paths/virtual pen), pixel/histogram checks, find-image/OCR, sequences with checkpoints, focus lease.",
+      "summary": "GUI hands and eyes: UIA snapshots, screenshots, input (type/paste/keys/mouse paths/virtual pen), pixel/histogram checks, find-image/OCR, sequences with checkpoints, focus lease, and (1.6) reflexes: server-side watches on calibrated detectors that react in ~30 ms while the model thinks.",
+      "reflexes": {
+        "since": "1.6.0",
+        "commands": ["detector add|sample|calibrate|probe|list|remove", "watch", "watch-status", "events", "plan", "release-all"],
+        "rule": "Only a detector whose calibration separated positive from negative samples by the margin (fire rights) may press or release keys.",
+        "docs": "patterns/reflex-watch.md; AGENTS.md section 3b"
+      },
       "source": "components/desktop-agent/",
       "installedAt": "%USERPROFILE%/tools/desktop-agent/desktop-agent.exe",
       "client": "components/desktop-agent/desktop.ps1 (passes arguments through)",

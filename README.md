@@ -29,14 +29,14 @@ Then register the startup task and run the screenshot check in [SETUP.md](SETUP.
 
 ## What's inside
 
-- **Desktop Agent** — a small resident C# program: UI Automation snapshots (stable IDs, diffs), screenshots, paste/typing input, timed mouse paths and drags, a virtual pen with pressure, pixel/histogram checks, find-image / OCR, step sequences with checkpoints and dry-run, and a focus lease so two agents don't fight over the same window. Localhost only, token auth.
+- **Desktop Agent** — a small resident C# program: UI Automation snapshots (stable IDs, diffs), screenshots, paste/typing input, timed mouse paths and drags, a virtual pen with pressure, pixel/histogram checks, find-image / OCR, step sequences with checkpoints and dry-run, and a focus lease so two agents don't fight over the same window. Since v0.6 also **reflexes**: the agent arms "when this appears, press these keys" in the server, which reacts in tens of milliseconds while the model is still thinking — and only detectors that passed calibration may press anything. Localhost only, token auth.
 - **App wrappers** — headless runs of Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice, judged by the files they produce.
 - **VOICEVOX harness** — Japanese speech synthesis through the engine API, verified by measuring the output's pitch contour.
 - **PowerShell tools and patterns** — job control, locks, web/document reading, delegation between AIs via a shared-folder "mailbox". Every tool ends with an `*_OK` / `*_FAILED <reason>` line, so an agent can tell success from failure without reading the whole output.
 
 Free and open source (MIT). Read [SECURITY.md](SECURITY.md) before use — an agent with these tools can do anything you can do on your desktop.
 
-> Status: v0.5 (2026-12-01). Changelog: [Releases](https://github.com/thanatos333/agent-hands-kit/releases) · Site: https://thanatos333.github.io/agent-hands-kit/
+> Status: v0.6 (2026-12-03). Changelog: [Releases](https://github.com/thanatos333/agent-hands-kit/releases) · Site: https://thanatos333.github.io/agent-hands-kit/
 > Everything here is a sanitized copy of tools in daily use; personal paths, names and secrets have been removed.
 
 ## The problem it solves
@@ -60,7 +60,7 @@ This kit takes the other route: **AIs use the entry points built for humans — 
 | `components/app-wrappers/` | Batch wrappers for creative apps (Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice) + image preview `img-peek` | 7 tools + `INDEX.md`. Runs the real app headlessly and judges success by its output files |
 | `components/voicevox-harness/` | Speech synthesis harness that drives VOICEVOX without its GUI (engine API). Shows the accent/pitch plan and verifies the output WAV by measuring F0 | `vv_harness.py` + `vv-say.ps1`. Needs VOICEVOX and Python (numpy/soundfile) |
 | `components/notification-watcher/` | Helper that turns Windows notifications into an event source | Source (storage path configurable by environment variable) |
-| `patterns/` | Reusable pattern documents such as the delegation harness | Yes |
+| `patterns/` | Reusable pattern documents: the delegation harness, reflex watches for real-time apps (`reflex-watch.md`, v0.6) | Yes |
 | `mailbox/` | Design and template for the file mailbox | Yes |
 | `docs/` | Architecture document + project site (published with GitHub Pages) | Yes |
 | `SECURITY.md` | Safety design and usage notes | Read before use |

@@ -113,6 +113,26 @@ in `checkpoint` also `pixelChanged` / `regionChanged` against the sequence start
 - **Logs and receipts:** every action is a JSON line in `logs\agent-YYYYMMDD.log`; screenshots and sequence receipt crops go to
   `shots\` (paths: `desktop-agent version` or `status`). A supervisor can follow your progress from there.
 
+### 3b. Reacting faster than you think: reflexes (v1.6)
+
+Your own round trip (observe → decide → act) takes seconds. When the app needs a reaction within a fraction of a second
+(a prompt that is on screen only while a character passes a door, a timing window in a game, a button enabled briefly),
+do not try to observe faster. Arm a **reflex** in the server instead, and keep thinking. Full pattern:
+[`patterns/reflex-watch.md`](patterns/reflex-watch.md).
+
+1. **Define a detector** for the thing you wait for, small rect, while it is on screen:
+   `desktop-agent detector add board --rect x,y,w,h --template-rect x,y,w,h [--key-color #RRGGBB]`
+   (or `--kind color --color #RRGGBB` for a colored HUD element).
+2. **Collect samples on the live path**: `detector sample board pos` while it is visible, `detector sample board neg` while
+   it is not (at least 3 each, more is better; include look-alikes). Do not calibrate on JPEG screenshots.
+3. **Calibrate**: `detector calibrate board`. Read `fire` and `calibration.margin`. `fire:false` means the samples overlap:
+   fix the detector (tighter rect, key color, a look-alike template), do not lower the margin to force it.
+4. **Act in chunks, arm the reflex**: `plan '["w:800"]'` for your next 1–2 s of input, and
+   `watch '[{"det":"board","then":["b:80"],"settleMs":250,"requireHwnd":<hwnd>,"saveFrames":true}]'`.
+   The watch releases what the plan holds, waits 250 ms (the character stops), then presses.
+5. **Read what happened**: `events --since <next>`. Confirm success with a second detector (the state after success),
+   never by assuming the reflex worked. If fires do not succeed, open the saved frames (`frames` event) before changing anything.
+
 ## 4. Environment facts to check, not assume
 
 | Fact | How to see it | What it changes |
@@ -125,7 +145,7 @@ in `checkpoint` also `pixelChanged` / `regionChanged` against the sequence start
 | UI language | `snapshot` / `find-text --lang` | Button names differ (`保存` / `Save`); prefer UIA element IDs or `--lang` to match. |
 | STOP file | doctor `desktop-agent:stopfile` | A human stopped the agent on purpose. Never remove it yourself. |
 
-## 5. Error codes (desktop-agent, v1.4–1.5)
+## 5. Error codes (desktop-agent, v1.4–1.6)
 
 | `code` | Meaning | What to do |
 |---|---|---|
@@ -142,7 +162,13 @@ in `checkpoint` also `pixelChanged` / `regionChanged` against the sequence start
 | `PASTE_CLIPBOARD_BUSY` | The clipboard could not be written, or stayed locked so a Ctrl+V would be ignored. | Retry once, then `--fallback type`. |
 | `WAIT_TIMEOUT` | `wait-stable`: the region kept changing (cursor, caret, animation). `wait-for` (v1.5): the condition did not hold in time; `detail.observed` says what was seen, `detail.failShot` is a small image. | wait-stable: smaller region, longer `--timeout`, or move the cursor away. wait-for: read `observed`, then decide. |
 | `EXPECT_FAILED` / `PRECOND_FAILED` / `CHECKPOINT_FAILED` / `SETTLE_TIMEOUT` | (v1.5, in a `sequence` result) a step's check did not hold; `failedAt` is the step, `error` has the observation, `failShot` the image. Steps after it did not run. | Read `error`; open `failShot` only if needed. Fix the cause, then rerun from that step. |
+| `DETECTOR_NOT_FOUND` | (v1.6) No detector with that id. | `detector list`. |
+| `DETECTOR_NO_FIRE_RIGHTS` | (v1.6) The watch would press or release keys, but its detector failed calibration (or was never calibrated, or changed since). `detail.calibration` has the scores and the reason. | Add samples and `detector calibrate`. Fix the detector if positives and negatives overlap; do not lower the margin to force it. A notify-only watch (`"releaseHeld":false`, no `then`) is allowed. |
+| `DETECTOR_UNCALIBRATED` | (v1.6) The detector has no threshold yet. | `detector calibrate <id>`. |
 | `BAD_ARGUMENT` | An option value is invalid. | Fix the command (`desktop-agent help`). |
+
+A watch that fires but may not act records an event with `blocked` instead of pressing anything:
+`DETECTOR_NO_FIRE_RIGHTS`, `AGENT_STOPPED` (STOP file), `DESKTOP_LEASED:<holder>`, `DESKTOP_LOCKED`.
 
 Errors without a `code` are older plain messages; read `error`. The client's exit code is 1 whenever `ok` is false.
 
