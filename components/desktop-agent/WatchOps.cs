@@ -1152,17 +1152,37 @@ internal static class WatchOps
             if (ok) ev["latencyMs"] = latency;
             bool provisional;
             lock (DetLock) provisional = Dets.TryGetValue(w.ExpectDet!, out var ed) && ed.Threshold == null;
+            if (!ok)
+            {
+                ev["withinMs"] = w.ExpectWithinMs;
+                ev["bestScore"] = double.IsNaN(best) ? null : Math.Round(best, 4);
+            }
             if (provisional)
             {
                 ev["provisional"] = true;
                 if (ok) ev["next"] = $"the success state is on screen now: detector sample {w.ExpectDet} pos (3x), then neg in the other state, then calibrate {w.ExpectDet}";
+                else
+                {
+                    // Trial lesson (h07-c3/c4): agents guessed the success color and the guess was wrong, so a real
+                    // success stayed "unconfirmed". Show what the expect rect actually contains now.
+                    try
+                    {
+                        Detector e2;
+                        lock (DetLock) e2 = Dets[w.ExpectDet!];
+                        if (Anchor.ScreenRect(e2.Rect, e2.Anchor) is { } sr)
+                        {
+                            var seen = new JsonArray();
+                            foreach (var (hex, _, frac) in DesktopOps.ColorHistogram(sr[0], sr[1], sr[2], sr[3], 3))
+                                seen.Add(new JsonObject { ["color"] = hex, ["frac"] = Math.Round(frac, 3) });
+                            ev["seenColors"] = seen;
+                        }
+                    }
+                    catch { }
+                    ev["next"] = $"'{w.ExpectDet}' is a guess (provisional). If the app did succeed, its success color is probably wrong: compare seenColors with the detector, or run detector suggest on a frame of the success state, then redefine {w.ExpectDet}. Otherwise look at the frames of fire {fireSeq}.";
+                }
             }
-            else
-            {
-                ev["withinMs"] = w.ExpectWithinMs;
-                ev["bestScore"] = double.IsNaN(best) ? null : Math.Round(best, 4);
+            else if (!ok)
                 ev["next"] = $"look at the frames of fire {fireSeq} (events: type frames, of {fireSeq}); was the meaning wrong, or did the action need settling?";
-            }
             AddEvent(ev);
             lock (DetLock)
             {

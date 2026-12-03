@@ -191,3 +191,20 @@ the scheduled task), together with the maintainer. All tests run on a second ins
 - Trials: a fresh Claude Code session and Gemini (Antigravity) on the author's PC.
 - Everything in this document ships in v0.7; anything with an outsized cost is raised before it is cut.
 - 1.6 detectors (absolute screen rects) load as schema version 1 and keep working, marked `unanchored` with a warning.
+
+## 8. Results (2026-12-03)
+
+- Implemented as designed in desktop-agent 1.7.0. End-to-end test on reflex-gym (test instance): 37/37 checks.
+- Onboarding trials: fresh Claude sessions; the gym's own log was the success criterion; the window jumped every 25 s
+  (E2).
+  - v0.6: 2/2 entered, in 483 s and 249 s. Both used screen-absolute detectors large enough to cover the jumps.
+  - v0.7: 4/4 entered, in 193–204 s. All four used anchored detectors and reached `armed` through the shadow trial,
+    without `--force` or `allowCalibrated`.
+- Changes made because of the trials:
+  - provisional `expect.minScore`;
+  - edge-triggered shadow watches (12 → 3 fires to review);
+  - `sample --undo` and sample sanity warnings;
+  - `--mark all=real`;
+  - recipe advice on `settleMs` and on the success color;
+  - `seenColors` on a provisional unconfirmed outcome (both later agents guessed the success color wrong).
+- Not done: Gemini. Its CLI is not available on the free tier, so it will be tried separately in Antigravity.

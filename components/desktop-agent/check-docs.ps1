@@ -2,8 +2,16 @@
 # (desktop-agent capabilities --markdown ...). Checks that the committed tables equal the generated ones.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File check-docs.ps1 [-Exe <desktop-agent.exe>] [-Write]
 # -Write replaces the tables in place. Last line: CHECKDOCS_OK | CHECKDOCS_FAILED <file:table> next: ...
-param([string]$Exe = "$env:USERPROFILE\tools\desktop-agent\desktop-agent.exe", [switch]$Write)
+# Default -Exe: the newest build of this source (bin\Release\...), not an installed copy, which may be older.
+param([string]$Exe = "", [switch]$Write)
 $ErrorActionPreference = 'Stop'
+if (-not $Exe) {
+  $Exe = Get-ChildItem (Join-Path $PSScriptRoot 'bin\Release') -Recurse -Filter desktop-agent.exe -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
+  if (-not $Exe) { 'CHECKDOCS_FAILED no build next: dotnet build -c Release, or pass -Exe <desktop-agent.exe>'; exit 1 }
+}
+$probe = try { (& $Exe capabilities --markdown commands 2>$null | Out-String) } catch { '' }
+if ($probe -notmatch '\|') { "CHECKDOCS_FAILED $Exe has no capabilities command (older than 1.7?) next: pass -Exe <a 1.7 build>"; exit 1 }
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $targets = @(
   @{ File = 'components\desktop-agent\README.md'; Tables = @('commands', 'warnings') },

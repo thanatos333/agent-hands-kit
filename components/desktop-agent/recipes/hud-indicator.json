@@ -33,9 +33,9 @@
     "pixel <x> <y>   (screen coordinates; read the color)",
     "detector add <id> --recipe hud-indicator --anchor <process> --rect ... --color #RRGGBB --meaning \"...\" --not-meaning \"...\"",
     "detector sample <id> pos (x3) ; detector sample <id> neg (x3 per other state)",
-    "before the first success: use it as expect with \"minScore\":0.5 (provisional), then sample pos when the outcome is confirmed",
+    "before the first success: use it as expect with \"minScore\":0.5 (provisional), then sample pos when the outcome is confirmed; if the app succeeded but the outcome is unconfirmed, fix the color from the outcome's seenColors",
     "detector calibrate <id>",
     "use as the expect detector of an acting watch, or in its own watch"
   ],
-  "beforeFirstSuccess": "A success state cannot be sampled before it has happened once. Define the detector anyway (color kind: the color you expect, e.g. from the app's look or its docs), and use it in expect with a provisional \"minScore\" (e.g. 0.5 for a color fraction). The first confirmed outcome tells you when to take the positive samples; then calibrate."
+  "beforeFirstSuccess": "A success state cannot be sampled before it has happened once. Define the detector anyway (color kind: the color you expect, e.g. from the app's look or its docs), and use it in expect with a provisional \"minScore\" (e.g. 0.5 for a color fraction). The first confirmed outcome tells you when to take the positive samples; then calibrate. A guessed color is often wrong (in trials, agents guessed a darker green than the app used): if the app succeeded but the outcome says unconfirmed, read its seenColors, or pixel/suggest on the success state, and redefine the detector with the real color."
 }

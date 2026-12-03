@@ -184,7 +184,9 @@ prototype): [`design/ai-onboarding.md`](../../design/ai-onboarding.md).
   `detector verify` passes on a fresh positive and negative sample.
 - **Did the reflex achieve anything?** A watch may declare `"expect":{"det":"inside","withinMs":2000}`; every fire is
   followed by an `outcome` event, `confirmed` (with latency) or `unconfirmed` (with the best score seen and the frames
-  to look at). `detector show` counts them and warns when many fires do nothing (E6: 9 of 17 fires in the prototype).
+  to look at). With a success detector that is not calibrated yet, `"minScore"` makes outcomes `provisional`; a
+  provisional `unconfirmed` also reports `seenColors` (what the success area really shows), because a guessed success
+  color is the usual mistake. `detector show` counts them and warns when many fires do nothing (E6: 9 of 17 fires in the prototype).
   A watch that runs out without firing writes `watch-expired` with its best score; a plan superseded before it pressed
   anything writes `plan-superseded`.
 - **Guided build.** `detector record` collects frames of a region during real work (is the thing visible at all? E4);
@@ -201,11 +203,14 @@ prototype): [`design/ai-onboarding.md`](../../design/ai-onboarding.md).
   `--compact` may come before the command (both were stumbling blocks in the v0.6 onboarding trials).
 
 Tested end to end on the kit's test app ([`components/reflex-gym`](../reflex-gym/)) on a test instance, 2026-12-03:
-31 of 31 checks (suggest → add with recipe/anchor/meaning → samples → calibrate with held-out check → shadow trial →
+37 of 37 checks (suggest → add with recipe/anchor/meaning → samples → calibrate with held-out check → shadow trial →
 review → armed → acting watch with `expect`: E pressed by the server 0.7 s after settling, outcome `confirmed` 714 ms
 later, the app's own log says `entered`; `watch-expired`; record → label → import; report; export/import; the window
 jumps and the anchored detector still scores 1.0 at the new place; window closed → no score), plus stale → refused →
-verify → armed again.
+verify → armed again. The six checks added after the onboarding trials cover `sample --undo`, edge-triggered shadow
+watches, provisional `expect` (confirmed, and a wrong color guess answered with `seenColors`). Onboarding trials (fresh
+agents, the gym window jumping every 25 s): v0.6 needed 249–483 s, v0.7 193–204 s, and all four v0.7 agents reached
+`armed` through the shadow trial.
 
 ### v1.6 (2026-12-03) — reflexes: react while the model is still thinking
 
