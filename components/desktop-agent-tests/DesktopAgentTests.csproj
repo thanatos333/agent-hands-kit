@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Offline unit tests for the pure logic of desktop-agent (no desktop input, no NuGet packages).
+       Run: dotnet run with project components/desktop-agent-tests. Last line UNITTESTS_OK or UNITTESTS_FAILED n. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>DesktopAgent</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\desktop-agent\RelMove.cs" Link="RelMove.cs" />
+  </ItemGroup>
+
+</Project>

@@ -945,11 +945,40 @@ internal static class Server
             }
             case "move":
             {
+                bool relative = OptBool(req, "relative", false);
+                if (!relative && (req["steps"] != null || req["intervalMs"] != null))
+                    throw new AgentError("BAD_ARGUMENT", "--steps/--interval-ms need --rel (for a smooth absolute move use path)", "capabilities --command move");
+                int steps = OptInt(req, "steps", 1), intervalMs = OptInt(req, "intervalMs", RelMove.DefaultIntervalMs);
+                if (relative && RelMove.Validate(steps, intervalMs) is string bad)
+                    throw new AgentError("BAD_ARGUMENT", bad, "capabilities --command move");
                 EnsureUnlocked(action);
-                if (OptBool(req, "relative", false))
+                if (relative)
                 {
-                    DesktopOps.MoveRelative(Req2(req, "x"), Req2(req, "y"));
-                    return new JsonObject { ["moved"] = "relative" };
+                    int dx = Req2(req, "x"), dy = Req2(req, "y");
+                    if (steps == 1)
+                    {
+                        DesktopOps.MoveRelative(dx, dy);           // unchanged 1.7.0 behaviour and response
+                        return new JsonObject { ["moved"] = "relative" };
+                    }
+                    var parts = RelMove.Split(dx, dy, steps);
+                    // Each part is due at start + i*interval (no drift). Sleep only while more than one coarse
+                    // timer tick (~16 ms) remains: a hidden server process may not get 1 ms timer resolution.
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    for (int i = 0; i < parts.Length; i++)
+                    {
+                        double due = (double)i * intervalMs;
+                        while (sw.Elapsed.TotalMilliseconds < due)
+                        {
+                            if (due - sw.Elapsed.TotalMilliseconds > 17) Thread.Sleep(1);
+                            else Thread.Yield();
+                        }
+                        if (parts[i].dx != 0 || parts[i].dy != 0) DesktopOps.MoveRelative(parts[i].dx, parts[i].dy);
+                    }
+                    return new JsonObject
+                    {
+                        ["moved"] = "relative", ["dx"] = dx, ["dy"] = dy, ["steps"] = steps, ["intervalMs"] = intervalMs,
+                        ["durationMs"] = Math.Round(sw.Elapsed.TotalMilliseconds, 1)
+                    };
                 }
                 DesktopOps.MoveMouse(Req2(req, "x"), Req2(req, "y"));
                 return new JsonObject { ["moved"] = true };

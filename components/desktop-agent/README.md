@@ -97,6 +97,8 @@ task needs. The tables below are generated from the same data (`check-docs.ps1` 
 | `paste <text> \| paste --file f [--verify strict\|lenient] [--fallback type]` | enter long text through the verified clipboard | lease hwnd | 1.4 |
 | `key <chord>` | press a key or chord (ctrl+s) | lease hwnd | 1.0 |
 | `hold <key> <ms>` | hold a key for an exact time (blocks until done) | lease hwnd | 1.0 |
+| `move x y \| move dx dy --rel [--steps n] [--interval-ms ms]` | move the cursor to a screen point; --rel sends a raw relative delta (game camera look, works with a hidden cursor); --steps n (1.7.1) splits it into n parts sent --interval-ms apart (default 10; n<=1000, total<=10 s) for smooth, even turns | lease hwnd | 1.0 |
+| `raw '<json events>' \| raw --file f.json` | low-level SendInput events when no command fits, e.g. holding a mouse button: {"kind":"mouse","flags":f,"dx":n,"dy":n,"data":n} with MOUSEEVENTF bits (1 move relative, 2/4 left down/up, 8/16 right down/up, 0x800 wheel by data, 0x8000 absolute: pixel "x"/"y" are converted); {"kind":"key","vk":n\|"scan":n,"flags":n,"down":true\|false} | lease hwnd | 1.0 |
 | `sequence <json> \| sequence --file f [--dry-run]` | a timed batch of steps with checks, executed server-side | lease hwnd | 1.0 |
 | `plan '<json steps>' [--cancel]` | asynchronous timed keys (returns at once); a newer plan or a firing watch supersedes it | lease hwnd | 1.6 |
 | `release-all [--clear-watches]` | release every key a plan holds (and disarm watches) | lease | 1.6 |

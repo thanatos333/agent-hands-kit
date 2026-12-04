@@ -391,6 +391,8 @@ internal static class Program
                 req["action"] = "move";
                 req["x"] = int.Parse(p.Pos(0)); req["y"] = int.Parse(p.Pos(1));
                 req["relative"] = p.Switch("rel");
+                if (p.Flag("steps") != null) req["steps"] = p.FlagInt("steps", 1);
+                if (p.Flag("interval-ms") != null) req["intervalMs"] = p.FlagInt("interval-ms", RelMove.DefaultIntervalMs);
                 break;
             case "path":
             {
@@ -777,6 +779,8 @@ internal static class Program
           drag x1 y1 x2 y2 [--button b]
           scroll x y [--delta n] [--horizontal]
           move x y [--rel]                               absolute, or relative delta with --rel
+          move dx dy --rel --steps n [--interval-ms ms]  relative move split into n parts sent
+                     ms apart (default 10): smooth, even camera turns in games
           path x,y x,y [x,y ...] [--duration ms]         smooth timed cursor path
                      [--profile taper|taper-in|taper-out|constant] [--peak 0-1024]
                      [--pressure n]  with any pressure option (or x,y,pressure
