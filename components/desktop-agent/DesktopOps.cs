@@ -185,22 +185,29 @@ internal static class DesktopOps
     }
 
     // ---------------------------------------------------------------- screenshot
-    public sealed record ShotResult(string Path, long ElapsedMs, int Width, int Height, string Format);
+    /// <summary>Path is "" when the image was not saved; Data holds the encoded bytes
+    /// when the caller asked for them (inline responses, 1.7.1).</summary>
+    public sealed record ShotResult(string Path, long ElapsedMs, int Width, int Height, string Format, byte[]? Data = null);
 
     /// <summary>Capture a screen region. format: "png" | "jpg"; scale 0.1–1.0 shrinks the output.</summary>
     public static ShotResult CaptureScreenshot(int x, int y, int w, int h, string? outPath, string shotsDir,
-                                               string format = "png", int jpgQuality = 85, double scale = 1.0)
+                                               string format = "png", int jpgQuality = 85, double scale = 1.0,
+                                               bool save = true, bool wantData = false)
     {
         if (w <= 0 || h <= 0) throw new InvalidOperationException($"invalid capture size {w}x{h}");
         var sw = System.Diagnostics.Stopwatch.StartNew();
         bool jpg = string.Equals(format, "jpg", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(format, "jpeg", StringComparison.OrdinalIgnoreCase);
         string ext = jpg ? ".jpg" : ".png";
-        Directory.CreateDirectory(shotsDir);
-        string path = outPath ?? Path.Combine(shotsDir, $"shot-{DateTime.Now:yyyyMMdd-HHmmss-fff}{ext}");
-        if (outPath != null && Path.GetExtension(outPath).Length == 0) path = outPath + ext;
-        var dir = Path.GetDirectoryName(Path.GetFullPath(path));
-        if (dir != null) Directory.CreateDirectory(dir);
+        string path = "";
+        if (save)
+        {
+            Directory.CreateDirectory(shotsDir);
+            path = outPath ?? Path.Combine(shotsDir, $"shot-{DateTime.Now:yyyyMMdd-HHmmss-fff}{ext}");
+            if (outPath != null && Path.GetExtension(outPath).Length == 0) path = outPath + ext;
+            var dir = Path.GetDirectoryName(Path.GetFullPath(path));
+            if (dir != null) Directory.CreateDirectory(dir);
+        }
 
         using var full = new Bitmap(w, h, PixelFormat.Format32bppArgb);
         using (var g = Graphics.FromImage(full))
@@ -221,23 +228,28 @@ internal static class DesktopOps
             }
             toSave = scaled;
         }
+        byte[] bytes;
         try
         {
+            // Encode once into memory; the same bytes go to the file and/or the response.
+            using var ms = new MemoryStream();
             if (jpg)
             {
                 var codec = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
                 var encParams = new EncoderParameters(1);
                 encParams.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)jpgQuality);
-                toSave.Save(path, codec, encParams);
+                toSave.Save(ms, codec, encParams);
             }
             else
             {
-                toSave.Save(path, ImageFormat.Png);
+                toSave.Save(ms, ImageFormat.Png);
             }
+            bytes = ms.ToArray();
         }
         finally { scaled?.Dispose(); }
+        if (save) File.WriteAllBytes(path, bytes);
         sw.Stop();
-        return new ShotResult(path, sw.ElapsedMilliseconds, ow, oh, jpg ? "jpg" : "png");
+        return new ShotResult(path, sw.ElapsedMilliseconds, ow, oh, jpg ? "jpg" : "png", wantData || !save ? bytes : null);
     }
 
     public static (int x, int y, int w, int h) VirtualScreenRect() =>

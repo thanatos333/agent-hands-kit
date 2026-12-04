@@ -227,6 +227,8 @@ internal static class Program
                 if (p.Flag("format") is string f) req["format"] = f;
                 req["quality"] = p.FlagInt("quality", 85);
                 if (p.Flag("scale") is string sc) req["scale"] = double.Parse(sc, System.Globalization.CultureInfo.InvariantCulture);
+                if (p.Switch("inline")) req["inline"] = true;       // 1.7.1: Base64 image in data.image
+                if (p.Switch("save")) req["save"] = true;
                 if (p.Switch("changed")) req["changed"] = true;     // v1.5
                 if (p.Switch("reset")) req["reset"] = true;
                 if (p.Flag("tol") is string stol) req["tol"] = int.Parse(stol);
@@ -620,6 +622,37 @@ internal static class Program
                 if (p.Switch("dry-run")) req["dryRun"] = true;
                 if (p.Switch("no-receipt")) req["receipt"] = false;
                 if (p.Switch("quiet")) req["quiet"] = true;
+                if (p.Switch("inline")) req["inline"] = true;       // 1.7.1: receipt/failShot images inline
+                break;
+            }
+            case "step":
+            {
+                // 1.7.1: steps -> settle -> shot in one request
+                req["action"] = "step";
+                string? sjson = p.Flag("file") is string stf ? File.ReadAllText(stf) : p.Pos(0, "");
+                if (!string.IsNullOrWhiteSpace(sjson))
+                    req["steps"] = JsonNode.Parse(sjson) ?? throw new InvalidOperationException("step: invalid JSON steps");
+                var shotO = new JsonObject();
+                if (p.Flag("client") is string stc) shotO["client"] = stc;
+                if (p.Flag("window") is string stw) shotO["window"] = stw;
+                if (p.Flag("rect") is string str) shotO["rect"] = IntArr(str, 4, "--rect");
+                if (p.Flag("format") is string stfm) shotO["format"] = stfm;
+                if (p.Flag("quality") is string stq) shotO["quality"] = int.Parse(stq);
+                if (p.Flag("scale") is string stsc) shotO["scale"] = double.Parse(stsc, System.Globalization.CultureInfo.InvariantCulture);
+                if (p.Switch("save")) shotO["save"] = true;
+                if (p.Switch("no-inline")) { shotO["inline"] = false; shotO["save"] = true; }
+                if (shotO.Count > 0) req["shot"] = shotO;
+                if (p.Switch("no-settle")) req["settle"] = false;
+                else if (p.Flag("settle-ms") is string ssm) req["settle"] = new JsonObject { ["ms"] = int.Parse(ssm) };
+                else if (p.Flag("stable") != null || p.Flag("timeout") != null || p.Flag("settle-rect") != null)
+                {
+                    var so = new JsonObject();
+                    if (p.Flag("stable") is string sst) so["stableMs"] = int.Parse(sst);
+                    if (p.Flag("timeout") is string sto) so["timeoutMs"] = int.Parse(sto);
+                    if (p.Flag("settle-rect") is string ssr) so["rect"] = IntArr(ssr, 4, "--settle-rect");
+                    req["settle"] = so;
+                }
+                if (p.Switch("verbose")) req["verbose"] = true;
                 break;
             }
             case "wait-for":
@@ -713,6 +746,20 @@ internal static class Program
         {
             var node = JsonNode.Parse(raw);
             bool ok = node?["ok"]?.GetValue<bool>() ?? false;
+            // 1.7.1: --image-out p decodes the inline image client-side into a file
+            // and replaces the Base64 text with the path (keeps stdout small).
+            if (p.Flag("image-out") is string imgOut && node?["data"] is JsonObject dobj)
+            {
+                var holder = dobj["image"] != null ? dobj : dobj["shot"] as JsonObject;
+                if (holder?["image"]?.GetValue<string>() is string b64)
+                {
+                    string full = Path.GetFullPath(imgOut);
+                    if (Path.GetDirectoryName(full) is string od) Directory.CreateDirectory(od);
+                    File.WriteAllBytes(full, Convert.FromBase64String(b64));
+                    holder.Remove("image");
+                    holder["imageFile"] = full;
+                }
+            }
             Console.WriteLine(node?.ToJsonString(OutputOptions(p.Switch("compact"))));
             return ok ? 0 : 1;
         }
@@ -761,9 +808,19 @@ internal static class Program
                      with 'observed' and a small failShot image path.
           screenshot [--window <hwnd|title> | --client <process|title> | --rect x,y,w,h] [--out <path>]
                      [--format png|jpg] [--quality n] [--scale 0.5]
-                     [--changed [--reset] [--tol n] [--min-pixels n]]
+                     [--changed [--reset] [--tol n] [--min-pixels n]] [--inline [--save]] [--image-out p]
                      --changed (v1.5): only the box that changed since your last --changed
                      shot of the same scope; no change -> no image at all.
+                     --inline (1.7.1): the image comes back Base64 in data.image (+mime,
+                     imageBytes); no file unless --save. --image-out p writes it to p client-side.
+          step ['<json steps>' | --file f.json] [--client s | --window w | --rect x,y,w,h]
+                     [--settle-ms n | --stable ms --timeout ms [--settle-rect x,y,w,h] | --no-settle]
+                     [--format jpg|png] [--quality n] [--scale s] [--save | --no-inline] [--image-out p]
+                     (1.7.1) act -> settle -> capture in ONE request. Steps = sequence steps
+                     (optional). Default settle: still for 200 ms, give up after 1000 ms
+                     (not an error: settle.stable=false). Default shot: whole screen,
+                     JPEG q80 at scale 0.5, inline Base64 in data.shot.image. For games
+                     (always moving) use --settle-ms n or a static HUD --settle-rect.
           snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff] [--full]
                      UIA tree pruned to interactive elements, compact fields, stable IDs.
                      --diff returns only added/changed/removed vs the previous snapshot.
@@ -797,7 +854,7 @@ internal static class Program
           hold <key> <ms>                                precise key hold (server-side timer)
           raw <json events> | raw --file f.json          raw SendInput events;
                      mouse events accept pixel "x"/"y" as well as normalized "dx"/"dy"
-          sequence <json steps> | sequence --file f.json [--dry-run] [--no-receipt]
+          sequence <json steps> | sequence --file f.json [--dry-run] [--no-receipt] [--inline]
                      timed batch executed server-side;
                      step = {"do":"hold","key":"w","ms":800,"delay":100}
                      conditions (precond/expect) accept pixel / regionDominant keys;
@@ -809,6 +866,7 @@ internal static class Program
                      (OCR, textRect) / not; a step may carry "settle": ms (wait until
                      the screen is still); --quiet returns only {ok,executed,totalMs}
                      on success; a failure returns code + failShot (small image path).
+                     --inline (1.7.1): receipt.image (JPEG) and failShotImage come back Base64.
           --- reflexes (v1.6/1.7): react in milliseconds while the model is still thinking ---
           Start with: capabilities --task "<what to react to>"; every detector response
           carries "state" and a literal "next" command (v1.7).

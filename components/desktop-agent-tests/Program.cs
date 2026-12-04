@@ -1,5 +1,6 @@
 // Offline unit tests for desktop-agent pure logic. Prints PASS/FAIL per check; last line UNITTESTS_OK | UNITTESTS_FAILED n.
 using DesktopAgent;
+using System.Text.Json.Nodes;
 
 int failed = 0, passed = 0;
 void Check(string name, bool cond, string info = "")
@@ -64,6 +65,71 @@ string Show((int dx, int dy)[] p) => string.Join(" ", p.Select(q => $"{q.dx},{q.
     Check("validate total at the limit ok", RelMove.Validate(11, 1000) == null);
     Check("validate total over the limit rejected", RelMove.Validate(12, 1000)?.Contains("ms") == true);
     Check("validate steps=1 ignores the interval budget", RelMove.Validate(1, 1000) == null);
+}
+
+// --- StepSpec.Parse (1.7.1 "step" options)
+{
+    JsonObject J(string json) => (JsonObject)JsonNode.Parse(json)!;
+    var (st, sh, err) = StepSpec.Parse(J("{}"));
+    Check("step defaults parse", err == null && st != null && sh != null, err ?? "");
+    Check("step default shot = jpg q80 scale 0.5 inline, not saved, full screen",
+        sh!.Format == "jpg" && sh.Quality == 80 && sh.Scale == 0.5 && sh.Inline && !sh.Save && sh.Rect == null && sh.Client == null && sh.Window == null);
+    Check("step default settle = stable 200/1000 on the shot region",
+        st!.Mode == SettleSpec.Stable && st.StableMs == 200 && st.TimeoutMs == 1000 && st.Rect == null);
+
+    (st, _, err) = StepSpec.Parse(J("{\"settle\":false}"));
+    Check("settle false = none", err == null && st!.Mode == SettleSpec.None);
+    (st, _, err) = StepSpec.Parse(J("{\"settle\":true}"));
+    Check("settle true = default stable", err == null && st!.Mode == SettleSpec.Stable && st.StableMs == 200);
+    (st, _, err) = StepSpec.Parse(J("{\"settle\":150}"));
+    Check("settle number = fixed ms", err == null && st!.Mode == SettleSpec.Fixed && st.Ms == 150);
+    (st, _, err) = StepSpec.Parse(J("{\"settle\":{\"ms\":0}}"));
+    Check("settle {ms:0} = fixed 0", err == null && st!.Mode == SettleSpec.Fixed && st.Ms == 0);
+    (st, _, err) = StepSpec.Parse(J("{\"settle\":{\"stableMs\":100,\"timeoutMs\":500,\"rect\":[1,2,30,40]}}"));
+    Check("settle stable object with rect", err == null && st!.Mode == SettleSpec.Stable && st.StableMs == 100 && st.TimeoutMs == 500 && st.Rect!.SequenceEqual(new[] { 1, 2, 30, 40 }), err ?? "");
+    (st, _, err) = StepSpec.Parse(J("{\"settle\":{\"rect\":\"5,6,7,8\"}}"));
+    Check("settle rect as string, default times", err == null && st!.Rect!.SequenceEqual(new[] { 5, 6, 7, 8 }) && st.StableMs == 200, err ?? "");
+
+    string? E(string json) => StepSpec.Parse(J(json)).error;
+    Check("settle fixed over 10000 rejected", E("{\"settle\":10001}")?.Contains("0-10000") == true);
+    Check("settle fixed negative rejected", E("{\"settle\":{\"ms\":-1}}")?.Contains("settle.ms") == true);
+    Check("settle ms + stableMs together rejected", E("{\"settle\":{\"ms\":50,\"stableMs\":100}}") != null);
+    Check("settle stableMs below 50 rejected", E("{\"settle\":{\"stableMs\":10}}")?.Contains("stableMs") == true);
+    Check("settle timeoutMs over 30000 rejected", E("{\"settle\":{\"timeoutMs\":40000}}")?.Contains("timeoutMs") == true);
+    Check("settle string rejected", E("{\"settle\":\"soon\"}") != null);
+    Check("settle two regions rejected", E("{\"settle\":{\"rect\":[0,0,5,5],\"client\":\"x\"}}")?.Contains("only one") == true);
+
+    (_, sh, err) = StepSpec.Parse(J("{\"shot\":{\"client\":\"Notepad\",\"format\":\"PNG\",\"quality\":95,\"scale\":1,\"save\":true}}"));
+    Check("shot options parse", err == null && sh!.Client == "Notepad" && sh.Format == "png" && sh.Quality == 95 && sh.Scale == 1 && sh.Inline && sh.Save, err ?? "");
+    (_, sh, err) = StepSpec.Parse(J("{\"shot\":{\"format\":\"jpeg\",\"inline\":false}}"));
+    Check("shot inline false implies save, jpeg = jpg", err == null && !sh!.Inline && sh.Save && sh.Format == "jpg");
+    (_, sh, err) = StepSpec.Parse(J("{\"shot\":{\"rect\":[10,20,300,200]}}"));
+    Check("shot rect array", err == null && sh!.Rect!.SequenceEqual(new[] { 10, 20, 300, 200 }));
+    (_, sh, err) = StepSpec.Parse(J("{\"shot\":{\"window\":12345}}"));
+    Check("shot window as hwnd number", err == null && sh!.Window == "12345", err ?? "");
+    Check("shot scale 0 rejected", E("{\"shot\":{\"scale\":0}}")?.Contains("scale") == true);
+    Check("shot scale over 1 rejected", E("{\"shot\":{\"scale\":1.5}}")?.Contains("scale") == true);
+    Check("shot quality 0 rejected", E("{\"shot\":{\"quality\":0}}")?.Contains("quality") == true);
+    Check("shot quality 101 rejected", E("{\"shot\":{\"quality\":101}}")?.Contains("quality") == true);
+    Check("shot format gif rejected", E("{\"shot\":{\"format\":\"gif\"}}")?.Contains("format") == true);
+    Check("shot rect with 3 numbers rejected", E("{\"shot\":{\"rect\":[1,2,3]}}")?.Contains("rect") == true);
+    Check("shot rect zero width rejected", E("{\"shot\":{\"rect\":\"0,0,0,10\"}}")?.Contains("rect") == true);
+    Check("shot inline false + save false rejected", E("{\"shot\":{\"inline\":false,\"save\":false}}")?.Contains("nothing") == true);
+    Check("shot not an object rejected", E("{\"shot\":\"full\"}") != null);
+    Check("shot rect + client rejected", E("{\"shot\":{\"rect\":[0,0,5,5],\"client\":\"x\"}}")?.Contains("only one") == true);
+}
+
+// --- InlineImage
+{
+    var o = new JsonObject();
+    var data = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3 };
+    InlineImage.AddTo(o, data, "jpg");
+    Check("inline image fields", o["mime"]!.GetValue<string>() == "image/jpeg" && o["imageBytes"]!.GetValue<int>() == 7
+        && Convert.FromBase64String(o["image"]!.GetValue<string>()).SequenceEqual(data));
+    var o2 = new JsonObject();
+    InlineImage.AddTo(o2, data, "png", "failShotImage");
+    Check("inline image with prefix", o2["failShotImageMime"]!.GetValue<string>() == "image/png" && o2["failShotImageBytes"]!.GetValue<int>() == 7 && o2["failShotImage"] != null);
+    Check("mime jpeg alias", InlineImage.Mime("jpeg") == "image/jpeg" && InlineImage.Mime("png") == "image/png");
 }
 
 Console.WriteLine($"{passed} passed, {failed} failed");

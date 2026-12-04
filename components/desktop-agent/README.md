@@ -82,7 +82,7 @@ task needs. The tables below are generated from the same data (`check-docs.ps1` 
 | `monitors` | screen layout and DPI |  | 1.0 |
 | `windows [--process name] [--title text]` | list windows with hwnd, process, window rect and client rect |  | 1.0 |
 | `look [--window w] [--rect x,y,w,h] [--ocr [--lang ja]]` | text-first observation of what is on screen, before any screenshot |  | 1.5 |
-| `screenshot [--window w] [--rect x,y,w,h] [--out p] [--format png\|jpg] [--scale s] [--changed]` | look at pixels; --changed returns only what changed |  | 1.0 |
+| `screenshot [--window w \| --client w \| --rect x,y,w,h] [--out p] [--format png\|jpg] [--scale s] [--changed] [--inline [--save]] [--image-out p]` | look at pixels; --changed returns only what changed; --inline returns the image as Base64 (1.7.1) |  | 1.0 |
 | `snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff]` | UIA controls of a normal app (clickable element ids) |  | 1.0 |
 | `pixel x y` | color of one screen point |  | 1.0 |
 | `histogram [--rect x,y,w,h \| --window w] [--top n]` | dominant colors of a region (state check, key color for a detector) |  | 1.4 |
@@ -99,7 +99,8 @@ task needs. The tables below are generated from the same data (`check-docs.ps1` 
 | `hold <key> <ms>` | hold a key for an exact time (blocks until done) | lease hwnd | 1.0 |
 | `move x y \| move dx dy --rel [--steps n] [--interval-ms ms]` | move the cursor to a screen point; --rel sends a raw relative delta (game camera look, works with a hidden cursor); --steps n (1.7.1) splits it into n parts sent --interval-ms apart (default 10; n<=1000, total<=10 s) for smooth, even turns | lease hwnd | 1.0 |
 | `raw '<json events>' \| raw --file f.json` | low-level SendInput events when no command fits, e.g. holding a mouse button: {"kind":"mouse","flags":f,"dx":n,"dy":n,"data":n} with MOUSEEVENTF bits (1 move relative, 2/4 left down/up, 8/16 right down/up, 0x800 wheel by data, 0x8000 absolute: pixel "x"/"y" are converted); {"kind":"key","vk":n\|"scan":n,"flags":n,"down":true\|false} | lease hwnd | 1.0 |
-| `sequence <json> \| sequence --file f [--dry-run]` | a timed batch of steps with checks, executed server-side | lease hwnd | 1.0 |
+| `sequence <json> \| sequence --file f [--dry-run] [--quiet] [--inline]` | a timed batch of steps with checks, executed server-side | lease hwnd | 1.0 |
+| `step ['<json steps>' \| --file f] [--client w \| --window w \| --rect x,y,w,h] [--settle-ms n \| --stable ms --timeout ms \| --no-settle] [--scale s] [--image-out p]` | act, settle, capture in ONE request: the low-latency loop for remote/game control (inline JPEG) | lease hwnd | 1.7.1 |
 | `plan '<json steps>' [--cancel]` | asynchronous timed keys (returns at once); a newer plan or a firing watch supersedes it | lease hwnd | 1.6 |
 | `release-all [--clear-watches]` | release every key a plan holds (and disarm watches) | lease | 1.6 |
 | `watch '<json array>' \| watch --file f [--add] [--interval ms] \| watch clear` | react in milliseconds when a detector fires: press keys, shadow-trial a detector, check an expected outcome ("expect":{"det":d,"withinMs":2000,"minScore":0.5 if d is not calibrated yet}); "edge":true fires once per appearance (default for shadow) | lease | 1.6 |
@@ -157,6 +158,47 @@ Warnings (`warnings[]` in successful responses, each with `message` and `next`) 
 <!-- /generated:warnings -->
 
 The error codes are in [AGENTS.md, section 5](../../AGENTS.md#5-error-codes-desktop-agent).
+
+### v1.7.1 (2026-12-04) — act and look in one round trip (low-latency stage 1)
+
+A remote caller (another machine over an SSH tunnel, say) used to need three exchanges per control cycle:
+`sequence` → `wait-stable` → `screenshot` → then fetch the image file. 1.7.1 folds that into one request and
+returns the image in the response.
+
+- `screenshot --inline` returns the image as Base64 in `data.image` (with `mime` and `imageBytes`), no file
+  unless `--save`. Over the HTTP API: `{"action":"screenshot","inline":true,"format":"jpg","scale":0.5}`.
+- `sequence --inline` adds the receipt (as JPEG q80) in `receipt.image` and, on failure, `failShotImage`.
+- **`step`** = optional sequence steps → settle → capture, in one request:
+
+  ```json
+  {"action":"step",
+   "steps":[{"do":"hold","key":"w","ms":400}],
+   "settle":{"ms":120},
+   "shot":{"client":"GenshinImpact","scale":0.5,"quality":80}}
+  ```
+
+  - `settle`: omitted = wait until the shot region is still for 200 ms, give up after 1000 ms;
+    `false` = none; a number or `{"ms":n}` = fixed wait (0–10000); `{"stableMs","timeoutMs"[,"rect"|"client"|"window"]}`
+    = wait for stillness of that region. A stillness timeout is **not** an error: the shot is taken anyway and
+    `settle.stable` is `false`.
+  - `shot`: `rect` / `client` / `window` (default: whole virtual screen), `format` (jpg), `quality` (80),
+    `scale` (0.5), `inline` (true), `save` (false unless inline is false). Bad values give `BAD_ARGUMENT`
+    (nothing is silently clamped).
+  - Response: `sequence` (`{executed,totalMs}`, the full report with `verbose:true` or on failure),
+    `settle`, `shot` (`scope`, `x`, `y`, `srcWidth`, `srcHeight`, `width`, `height`, `captureMs`, `image`, `mime`,
+    `imageBytes`), `totalMs`. A failed step puts `error`/`code`/`failedAt` at the top, skips the settle and still
+    captures, so you see the state the failure left.
+  - `step` is an input action: it takes the focus lease and honours `--hwnd` like `sequence`.
+  - CLI: `desktop-agent step '[{"do":"key","keys":"esc"}]' --client Notepad --settle-ms 100 --image-out f.jpg`
+    (`--image-out` decodes the image client-side and puts `imageFile` in its place).
+- **Games:** a game scene never holds still (the exact-hash stillness check sees every frame change), so the default
+  settle will always time out (1 s wasted). Use a fixed `settle {"ms":n}` or a stillness `rect` on a static HUD part.
+- Inline images over 8 MiB are saved to a file instead and the response carries `path` and a `warning`. A
+  half-scale JPEG of a 2560×1440 screen is about 50–150 KB (Base64 adds a third).
+- **Pitfall (SSH tunnel):** when the token is read over SSH (`ssh host type token.txt`), the line ends in CR. A CR
+  inside the `X-Token` header makes Windows http.sys reject the request with **400 before it reaches the agent**
+  (nothing in the agent log). Strip it: `TOKEN=$(ssh host type ...token.txt | tr -d '
+')`.
 
 ### v1.7 (2026-12-03) — a new agent can build its own reflexes
 

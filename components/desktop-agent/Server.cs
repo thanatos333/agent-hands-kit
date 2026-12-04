@@ -47,7 +47,7 @@ internal static class Server
     private static readonly HashSet<string> InputActions = new(StringComparer.Ordinal)
     {
         "click", "drag", "scroll", "move", "path", "key", "keydown", "keyup", "hold",
-        "raw", "sequence", "type", "setvalue", "scrollintoview", "paste", "focus", "launch",
+        "raw", "sequence", "step", "type", "setvalue", "scrollintoview", "paste", "focus", "launch",
         "pen-down", "pen-move", "pen-up", "pen-stroke", "close",
         "plan", "watch", "release-all",   // v1.6: watches press keys later, so arming one is input too
     };
@@ -57,7 +57,7 @@ internal static class Server
     private static readonly HashSet<string> HwndBindActions = new(StringComparer.Ordinal)
     {
         "click", "drag", "scroll", "move", "path", "key", "keydown", "keyup", "hold",
-        "raw", "sequence", "type", "setvalue", "scrollintoview", "paste",
+        "raw", "sequence", "step", "type", "setvalue", "scrollintoview", "paste",
         "pen-down", "pen-move", "pen-up", "pen-stroke", "plan",
     };
 
@@ -455,6 +455,69 @@ internal static class Server
         return DesktopOps.VirtualScreenRect();
     }
 
+    /// <summary>Capture region of screenshot/step with its scope label:
+    /// "rect" [x,y,w,h], "client", "window", else the whole virtual screen.</summary>
+    private static (int X, int Y, int W, int H, string Scope) ResolveShotRegion(JsonObject req)
+    {
+        if (req["rect"] is JsonArray ra)
+            return (ra[0]!.GetValue<int>(), ra[1]!.GetValue<int>(), ra[2]!.GetValue<int>(), ra[3]!.GetValue<int>(), "rect");
+        if (Opt(req, "client") is string csel)
+        {   // v1.7: client area only, so image pixels = client coordinates (what --anchor rects use)
+            var r = Anchor.Require(csel);
+            return (r.X, r.Y, r.W, r.H, "client:" + r.Hwnd);
+        }
+        if (Opt(req, "window") is string sel)
+        {
+            var win = DesktopOps.ResolveWindow(sel);
+            if (win.Minimized) throw new InvalidOperationException($"window '{win.Title}' is minimized; focus it first");
+            return (win.X, win.Y, win.Width, win.Height, "window:" + win.Title);
+        }
+        var (vx, vy, vw, vh) = DesktopOps.VirtualScreenRect();
+        return (vx, vy, vw, vh, "full");
+    }
+
+    /// <summary>Waits until the region's exact hash has not changed for stableMs.
+    /// Returns stable=false at the timeout instead of throwing (callers decide).</summary>
+    private static (bool Stable, long WaitedMs, int Changes) WaitStableCore(int x, int y, int w, int h, int stableMs, int timeoutMs)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        ulong last = RegionHash(x, y, w, h); long lastChange = 0; int changes = 0;
+        while (sw.ElapsedMilliseconds - lastChange < stableMs)
+        {
+            if (sw.ElapsedMilliseconds > timeoutMs) return (false, sw.ElapsedMilliseconds, changes);
+            Thread.Sleep(50);
+            ulong h2 = RegionHash(x, y, w, h);
+            if (h2 != last) { last = h2; lastChange = sw.ElapsedMilliseconds; changes++; }
+        }
+        return (true, sw.ElapsedMilliseconds, changes);
+    }
+
+    /// <summary>Puts an encoded image into a response: inline (Base64) when asked
+    /// and small enough, otherwise as a saved file path (with a warning when an
+    /// inline request had to fall back to a file).</summary>
+    private static void AttachImage(JsonObject o, DesktopOps.ShotResult shot, bool inline, string ext)
+    {
+        if (shot.Path.Length > 0) o["path"] = shot.Path;
+        byte[]? data = shot.Data;
+        if (data == null && shot.Path.Length > 0 && (inline)) data = File.ReadAllBytes(shot.Path);
+        if (data != null) o["bytes"] = data.Length;
+        else if (shot.Path.Length > 0) o["bytes"] = new FileInfo(shot.Path).Length;
+        if (!inline || data == null) return;
+        if (data.Length > InlineImage.MaxBytes)
+        {
+            if (shot.Path.Length == 0)
+            {
+                string p = Path.Combine(ShotsDir, $"shot-{DateTime.Now:yyyyMMdd-HHmmss-fff}.{ext}");
+                Directory.CreateDirectory(ShotsDir);
+                File.WriteAllBytes(p, data);
+                o["path"] = p;
+            }
+            o["warning"] = $"image is {data.Length} bytes, over the inline limit of {InlineImage.MaxBytes}; saved to 'path' instead (use a smaller scale or jpg)";
+            return;
+        }
+        InlineImage.AddTo(o, data, shot.Format);
+    }
+
     private static JsonNode DispatchDesktop(string action, JsonObject req)
     {
         switch (action)
@@ -604,19 +667,12 @@ internal static class Server
                 var (wx, wy, ww, wh) = ResolveRegion(req);
                 int stableMs = Math.Clamp(OptInt(req, "stableMs", 300), 50, 10000);
                 int timeoutMs = Math.Clamp(OptInt(req, "timeoutMs", 5000), 100, 30000);
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                ulong last = RegionHash(wx, wy, ww, wh); long lastChange = 0; int changes = 0;
-                while (sw.ElapsedMilliseconds - lastChange < stableMs)
-                {
-                    if (sw.ElapsedMilliseconds > timeoutMs)
-                        throw new AgentError("WAIT_TIMEOUT", $"region {wx},{wy},{ww},{wh} kept changing for {timeoutMs} ms ({changes} changes)",
-                            "something is animating there (cursor caret, video, progress); pick a smaller region or a longer --timeout",
-                            new JsonObject { ["changes"] = changes, ["waitedMs"] = sw.ElapsedMilliseconds });
-                    Thread.Sleep(50);
-                    ulong h2 = RegionHash(wx, wy, ww, wh);
-                    if (h2 != last) { last = h2; lastChange = sw.ElapsedMilliseconds; changes++; }
-                }
-                return new JsonObject { ["stable"] = true, ["waitedMs"] = sw.ElapsedMilliseconds, ["changes"] = changes,
+                var (stable, waitedMs, changes) = WaitStableCore(wx, wy, ww, wh, stableMs, timeoutMs);
+                if (!stable)
+                    throw new AgentError("WAIT_TIMEOUT", $"region {wx},{wy},{ww},{wh} kept changing for {timeoutMs} ms ({changes} changes)",
+                        "something is animating there (cursor caret, video, progress); pick a smaller region or a longer --timeout",
+                        new JsonObject { ["changes"] = changes, ["waitedMs"] = waitedMs });
+                return new JsonObject { ["stable"] = true, ["waitedMs"] = waitedMs, ["changes"] = changes,
                                         ["x"] = wx, ["y"] = wy, ["width"] = ww, ["height"] = wh };
             }
             case "wait-for":
@@ -733,31 +789,12 @@ internal static class Server
             case "screenshot":
             {
                 EnsureUnlocked(action);
-                int x, y, w, h;
-                string scope;
-                if (req["rect"] is JsonArray ra)
-                {
-                    x = ra[0]!.GetValue<int>(); y = ra[1]!.GetValue<int>(); w = ra[2]!.GetValue<int>(); h = ra[3]!.GetValue<int>();
-                    scope = "rect";
-                }
-                else if (Opt(req, "client") is string csel)
-                {   // v1.7: client area only, so image pixels = client coordinates (what --anchor rects use)
-                    var r = Anchor.Require(csel);
-                    x = r.X; y = r.Y; w = r.W; h = r.H;
-                    scope = "client:" + r.Hwnd;
-                }
-                else if (Opt(req, "window") is string sel)
-                {
-                    var win = DesktopOps.ResolveWindow(sel);
-                    if (win.Minimized) throw new InvalidOperationException($"window '{win.Title}' is minimized; focus it first");
-                    x = win.X; y = win.Y; w = win.Width; h = win.Height;
-                    scope = "window:" + win.Title;
-                }
-                else
-                {
-                    (x, y, w, h) = DesktopOps.VirtualScreenRect();
-                    scope = "full";
-                }
+                var (x, y, w, h, scope) = ResolveShotRegion(req);
+                // 1.7.1: inline=true returns the image as Base64 in data.image
+                // (no file unless save=true), so a remote caller needs no second fetch.
+                bool inline = OptBool(req, "inline", false);
+                bool save = OptBool(req, "save", !inline);
+                if (!inline && !save) throw new AgentError("BAD_ARGUMENT", "inline=false and save=false: nothing would be returned", "drop save=false, or add inline=true");
                 string format = Opt(req, "format") ?? "png";
                 int quality = OptInt(req, "quality", 85);
                 double scale = req["scale"] != null ? req["scale"]!.GetValue<double>() : 1.0;
@@ -782,7 +819,7 @@ internal static class Server
                     var crop = new System.Drawing.Rectangle(ch.X - x - pad, ch.Y - y - pad, ch.W + 2 * pad, ch.H + 2 * pad);
                     var cshot = ObserveOps.Save(cur, crop, ShotsDir, ch.Baseline ? "shot" : "changed", format is "jpg" or "jpeg" ? "jpg" : "png", quality, scale);
                     crop.Intersect(new System.Drawing.Rectangle(0, 0, w, h));
-                    res["path"] = cshot.Path;
+                    AttachImage(res, cshot, inline, cshot.Format);
                     res["x"] = x + crop.X; res["y"] = y + crop.Y;
                     res["srcWidth"] = crop.Width; res["srcHeight"] = crop.Height;
                     res["width"] = cshot.Width; res["height"] = cshot.Height;
@@ -794,15 +831,16 @@ internal static class Server
                     }
                     return res;
                 }
-                var shot =DesktopOps.CaptureScreenshot(x, y, w, h, Opt(req, "out"), ShotsDir, format, quality, scale);
-                return new JsonObject
+                var shot = DesktopOps.CaptureScreenshot(x, y, w, h, Opt(req, "out"), ShotsDir, format, quality, scale, save, inline);
+                var sres = new JsonObject
                 {
-                    ["path"] = shot.Path, ["scope"] = scope, ["x"] = x, ["y"] = y,
+                    ["scope"] = scope, ["x"] = x, ["y"] = y,
                     ["srcWidth"] = w, ["srcHeight"] = h,
                     ["width"] = shot.Width, ["height"] = shot.Height,
                     ["format"] = shot.Format, ["captureMs"] = shot.ElapsedMs,
-                    ["bytes"] = new FileInfo(shot.Path).Length,
                 };
+                AttachImage(sres, shot, inline, shot.Format);
+                return sres;
             }
             case "snapshot":
             {
@@ -1089,7 +1127,7 @@ internal static class Server
                 long guardHwnd = req["guardHwnd"] != null ? req["guardHwnd"]!.GetValue<long>()
                     : req["hwnd"] != null ? req["hwnd"]!.GetValue<long>() : 0;
                 bool receipt = OptBool(req, "receipt", true);
-                var seqRes = RunSequence(steps, dryRun, guardHwnd, receipt);
+                var seqRes = RunSequence(steps, dryRun, guardHwnd, receipt, OptBool(req, "inline", false));
                 // v1.5: "quiet" = on success return only the totals (no per-step
                 // report, no receipt image path): the cheapest possible "it worked".
                 if (OptBool(req, "quiet", false) && seqRes["error"] == null)
@@ -1098,6 +1136,79 @@ internal static class Server
                     return lean;
                 }
                 return seqRes;
+            }
+            case "step":
+            {
+                // 1.7.1: act -> settle -> capture in ONE request (low-latency loop
+                // for remote callers): optional sequence steps, then a fixed wait or
+                // a wait-for-stillness, then a (by default inline JPEG) screenshot.
+                EnsureUnlocked(action);
+                var (settle, spec, perr) = StepSpec.Parse(req);
+                if (perr != null || settle == null || spec == null)
+                    throw new AgentError("BAD_ARGUMENT", perr ?? "bad step options", "capabilities --command step (usage)");
+                var total = System.Diagnostics.Stopwatch.StartNew();
+                var res = new JsonObject();
+                bool failed = false;
+                if (req["steps"] is JsonNode stn)
+                {
+                    if (stn is not JsonArray steps) throw new AgentError("BAD_ARGUMENT", "step: 'steps' must be an array of sequence steps", "e.g. [{\"do\":\"key\",\"keys\":\"w\"}]");
+                    if (steps.Count > 0)
+                    {
+                        long guardHwnd = req["guardHwnd"] != null ? req["guardHwnd"]!.GetValue<long>()
+                            : req["hwnd"] != null ? req["hwnd"]!.GetValue<long>() : 0;
+                        var seqRes = RunSequence(steps, false, guardHwnd, false, false);
+                        if (seqRes["error"] != null)
+                        {
+                            failed = true;
+                            res["error"] = seqRes["error"]!.DeepClone();
+                            res["code"] = seqRes["code"]?.DeepClone();
+                            res["failedAt"] = seqRes["failedAt"]?.DeepClone();
+                            res["sequence"] = seqRes;
+                        }
+                        else if (OptBool(req, "verbose", false)) res["sequence"] = seqRes;
+                        else res["sequence"] = new JsonObject { ["executed"] = seqRes["executed"]!.DeepClone(), ["totalMs"] = seqRes["totalMs"]!.DeepClone() };
+                    }
+                }
+                // The shot region (resolved now: the steps may have moved the window).
+                var shotReq = new JsonObject();
+                if (spec.Rect != null) shotReq["rect"] = new JsonArray(spec.Rect[0], spec.Rect[1], spec.Rect[2], spec.Rect[3]);
+                if (spec.Client != null) shotReq["client"] = spec.Client;
+                if (spec.Window != null) shotReq["window"] = spec.Window;
+                var (x, y, w, h, scope) = ResolveShotRegion(shotReq);
+                // Settle (skipped after a failed step: show the state as it is).
+                var sres = new JsonObject { ["mode"] = failed ? "skipped" : settle.Mode };
+                if (!failed && settle.Mode == SettleSpec.Fixed)
+                {
+                    if (settle.Ms > 0) DesktopOps.PreciseWait(settle.Ms);
+                    sres["ms"] = settle.Ms;
+                }
+                else if (!failed && settle.Mode == SettleSpec.Stable)
+                {
+                    int sx = x, sy = y, swd = w, sh = h;
+                    if (settle.Rect != null || settle.Client != null || settle.Window != null)
+                    {
+                        var rreq = new JsonObject();
+                        if (settle.Rect != null) rreq["rect"] = new JsonArray(settle.Rect[0], settle.Rect[1], settle.Rect[2], settle.Rect[3]);
+                        if (settle.Client != null) rreq["client"] = settle.Client;
+                        if (settle.Window != null) rreq["window"] = settle.Window;
+                        (sx, sy, swd, sh, _) = ResolveShotRegion(rreq);
+                    }
+                    var (stable, waited, changes) = WaitStableCore(sx, sy, swd, sh, settle.StableMs, settle.TimeoutMs);
+                    // Not an error: an animated scene never holds still; report it and shoot anyway.
+                    sres["stable"] = stable; sres["waitedMs"] = waited; sres["changes"] = changes;
+                    if (!stable) sres["note"] = $"region kept changing for {settle.TimeoutMs} ms; captured anyway (for games use settle {{\"ms\":n}} or a static HUD rect)";
+                }
+                res["settle"] = sres;
+                var shot = DesktopOps.CaptureScreenshot(x, y, w, h, null, ShotsDir, spec.Format, spec.Quality, spec.Scale, spec.Save, spec.Inline);
+                var shotObj = new JsonObject
+                {
+                    ["scope"] = scope, ["x"] = x, ["y"] = y, ["srcWidth"] = w, ["srcHeight"] = h,
+                    ["width"] = shot.Width, ["height"] = shot.Height, ["format"] = shot.Format, ["captureMs"] = shot.ElapsedMs,
+                };
+                AttachImage(shotObj, shot, spec.Inline, shot.Format);
+                res["shot"] = shotObj;
+                res["totalMs"] = total.ElapsedMilliseconds;
+                return res;
             }
             case "type":
             {
@@ -1636,7 +1747,7 @@ internal static class Server
     /// Options on the sequence request: "dryRun" (trace geometry, press
     /// nothing), "guardHwnd" (abort if that window loses the foreground),
     /// "receipt" (default true: attach a cropped screenshot of the drawn area).</summary>
-    private static JsonObject RunSequence(JsonArray steps, bool dryRun, long guardHwnd, bool wantReceipt)
+    private static JsonObject RunSequence(JsonArray steps, bool dryRun, long guardHwnd, bool wantReceipt, bool inline)
     {
         var report = new JsonArray();
         var total = System.Diagnostics.Stopwatch.StartNew();
@@ -1668,7 +1779,7 @@ internal static class Server
                 {
                     if (guardHwnd != 0 && NativeMethods.GetForegroundWindow().ToInt64() != guardHwnd)
                         throw new InvalidOperationException($"foreground stolen: bound hwnd {guardHwnd} is no longer in front; sequence aborted before step {i} ('{doAction}')");
-                    if (doAction is "sequence" or "stop-server" or "ping" or "status")
+                    if (doAction is "sequence" or "step" or "stop-server" or "ping" or "status")
                         throw new InvalidOperationException($"action '{doAction}' is not allowed inside a sequence");
                     if (doAction == "checkpoint")
                     {
@@ -1771,7 +1882,13 @@ internal static class Server
             // v1.5: images only on failure -- a small evidence crop of where the
             // check looked (or the foreground window), so the caller can see what
             // went wrong without a separate full-screen round trip.
-            if (!dryRun && ObserveOps.FailShot(ShotsDir, failedRect) is string fp) result["failShot"] = fp;
+            if (!dryRun && ObserveOps.FailShot(ShotsDir, failedRect) is string fp)
+            {
+                result["failShot"] = fp;
+                if (inline)   // 1.7.1: the evidence image itself, Base64 (small half-scale JPG)
+                    try { var fb = File.ReadAllBytes(fp); if (fb.Length <= InlineImage.MaxBytes) InlineImage.AddTo(result, fb, "jpg", "failShotImage"); }
+                    catch { /* evidence is best effort */ }
+            }
         }
         // Receipt: a tight crop around everything the sequence touched, so the
         // caller can verify the outcome without a full screenshot round trip.
@@ -1784,12 +1901,17 @@ internal static class Server
                 int ex2 = Math.Min(vx + vw, receiptPts.Max(p => p.X) + pad), ey2 = Math.Min(vy + vh, receiptPts.Max(p => p.Y) + pad);
                 if (ex2 - bx >= 4 && ey2 - by >= 4)
                 {
-                    var shot = DesktopOps.CaptureScreenshot(bx, by, ex2 - bx, ey2 - by, null, ShotsDir);
-                    result["receipt"] = new JsonObject
+                    // inline (1.7.1): JPEG q80 instead of PNG, still saved, bytes in the response
+                    var shot = inline
+                        ? DesktopOps.CaptureScreenshot(bx, by, ex2 - bx, ey2 - by, null, ShotsDir, "jpg", 80, 1.0, true, true)
+                        : DesktopOps.CaptureScreenshot(bx, by, ex2 - bx, ey2 - by, null, ShotsDir);
+                    var rc = new JsonObject
                     {
                         ["path"] = shot.Path, ["x"] = bx, ["y"] = by,
                         ["width"] = ex2 - bx, ["height"] = ey2 - by,
                     };
+                    if (inline && shot.Data is byte[] rb && rb.Length <= InlineImage.MaxBytes) InlineImage.AddTo(rc, rb, shot.Format);
+                    result["receipt"] = rc;
                 }
             }
             catch { /* a receipt must never fail the sequence */ }
