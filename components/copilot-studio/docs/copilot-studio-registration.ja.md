@@ -60,6 +60,31 @@ desktop-agent.exe serve（常駐サーバー、タスク AronaDesktopAgent）…
 5. 操作を許可するアプリを `desktop-mcp.config.json` の `allowProcesses`（プロセス名）と `apps`（open_app の名前）に
    追加します。許可していないアプリへの入力はすべて拒否されます。変更後は `start-gateway.ps1 -Restart`。
 
+### Funnel の向き先ガード（`-ForceFunnel`）
+
+`setup.ps1` は、この PC の Tailscale Funnel / Serve がすでに **別のローカルポート** を向いている場合、
+向き先を **書き換えずに停止** します（最終行 `SETUP_FAILED`、終了コード 1）。
+
+- 判定は 2 回行われます。
+  - **事前チェック**: 何も入れる前（バックアップ・コピー・タスク登録より前）。Tailscale が導入済みでサインイン済み
+    （状態 Running）のときに行います。ここで止まった場合、PC には何も変更が加わっていません。
+  - **公開ステップ（9/9）**: `tailscale up` の後、Funnel を設定する直前にもう一度行います。
+- Funnel の **状態が読み取れない場合**（`tailscale funnel status` が失敗する場合）も、「未設定」とはみなさず、
+  書き換えに進まずに止まります。
+- 同じポート（既定 8765）を向いている場合や、Funnel が未設定の場合はそのまま進みます。
+- 既存の向き先を置き換えてよいときだけ、`-ForceFunnel` を付けて再実行します
+  （既存の Serve / Funnel 設定を `tailscale funnel reset` で消してから、`-Port` のポートに向け直します）。
+
+```powershell
+tailscale funnel status          # まず現在の向き先を確認する
+setup.cmd -ForceFunnel           # 置き換えてよいと確認できた場合だけ
+```
+
+> 2026-12-08 の事例: 本番（8765）が動いている PC で、パッケージのテスト用インスタンス（8799）を Funnel 付きで
+> 導入したため、Funnel がテスト側に切り替わり、Copilot Studio からの通信が本番キーで 401 になりました。
+> **パッケージのテストでは必ず `-SkipTailscale`** と、本番と別の `-Dest` / `-Port` / `-TaskName` を使い、
+> テストの前後で `tailscale funnel status` が本番ポートのままか確認してください。
+
 ---
 
 ## 4. 原則: 作り直す前に、必ず退避する
@@ -192,6 +217,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File swap-gateway.ps1 -From <新�
 |---|---|
 | Copilot Studio で接続エラー / 401 | ヘッダー値が `Bearer <キー>` の完全一致か（第 5 章）。`logs\gateway.log` に 401 が出ているか |
 | 接続できない（タイムアウト） | `http://127.0.0.1:8765/health` が 200 か → だめなら `start-gateway.ps1 -Restart`、`logs\gateway.log` を見る。200 なら `tailscale funnel status` |
+| setup が `Tailscale Funnel/Serve already forwards to port ...` / `could not read 'tailscale funnel status'` で止まる | Funnel がすでに別ポートを向いている（または状態が読めない）ため、向き先を書き換えずに停止した。`tailscale funnel status` で確認し、置き換えてよい場合だけ `-ForceFunnel` で再実行（第 3 章「Funnel の向き先ガード」） |
+| Copilot Studio から本番キーで 401 になるが、本番の `/health` は 200 | Funnel が別のインスタンス（テスト用など）を向いている可能性。`tailscale funnel status` の `proxy` が本番ポート（8765）か確認し、違えば `tailscale funnel --bg 8765` で戻す |
 | ツール数が少ない / 追加ツールが使えない | サーバー側の数は `check_gateway.py --names`。サーバーが正しいのに実行時に少ない → 第 6 章の再登録 |
 | observe 等だけ失敗する | `desktop-mcp` が見つからない（ログに `desktop-mcp not found`）か、操作対象が `allowProcesses` にない |
 | 精密ツールが `REFUSED/ERROR: ... not in allowProcesses` | 対象プロセス名を `desktop-mcp.config.json` の `allowProcesses` に追加し再起動 |
