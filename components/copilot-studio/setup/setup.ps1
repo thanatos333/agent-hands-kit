@@ -1,4 +1,4 @@
-# PC Bridge setup - Agent Hands Kit "Copilot Studio" component
+﻿# PC Bridge setup - Agent Hands Kit "Copilot Studio" component
 # Installs / updates the PC Bridge on this Windows PC so a Copilot Studio agent can operate it:
 #   desktop-agent (resident server, task AronaDesktopAgent) -> desktop-mcp + precision tools + PC tools
 #   -> gateway.py (127.0.0.1, Bearer key, task CopilotPCBridge) -> Tailscale Funnel (public HTTPS URL)
@@ -9,7 +9,7 @@
 #
 # Re-running is safe: an existing install is backed up first (backup-bridge-state.ps1) and its
 # api-key.txt, pc-bridge.config.json and desktop-mcp.config.json are kept (the key Copilot Studio uses stays valid).
-# Last line: SETUP_OK <url>  |  SETUP_FAILED <step> <reason>
+# Last line: SETUP_OK <url>  |  SETUP_PARTIAL <url> :: <what is missing> (exit 2)  |  SETUP_FAILED <step> <reason> (exit 1)
 param(
   [string]$Dest = (Join-Path $env:USERPROFILE 'tools\copilot-bridge'),
   [int]$Port = 8765,
@@ -26,6 +26,7 @@ $daSrc = Join-Path $pkg 'desktop-agent\desktop-agent.exe'
 $daDir = Join-Path $env:USERPROFILE 'tools\desktop-agent'
 $task = $TaskName
 $step = ''
+$warn = New-Object System.Collections.Generic.List[string]   # problems that do not stop setup (-> SETUP_PARTIAL)
 function Step($m) { $script:step = $m; Write-Host "`n=== $m" -ForegroundColor Cyan }
 function Has($id) { (winget list --id $id -e --accept-source-agreements 2>$null | Out-String) -match [regex]::Escape($id) }
 function IsAdmin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
@@ -40,14 +41,31 @@ try {
     & powershell -NoProfile -ExecutionPolicy Bypass -File $bk -Label setup -TaskName $TaskName | Select-Object -Last 1 | Write-Host
   } else { Write-Host 'no existing install' }
 
-  Step '2/9 Prerequisites: Python 3.12 / .NET 10 runtime / Tailscale (winget)'
+  Step '2/9 Prerequisites: Python 3.12 / .NET 10 runtime (only if needed) / Tailscale (winget)'
+  # a self-contained desktop-mcp (no runtimeconfig.json) needs no .NET runtime, so no admin rights for it
+  $needDotnet = Test-Path (Join-Path $src 'desktop-mcp\desktop-mcp.runtimeconfig.json')
+  $dotnetOk = { [bool](Get-ChildItem "$env:ProgramFiles\dotnet\shared\Microsoft.NETCore.App" -Directory -Filter '10.*' -ErrorAction SilentlyContinue) }
+  $ts = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+  function WingetInstall($id) {
+    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { Write-Host "$id : winget not available" -ForegroundColor Yellow; return }
+    if (Has $id) { Write-Host "$id : already installed"; return }
+    Write-Host "$id : installing..."
+    winget install --id $id -e --silent --accept-package-agreements --accept-source-agreements
+    if ($LASTEXITCODE -ne 0) { Write-Host ("$id : winget failed (exit 0x{0:X8})" -f $LASTEXITCODE) -ForegroundColor Yellow }
+  }
   if (-not $SkipWinget) {
-    $ids = @('Python.Python.3.12', 'Microsoft.DotNet.Runtime.10')
-    if (-not $SkipTailscale) { $ids += 'Tailscale.Tailscale' }
-    foreach ($id in $ids) {
-      if (Has $id) { Write-Host "$id : already installed" }
-      else { Write-Host "$id : installing..."; winget install --id $id -e --silent --accept-package-agreements --accept-source-agreements }
-    }
+    WingetInstall 'Python.Python.3.12'
+    if ($needDotnet -and -not (& $dotnetOk)) { WingetInstall 'Microsoft.DotNet.Runtime.10' }
+    if (-not $SkipTailscale -and -not (Test-Path $ts)) { WingetInstall 'Tailscale.Tailscale' }
+  }
+  # verify what was actually installed (winget's exit code alone is not trusted)
+  if ($needDotnet) {
+    if (& $dotnetOk) { Write-Host '.NET 10 runtime: OK' -ForegroundColor Green }
+    else { throw '.NET 10 runtime is missing (its installer needs administrator rights; exit 1602 = the UAC prompt was declined). Approve UAC and run setup again, or use a package with the self-contained desktop-mcp.' }
+  } else { Write-Host '.NET runtime: not needed (self-contained desktop-mcp)' }
+  if (-not $SkipTailscale -and -not (Test-Path $ts)) {
+    $warn.Add('Tailscale is not installed (download blocked by the network, or no administrator rights): no public URL was made')
+    Write-Host 'Tailscale: NOT installed - setup continues, the public URL step will be skipped' -ForegroundColor Yellow
   }
   $py = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'
   if (-not (Test-Path $py)) { $py = (Get-Command python -ErrorAction SilentlyContinue).Source }
@@ -91,6 +109,9 @@ try {
     Stop-Process -Force -ErrorAction SilentlyContinue
   Start-Sleep 2
   Get-ChildItem $src -File | Where-Object { $_.Name -notlike '*.sample.json' } | Copy-Item -Destination $Dest -Force
+  $mcpDest = Join-Path $Dest 'desktop-mcp'
+  # replace the whole folder: a framework-dependent build's leftovers must not sit next to a self-contained one
+  if ((Test-Path (Join-Path $src 'desktop-mcp')) -and (Test-Path $mcpDest)) { Remove-Item $mcpDest -Recurse -Force }
   if (Test-Path (Join-Path $src 'desktop-mcp')) { Copy-Item (Join-Path $src 'desktop-mcp') $Dest -Recurse -Force }
   Write-Host "-> $Dest"
 
@@ -117,8 +138,8 @@ try {
   $key = (Get-Content $keyPath -Raw).Trim()
 
   Step '6/9 Python packages'
-  & $py -m pip install --upgrade pip --quiet
-  & $py -m pip install -r (Join-Path $Dest 'requirements.txt') --quiet
+  & $py -m pip install --upgrade pip --quiet --no-warn-script-location
+  & $py -m pip install -r (Join-Path $Dest 'requirements.txt') --quiet --no-warn-script-location
   if ($LASTEXITCODE -ne 0) { throw 'pip install failed' }
 
   Step "7/9 Logon task $task (pythonw, no window, restarts on failure) and start"
@@ -145,17 +166,25 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'check_gateway failed' }
 
   $url = "http://127.0.0.1:$Port/mcp (local only)"
-  if (-not $SkipTailscale) {
+  if ($SkipTailscale) { Step ('9/9 Tailscale skipped (-SkipTailscale): publish http://127.0.0.1:{0} yourself' -f $Port) }
+  elseif (-not (Test-Path $ts)) { Step '9/9 Tailscale Funnel: skipped (Tailscale is not installed)' }
+  else {
     Step '9/9 Tailscale Funnel (public HTTPS URL for Copilot Studio)'
-    $ts = 'C:\Program Files\Tailscale\tailscale.exe'
     Write-Host 'a browser window may open - sign in to Tailscale (Funnel must be allowed for the tailnet)'
     & $ts up
-    & $ts funnel --bg $Port
-    $dns = ((& $ts status --json | ConvertFrom-Json).Self.DNSName).TrimEnd('.')
-    $url = "https://$dns/mcp"
-    Start-Sleep 3
-    & $py (Join-Path $Dest 'check_gateway.py') $url
-  } else { Step ('9/9 Tailscale skipped (-SkipTailscale): publish http://127.0.0.1:{0} yourself' -f $Port) }
+    if ($LASTEXITCODE -ne 0) { $warn.Add("'tailscale up' failed (exit $LASTEXITCODE): sign in and run setup again") }
+    else {
+      & $ts funnel --bg $Port
+      if ($LASTEXITCODE -ne 0) { $warn.Add("'tailscale funnel' failed (exit $LASTEXITCODE): allow Funnel in the tailnet policy and run setup again") }
+      else {
+        $dns = ((& $ts status --json | ConvertFrom-Json).Self.DNSName).TrimEnd('.')
+        $url = "https://$dns/mcp"
+        Start-Sleep 3
+        & $py (Join-Path $Dest 'check_gateway.py') $url
+        if ($LASTEXITCODE -ne 0) { $warn.Add("check through the public URL failed: $url") }
+      }
+    }
+  }
 
   try { Set-Clipboard -Value "Bearer $key"; $clip = 'copied to the clipboard' } catch { $clip = 'clipboard not available' }
   Write-Host "`n================ DONE ================" -ForegroundColor Green
@@ -165,6 +194,12 @@ try {
   Write-Host "Header value   : Bearer <key>   (exact: 'Bearer', one space, the key) - $clip"
   if ($ShowKey) { Write-Host "API key        : $key" } else { Write-Host "API key        : stored in $keyPath (-ShowKey prints it)" }
   Write-Host "Guide          : docs\copilot-studio-registration.ja.md in this package"
+  if ($warn.Count -gt 0) {
+    Write-Host "`n---------------- NOT FINISHED ----------------" -ForegroundColor Yellow
+    $warn | ForEach-Object { Write-Host " - $_" -ForegroundColor Yellow }
+    Write-Output "SETUP_PARTIAL $url :: $($warn -join ' | ')"
+    exit 2
+  }
   Write-Output "SETUP_OK $url"
 } catch {
   Write-Host $_.Exception.Message -ForegroundColor Red

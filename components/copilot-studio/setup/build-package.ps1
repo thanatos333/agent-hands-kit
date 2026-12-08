@@ -2,12 +2,16 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File build-package.ps1
 #       [-DesktopMcpDir <folder with desktop-mcp.exe>] [-DesktopMcpSource <components\desktop-mcp source folder>]
-#       [-DesktopAgentExe <desktop-agent.exe>] [-Out <zip path>]
+#       [-DesktopAgentExe <desktop-agent.exe>] [-Out <zip path>] [-FrameworkDependent]
+#
+# By default desktop-mcp is published self-contained (single exe, ~44 MB) from components\desktop-mcp, so the
+# target PC needs no .NET runtime and no administrator rights for it. -FrameworkDependent keeps the old, small build
+# (the target PC then needs the .NET 10 runtime, whose installer asks for UAC).
 #
 # Package layout (unzip anywhere, run setup.cmd):
 #   PCBridge-Setup\setup.cmd, setup.ps1, README.txt
 #   PCBridge-Setup\bridge\          gateway.py, precision_tools.py, check_gateway.py, scripts, *.sample.json
-#   PCBridge-Setup\bridge\desktop-mcp\   desktop-mcp build output (framework-dependent, .NET 10 runtime)
+#   PCBridge-Setup\bridge\desktop-mcp\   desktop-mcp build output (self-contained by default)
 #   PCBridge-Setup\desktop-agent\desktop-agent.exe
 #   PCBridge-Setup\docs\            copilot-studio-registration.ja.md, agent-instructions.ja.md
 # The package never contains api-key.txt or your own config files: every PC gets its own key.
@@ -16,7 +20,8 @@ param(
   [string]$DesktopMcpDir = '',
   [string]$DesktopMcpSource = '',
   [string]$DesktopAgentExe = (Join-Path $env:USERPROFILE 'tools\desktop-agent\desktop-agent.exe'),
-  [string]$Out = ''
+  [string]$Out = '',
+  [switch]$FrameworkDependent
 )
 $ErrorActionPreference = 'Stop'
 $comp = Split-Path $PSScriptRoot           # components\copilot-studio
@@ -26,9 +31,14 @@ $stage = Join-Path $dist 'PCBridge-Setup'
 
 try {
   # desktop-mcp binaries: explicit folder, or build from source, or the usual places
+  $repoMcp = Join-Path (Split-Path (Split-Path $comp)) 'components\desktop-mcp'
+  if (-not $DesktopMcpDir -and -not $DesktopMcpSource -and -not $FrameworkDependent) { $DesktopMcpSource = $repoMcp }
   if ($DesktopMcpSource) {
     $DesktopMcpDir = Join-Path $dist 'desktop-mcp-build'
-    dotnet publish $DesktopMcpSource -c Release -o $DesktopMcpDir | Out-Host
+    if (Test-Path $DesktopMcpDir) { Remove-Item $DesktopMcpDir -Recurse -Force }
+    $pubArgs = @('-c', 'Release', '-o', $DesktopMcpDir)
+    if (-not $FrameworkDependent) { $pubArgs += '-r', 'win-x64', '--self-contained', 'true', '-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true', '-p:EnableCompressionInSingleFile=true' }
+    dotnet publish $DesktopMcpSource @pubArgs | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'dotnet publish desktop-mcp failed' }
   }
   if (-not $DesktopMcpDir) {
@@ -63,7 +73,8 @@ try {
   if ($bad) { throw "refusing to package secrets/personal config: $($bad.FullName -join ', ')" }
 
   $daVer = try { ((& $DesktopAgentExe version | ConvertFrom-Json).data.clientVersion) } catch { '?' }
-  @{ built = (Get-Date -Format s); desktopAgentVersion = $daVer; desktopMcpFrom = $DesktopMcpDir } |
+  @{ built = (Get-Date -Format s); desktopAgentVersion = $daVer; desktopMcpFrom = $DesktopMcpDir;
+     desktopMcpSelfContained = -not (Test-Path (Join-Path $DesktopMcpDir 'desktop-mcp.runtimeconfig.json')) } |
     ConvertTo-Json | Set-Content (Join-Path $stage 'package-info.json') -Encoding UTF8
 
   if (Test-Path $Out) { Remove-Item $Out -Force }

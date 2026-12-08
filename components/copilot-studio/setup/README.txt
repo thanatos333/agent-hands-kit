@@ -4,13 +4,15 @@ PC Bridge セットアップ（Agent Hands Kit - Copilot Studio 対応）
 この PC を Microsoft Copilot Studio のエージェントから操作できるようにします。
 
 1. この ZIP をすべて展開し、setup.cmd をダブルクリックします。
-   - Python 3.12 / .NET 10 ランタイム / Tailscale を winget で入れます（入っていれば飛ばします）。
+   - Python 3.12 / Tailscale を winget で入れます（入っていれば飛ばします）。.NET は同梱なので不要です。
    - 初回だけ、desktop-agent の常駐タスク登録のため UAC の承認を 1 回求められます。
    - Tailscale のサインイン画面がブラウザで開きます。
 2. 最後に表示される「MCP server URL」と、クリップボードに入った「Bearer <キー>」を
    Copilot Studio の登録で使います（キー本体は %USERPROFILE%\tools\copilot-bridge\api-key.txt）。
    キーはチャットやメモに貼らないでください。
 3. 最終行が SETUP_OK であることを確認します。
+   SETUP_PARTIAL の場合: PC 内（http://127.0.0.1:8765/mcp）では動いていますが、公開 URL が作れていません
+   （Tailscale が入らない・サインインしていない等）。表示された理由を解消して setup.cmd を再実行します。
 4. 操作させたいアプリのプロセス名を %USERPROFILE%\tools\copilot-bridge\desktop-mcp.config.json の
    allowProcesses に追加し、start-gateway.ps1 -Restart で再起動します。
 
