@@ -5,7 +5,10 @@
 #
 #   setup.cmd   (double-click)   or
 #   powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1 [-Dest <folder>] [-Port 8765]
-#              [-SkipTailscale] [-SkipWinget] [-UpdateDesktopAgent] [-ShowKey]
+#              [-SkipTailscale] [-ForceFunnel] [-SkipWinget] [-UpdateDesktopAgent] [-ShowKey]
+#
+# If Tailscale Funnel/Serve on this PC already forwards to a different local port, setup stops
+# (SETUP_FAILED) without changing it; pass -ForceFunnel to replace it with -Port.
 #
 # Re-running is safe: an existing install is backed up first (backup-bridge-state.ps1) and its
 # api-key.txt, pc-bridge.config.json and desktop-mcp.config.json are kept (the key Copilot Studio uses stays valid).
@@ -14,6 +17,7 @@ param(
   [string]$Dest = (Join-Path $env:USERPROFILE 'tools\copilot-bridge'),
   [int]$Port = 8765,
   [switch]$SkipTailscale,
+  [switch]$ForceFunnel,
   [switch]$SkipWinget,
   [switch]$UpdateDesktopAgent,
   [switch]$ShowKey,
@@ -29,6 +33,15 @@ $step = ''
 $warn = New-Object System.Collections.Generic.List[string]   # problems that do not stop setup (-> SETUP_PARTIAL)
 function Step($m) { $script:step = $m; Write-Host "`n=== $m" -ForegroundColor Cyan }
 function Has($id) { (winget list --id $id -e --accept-source-agreements 2>$null | Out-String) -match [regex]::Escape($id) }
+function FunnelPorts($tsExe) {
+  # local ports the current Tailscale Serve/Funnel config proxies to (empty = nothing configured)
+  $raw = (& $tsExe funnel status --json 2>$null | Out-String)
+  if ($LASTEXITCODE -ne 0 -or -not $raw.Trim()) { return @() }
+  $ports = @()
+  foreach ($m in [regex]::Matches($raw, '"Proxy"\s*:\s*"[^"]*:(\d+)/?"')) { $ports += [int]$m.Groups[1].Value }
+  foreach ($m in [regex]::Matches($raw, '"TCPForward"\s*:\s*"[^"]*:(\d+)"')) { $ports += [int]$m.Groups[1].Value }
+  return @($ports | Sort-Object -Unique)
+}
 function IsAdmin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
 
 try {
@@ -174,6 +187,16 @@ try {
     & $ts up
     if ($LASTEXITCODE -ne 0) { $warn.Add("'tailscale up' failed (exit $LASTEXITCODE): sign in and run setup again") }
     else {
+      $cur = @(FunnelPorts $ts)
+      $other = @($cur | Where-Object { $_ -ne $Port })
+      if ($other.Count -gt 0) {
+        if (-not $ForceFunnel) {
+          throw ("Tailscale Funnel/Serve already forwards to port {0} (this setup uses {1}); left unchanged. Check 'tailscale funnel status', then run setup again with -ForceFunnel to replace it, or with -Port {0}" -f ($other -join ','), $Port)
+        }
+        Write-Host ("-ForceFunnel: replacing the existing Funnel/Serve config (port {0}) with port {1}" -f ($other -join ','), $Port) -ForegroundColor Yellow
+        & $ts funnel reset
+        if ($LASTEXITCODE -ne 0) { throw "'tailscale funnel reset' failed (exit $LASTEXITCODE)" }
+      }
       & $ts funnel --bg $Port
       if ($LASTEXITCODE -ne 0) { $warn.Add("'tailscale funnel' failed (exit $LASTEXITCODE): allow Funnel in the tailnet policy and run setup again") }
       else {
