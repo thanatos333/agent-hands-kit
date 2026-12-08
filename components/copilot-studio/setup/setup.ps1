@@ -1,4 +1,4 @@
-﻿# PC Bridge setup - Agent Hands Kit "Copilot Studio" component
+# PC Bridge setup - Agent Hands Kit "Copilot Studio" component
 # Installs / updates the PC Bridge on this Windows PC so a Copilot Studio agent can operate it:
 #   desktop-agent (resident server, task AronaDesktopAgent) -> desktop-mcp + precision tools + PC tools
 #   -> gateway.py (127.0.0.1, Bearer key, task CopilotPCBridge) -> Tailscale Funnel (public HTTPS URL)
@@ -35,16 +35,32 @@ function Step($m) { $script:step = $m; Write-Host "`n=== $m" -ForegroundColor Cy
 function Has($id) { (winget list --id $id -e --accept-source-agreements 2>$null | Out-String) -match [regex]::Escape($id) }
 function FunnelPorts($tsExe) {
   # local ports the current Tailscale Serve/Funnel config proxies to (empty = nothing configured)
+  # fail closed: if the status cannot be read, do not assume "nothing configured"
   $raw = (& $tsExe funnel status --json 2>$null | Out-String)
-  if ($LASTEXITCODE -ne 0 -or -not $raw.Trim()) { return @() }
+  if ($LASTEXITCODE -ne 0) { throw "could not read 'tailscale funnel status' (exit $LASTEXITCODE); Funnel left unchanged" }
+  if (-not $raw.Trim()) { return @() }
   $ports = @()
   foreach ($m in [regex]::Matches($raw, '"Proxy"\s*:\s*"[^"]*:(\d+)/?"')) { $ports += [int]$m.Groups[1].Value }
   foreach ($m in [regex]::Matches($raw, '"TCPForward"\s*:\s*"[^"]*:(\d+)"')) { $ports += [int]$m.Groups[1].Value }
   return @($ports | Sort-Object -Unique)
 }
+function Assert-FunnelTarget($tsExe, [int]$port) {
+  # stop (throw) when Serve/Funnel already forwards to another local port, unless -ForceFunnel
+  $other = @(@(FunnelPorts $tsExe) | Where-Object { $_ -ne $port })
+  if ($other.Count -gt 0 -and -not $ForceFunnel) {
+    throw ("Tailscale Funnel/Serve already forwards to port {0} (this setup uses {1}); left unchanged. Check 'tailscale funnel status', then run setup again with -ForceFunnel to replace it, or with -Port {0}" -f ($other -join ','), $port)
+  }
+  return $other
+}
 function IsAdmin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
 
 try {
+  # Funnel guard, before anything is installed: a PC whose Funnel already serves another port is left untouched
+  $ts0 = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+  if (-not $SkipTailscale -and (Test-Path $ts0)) {
+    $state = try { (& $ts0 status --json 2>$null | Out-String | ConvertFrom-Json).BackendState } catch { '' }
+    if ($state -eq 'Running') { $script:step = '0/9 Funnel pre-check'; $null = Assert-FunnelTarget $ts0 $Port; Write-Host "Funnel pre-check: OK (port $Port)" }
+  }
   if (-not (Test-Path (Join-Path $src 'gateway.py'))) { throw "bridge\gateway.py not found next to setup.ps1 (unzip the whole package first)" }
 
   Step '1/9 Back up an existing install (if any)'
@@ -187,12 +203,8 @@ try {
     & $ts up
     if ($LASTEXITCODE -ne 0) { $warn.Add("'tailscale up' failed (exit $LASTEXITCODE): sign in and run setup again") }
     else {
-      $cur = @(FunnelPorts $ts)
-      $other = @($cur | Where-Object { $_ -ne $Port })
+      $other = @(Assert-FunnelTarget $ts $Port)   # re-check after 'tailscale up' (throws unless -ForceFunnel)
       if ($other.Count -gt 0) {
-        if (-not $ForceFunnel) {
-          throw ("Tailscale Funnel/Serve already forwards to port {0} (this setup uses {1}); left unchanged. Check 'tailscale funnel status', then run setup again with -ForceFunnel to replace it, or with -Port {0}" -f ($other -join ','), $Port)
-        }
         Write-Host ("-ForceFunnel: replacing the existing Funnel/Serve config (port {0}) with port {1}" -f ($other -join ','), $Port) -ForegroundColor Yellow
         & $ts funnel reset
         if ($LASTEXITCODE -ne 0) { throw "'tailscale funnel reset' failed (exit $LASTEXITCODE)" }
