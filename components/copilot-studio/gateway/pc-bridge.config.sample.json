@@ -1,0 +1,21 @@
+{
+  "serverName": "PC Bridge",
+  "host": "127.0.0.1",
+  "port": 8765,
+  "apiKeyFile": "api-key.txt",
+  "owner": "copilot-bridge",
+
+  "desktopTools": true,
+  "desktopMcpExe": "desktop-mcp/desktop-mcp.exe",
+  "desktopMcpConfig": "desktop-mcp.config.json",
+
+  "precisionTools": true,
+  "desktopAgentExe": "%USERPROFILE%/tools/desktop-agent/desktop-agent.exe",
+  "guardWords": {
+    "*": []
+  },
+
+  "pcTools": true,
+
+  "extraServers": []
+}

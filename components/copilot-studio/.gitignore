@@ -1,0 +1,11 @@
+# secrets and per-PC state - never publish
+api-key.txt
+pc-bridge.config.json
+desktop-mcp.config.json
+*.jsonl
+logs/
+backup-*/
+swap.log
+__pycache__/
+# build output
+dist/

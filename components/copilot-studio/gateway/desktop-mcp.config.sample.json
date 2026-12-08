@@ -1,0 +1,17 @@
+{
+  "owner": "copilot-bridge",
+  "allowProcesses": ["chrome", "msedge", "firefox", "explorer", "notepad", "WindowsTerminal", "powershell", "pwsh",
+                     "Code", "EXCEL", "WINWORD", "POWERPNT", "ApplicationFrameHost", "CalculatorApp", "mspaint"],
+  "apps": {
+    "calculator": "calc.exe",
+    "chrome": "chrome.exe",
+    "edge": "msedge.exe",
+    "explorer": "explorer.exe",
+    "notepad": "notepad.exe",
+    "paint": "mspaint.exe",
+    "terminal": "wt.exe"
+  },
+  "logFile": "__LOGFILE__",
+  "maxItems": 80,
+  "observeAfterAction": true
+}
