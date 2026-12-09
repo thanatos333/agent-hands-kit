@@ -1,7 +1,7 @@
 {
   "manifestVersion": 1,
   "kit": "agent-hands-kit",
-  "kitVersion": "0.7.0",
+  "kitVersion": "0.8.0",
   "about": "Machine-readable capability list for AI agents. Read this instead of guessing from folder names. Human docs: README.md, SETUP.md, AGENTS.md.",
   "whereToFindThisFile": [
     "<repository root>/ahk-manifest.json",
@@ -116,10 +116,10 @@
       "id": "copilot-studio",
       "kind": "mcp-gateway",
       "optional": true,
-      "summary": "PC Bridge: Streamable-HTTP MCP gateway for Microsoft Copilot Studio (Authorization: Bearer <key>, exact match). Proxies desktop-mcp, adds 15 precision input/recognition tools (click_at, capture, find_on_screen, input_sequence ...) for screens where numbered items fail, and PC tools (run_powershell, files).",
+      "summary": "PC Bridge: Streamable-HTTP MCP gateway for Microsoft Copilot Studio (Authorization: Bearer <key>, exact match). Proxies desktop-mcp, adds 15 precision input/recognition tools (click_at, capture, find_on_screen, input_sequence ...) for screens where numbered items fail, PC tools (run_powershell, files), and a user stop switch: while control.json says stop, every tool call except control_status is refused before it runs (control-stop.ps1 / control-run.ps1).",
       "source": "components/copilot-studio/",
       "installedAt": "%USERPROFILE%/tools/copilot-bridge/",
-      "requires": ["desktop-agent (task AronaDesktopAgent)", "Python 3.12 + fastmcp 4.2.7 + uvicorn", "desktop-mcp (optional, branch feat/local-cu)", "a public HTTPS route (setup uses Tailscale Funnel)"],
+      "requires": ["desktop-agent (task AronaDesktopAgent)", "Python 3.12 + fastmcp 4.2.7 + uvicorn", "desktop-mcp (optional, experimental: components/desktop-mcp)", "a public HTTPS route (setup uses Tailscale Funnel)"],
       "install": "components/copilot-studio/setup/build-package.ps1 -> PCBridge-Setup.zip -> setup.cmd on the target PC",
       "startTask": "CopilotPCBridge (at logon, pythonw gateway.py --log)",
       "verify": ["python check_gateway.py --names  -> health=200, 401 without/with wrong key, tool list, last line CHECK_OK"],

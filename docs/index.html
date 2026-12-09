@@ -5,6 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent Hands Kit — Hands and eyes for AI agents.</title>
 <meta name="description" content="A production-proven toolkit that lets AI agents operate a Windows desktop GUI, run creative apps headlessly, and hand work to each other. Free and open source (MIT).">
+<meta property="og:title" content="Agent Hands Kit">
+<meta property="og:description" content="Let AI agents use real Windows apps - from Claude Code, local LLMs or Microsoft Copilot Studio - and stop them the moment you say so. Free and open source (MIT).">
+<meta property="og:image" content="https://thanatos333.github.io/agent-hands-kit/assets/social-preview.png">
+<meta property="og:url" content="https://thanatos333.github.io/agent-hands-kit/">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
 <style>
   :root{
     --bg:#0b0e14; --surface:#12161f; --surface2:#171c28; --border:#232a3a;
@@ -135,6 +141,8 @@
       <tr><td><code>voicevox-harness/</code></td><td class="c">Drives the VOICEVOX speech engine through its API (no GUI): accent/pitch plan display plus F0-measured verification of the output</td></tr>
       <tr><td><code>notification-watcher/</code></td><td class="c">Turns Windows notifications into an event source for agents</td></tr>
       <tr><td><code>reflex-gym/</code></td><td class="c">A small test app for reflexes (v0.7): a figure with inertia, a door prompt that shows only nearby, a look-alike, a success HUD; its own log is the ground truth</td></tr>
+      <tr><td><code>copilot-studio/</code></td><td class="c">PC Bridge: lets a Microsoft Copilot Studio agent operate the PC over MCP (Bearer key, 127.0.0.1), with precision tools, an installer and a user stop switch (v0.8)</td></tr>
+      <tr><td><code>desktop-mcp/</code></td><td class="c">Experimental MCP server over the Desktop Agent: numbered on-screen items for models that cannot work with coordinates, plus a benchmark graded by app state</td></tr>
       <tr><td><code>patterns/ · mailbox/</code></td><td class="c">The delegation harness pattern, plus the file-mailbox design and templates</td></tr>
     </table>
   </section>
@@ -176,6 +184,28 @@
     <p style="margin-top:18px"><a class="btn primary" href="reflexes.html">How reflexes work, and the AI guide</a></p>
   </section>
 
+  <section id="copilot">
+    <h2>From Microsoft Copilot Studio, with a stop switch</h2>
+    <p class="sub">A cloud agent keeps working between your messages. PC Bridge lets it operate your PC, and lets you stop it mid-task.</p>
+    <div class="cards">
+      <div class="card">
+        <span class="tag">v0.8 ・ PC Bridge</span>
+        <h3>A cloud agent with hands on your PC</h3>
+        <p>An MCP gateway on 127.0.0.1 with Bearer-key auth, reached over HTTPS. It exposes the desktop tools (numbered on-screen items), 15 general-purpose precision tools for canvas apps, CAD, editors and remote desktop, and PowerShell / file tools. <code>PCBridge-Setup.zip</code> installs it on another PC.</p>
+      </div>
+      <div class="card">
+        <span class="tag">v0.8 ・ stop switch</span>
+        <h3>Stop it mid-task</h3>
+        <p><code>control-stop.ps1 -Message "..."</code> makes the gateway refuse every tool call before anything runs. The refusal tells the agent to stop and report, and carries your message. <code>control-run.ps1</code> resumes. No restart, no re-registration.</p>
+      </div>
+      <div class="card">
+        <span class="tag">in daily use</span>
+        <h3>Used on the author's PC every day</h3>
+        <p>Since 2026-12-08 a Copilot Studio agent has worked on the author's PC through PC Bridge: maintaining a YouTube channel, fixing this kit's installer, preparing this release.</p>
+      </div>
+    </div>
+  </section>
+
   <section id="start">
     <h2>Get started</h2>
     <p class="sub">The easiest way: paste this one line to an AI agent that can run commands on your PC (Claude Code, Codex, Antigravity, a local LLM with a shell). It reads the repository and installs the kit itself; it is done when it shows you <code>DOCTOR_OK</code>.</p>
@@ -198,6 +228,7 @@ dotnet publish components/desktop-agent -c Release -o $env:USERPROFILE\tools\des
       <li><b>Checks only where they matter</b> <span>— verify the destination and foreground once before sending, and the result once after. Tuned in production to balance speed and safety.</span></li>
       <li><b>Machine-checkable results</b> <span>— success is judged by a final-line <code>*_OK</code> / <code>*_FAILED</code> marker, not by prose; long output is spilled to files.</span></li>
       <li><b>Your PC, your AI</b> <span>— not a tool for operating someone else's machine, or for automation that breaks a service's terms.</span></li>
+      <li><b>A stop switch</b> <span>— with PC Bridge, <code>control-stop.ps1</code> refuses every tool call before it runs, until you resume.</span></li>
     </ul>
   </section>
 
