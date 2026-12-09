@@ -13,7 +13,8 @@ Copilot Studio ──HTTPS + "Authorization: Bearer <key>"──> Tailscale Funn
                                                                            all input ──> desktop-agent serve (AronaDesktopAgent)
 ```
 
-Status: 1.0.0. Built and used in production on the author's PC on 2026-12-08 (37 tools incl. one extra server).
+Status: 1.1.0 (2026-12-09) adds the **user stop switch** (below). 1.0.0 was built and put into daily use on the
+author's PC on 2026-12-08; with the stop switch that PC exposes 38 tools (this build's 30 plus one extra server).
 
 ## Folder
 
@@ -25,16 +26,17 @@ Status: 1.0.0. Built and used in production on the author's PC on 2026-12-08 (37
 | `gateway/start-gateway.ps1` | Start (or `-Restart`) hidden, log to `logs/gateway.log`, wait for `/health` |
 | `gateway/backup-bridge-state.ps1` | **Back up before you change anything**: code, configs, key, logon task, Tailscale status, current tool list, recovery notes |
 | `gateway/swap-gateway.ps1` | Replace the gateway code with automatic rollback |
+| `gateway/control-stop.ps1`, `control-run.ps1` | The user stop switch: refuse every tool call (optionally with a message to the agent) / accept again |
 | `gateway/*.sample.json` | `pc-bridge.config.json` (gateway) and `desktop-mcp.config.json` (allowed apps) templates |
 | `setup/setup.ps1`, `setup.cmd` | Installer for a PC (idempotent; backs up and keeps an existing key / config) |
 | `setup/build-package.ps1` | Builds `dist/PCBridge-Setup.zip` (gateway + desktop-mcp + desktop-agent + docs, no secrets) |
 | `docs/copilot-studio-registration.ja.md` | Registration, re-registration, backup / recovery guide (Japanese) |
 | `docs/agent-instructions.ja.md` | Agent instructions template (Japanese) |
 
-## Tools (standard build: 29)
+## Tools (standard build: 30)
 
 - **desktop-mcp (9)** — `observe`, `click`, `type_text`, `press_key`, `scroll`, `focus_window`, `open_app`, `wait_for`,
-  `screenshot`. The default: the model reads numbered items and acts by number. desktop-mcp is a separate component (`components/desktop-mcp`, currently on branch `feat/local-cu`, not yet on `main`); the gateway runs without it, minus these 9 tools.
+  `screenshot`. The default: the model reads numbered items and acts by number. desktop-mcp is a separate, experimental component (`components/desktop-mcp`); the gateway runs without it, minus these 9 tools.
 - **Precision tools (15)** — general-purpose input and recognition for screens where numbered items do not appear or
   cannot be trusted: canvas / drawing apps, CAD and 3D viewports, video and image editors, remote desktop windows,
   games, custom-drawn UIs.
@@ -42,6 +44,7 @@ Status: 1.0.0. Built and used in production on the author's PC on 2026-12-08 (37
   `input_sequence`, `capture`, `find_on_screen`, `cursor_state`, `window_info`, `desktop_lease`, `release_all`,
   `emergency_stop`. Coordinates come from `capture` (`space='shot'`) or `find_on_screen` (`space='screen'`), never
   from guessing.
+- **Control (1)** — `control_status`: the user's run / stop state. Always callable, also while stopped.
 - **PC tools (5)** — `run_powershell`, `read_file`, `write_file`, `list_dir`, `pc_status`.
 - **extraServers** — any stdio MCP server, proxied with a name prefix (`"namespace": "sc"` → `sc_*` tools).
 
@@ -72,9 +75,27 @@ Then register it in Copilot Studio: **`docs/copilot-studio-registration.ja.md`**
 | `precisionTools`, `desktopAgentExe` | on, `%USERPROFILE%/tools/desktop-agent/desktop-agent.exe` | Precision tools |
 | `guardWords` | `{}` | `{ "<process>" or "*": ["words"] }` — clicks are refused while the window shows one of them (OCR) |
 | `pcTools` | on | PowerShell / file tools |
+| `controlFile` | `control.json` | The stop switch file (env `PCB_CONTROL` overrides). Missing = run |
 | `extraServers` | `[]` | `[{ "namespace": "sc", "command": "C:\\…\\x.exe", "args": [], "instructions": "…", "optional": true }]` |
 
 Relative paths are relative to `gateway.py`; `%VAR%` is expanded.
+
+## Stopping the agent mid-task (1.1.0)
+
+A cloud agent keeps working between your messages. To halt it without closing the chat or killing the gateway:
+
+```powershell
+cd $env:USERPROFILE\tools\copilot-bridge
+.\control-stop.ps1 -Message "Stop editing; I am using the PC now."   # CONTROL_STOP_OK
+.\control-run.ps1                                                    # CONTROL_RUN_OK
+```
+
+While `control.json` says `stop`, **every** tool call (desktop-mcp, precision, PC tools, extra servers) except
+`control_status` is refused before anything runs. The refusal tells the agent to stop and report, and carries
+your message. The file is read on every call: no restart and no re-registration in Copilot Studio. In a local
+test the refusal came back in 8 ms. It is a gate for well-behaved agents and a clean audit point; it is not a
+sandbox - an agent's own reasoning still decides what it says next, and Ctrl+Alt+F12 (`emergency_stop`) still
+blocks the precision input tools on its own.
 
 ## What we learned (2026-12-08)
 
@@ -92,7 +113,7 @@ Relative paths are relative to `gateway.py`; `%VAR%` is expanded.
 
 127.0.0.1 only; every request except `GET /health` needs the exact Bearer header; no key → no start. Input only into
 `allowProcesses`; desktop-mcp refuses irreversible labels (send / delete / purchase …); optional `guardWords` for the
-precision tools; **Ctrl+Alt+F12** on the PC stops all input (`emergency_stop` resumes only when the user agrees);
+precision tools; `control-stop.ps1` refuses every tool call (above); **Ctrl+Alt+F12** on the PC stops all input (`emergency_stop` resumes only when the user agrees);
 holds ≤ 15 s, sequences ≤ 30 s, everything released in `finally`. `run_powershell` and `write_file` are powerful —
 keep the agent instructions' rule: send / post / publish / delete / purchase / pay / credentials only when the user
 asked in this conversation.

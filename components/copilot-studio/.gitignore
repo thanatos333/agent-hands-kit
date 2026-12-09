@@ -9,3 +9,4 @@ swap.log
 __pycache__/
 # build output
 dist/
+gateway/control.json

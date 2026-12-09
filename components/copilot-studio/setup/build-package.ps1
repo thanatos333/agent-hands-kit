@@ -60,7 +60,8 @@ try {
 
   Copy-Item (Join-Path $PSScriptRoot 'setup.ps1'), (Join-Path $PSScriptRoot 'setup.cmd'), (Join-Path $PSScriptRoot 'README.txt') $stage
   $gwFiles = 'gateway.py', 'precision_tools.py', 'check_gateway.py', 'requirements.txt', 'start-gateway.ps1', 'swap-gateway.ps1',
-             'backup-bridge-state.ps1', 'pc-bridge.config.sample.json', 'desktop-mcp.config.sample.json'
+             'backup-bridge-state.ps1', 'control-stop.ps1', 'control-run.ps1', 'pc-bridge.config.sample.json',
+           'desktop-mcp.config.sample.json'
   foreach ($f in $gwFiles) { Copy-Item (Join-Path $comp "gateway\$f") (Join-Path $stage 'bridge') }
   Get-ChildItem $DesktopMcpDir -File | Where-Object { $_.Extension -ne '.pdb' -and $_.Name -notlike '*.config.json' } |
     Copy-Item -Destination (Join-Path $stage 'bridge\desktop-mcp')
