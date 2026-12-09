@@ -10,9 +10,9 @@ import argparse, json, os, re, shutil, subprocess, sys, time
 
 BENCH = os.environ.get("AHK_BENCH_DIR", r"D:\strata-work\claude\bench-lcu")
 APP = os.path.join(BENCH, "bin", "app", "ahk-bench.exe")
-OPENCODE = r"C:\Users\Atsuya\tools\opencode\opencode.exe"
+OPENCODE = os.path.expandvars(r"%USERPROFILE%\tools\opencode\opencode.exe")
 DA = os.path.join(os.environ["USERPROFILE"], "tools", "desktop-agent", "desktop-agent.exe")
-FF = r"C:\Users\Atsuya\tools\bin\ffmpeg.exe"
+FF = os.path.expandvars(r"%USERPROFILE%\tools\bin\ffmpeg.exe")
 SANDBOX = os.path.join(BENCH, "sandbox")
 STATE = os.path.join(BENCH, "state")
 
