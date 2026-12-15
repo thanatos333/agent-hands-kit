@@ -4,11 +4,14 @@ name: desktop-agent-macos
 # Free on public repositories: GitHub-hosted macOS and Ubuntu runners.
 on:
   push:
+    # branches must be listed too: with only 'tags' GitHub ignores branch pushes (paths are not checked for tag pushes)
+    branches:
+      - '**'
+    tags:
+      - 'desktop-agent-macos-v*'
     paths:
       - 'desktop-agent-macos/**'
       - '.github/workflows/desktop-agent-macos.yml'
-    tags:
-      - 'desktop-agent-macos-v*'
   pull_request:
     paths:
       - 'desktop-agent-macos/**'
