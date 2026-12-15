@@ -14,7 +14,7 @@ import AgentCore
 final class MacBackend: DesktopBackend {
     private let lock = NSLock()
     private var heldButtons = Set<String>()
-    private var heldKeys: [UInt16: KeyMap.Key] = [:]
+    private var heldKeys: [UInt16: AgentCore.KeyMap.Key] = [:]
     private var modifiers: CGEventFlags = []
     private let source = CGEventSource(stateID: .hidSystemState)
 
@@ -363,7 +363,7 @@ final class MacBackend: DesktopBackend {
     }
 
     // MARK: keyboard
-    static func flag(_ m: KeyMap.Modifier) -> CGEventFlags {
+    static func flag(_ m: AgentCore.KeyMap.Modifier) -> CGEventFlags {
         switch m {
         case .control: return .maskControl
         case .option: return .maskAlternate
@@ -373,7 +373,7 @@ final class MacBackend: DesktopBackend {
         }
     }
 
-    func key(_ key: KeyMap.Key, down: Bool) throws {
+    func key(_ key: AgentCore.KeyMap.Key, down: Bool) throws {
         try requireAccessibility()
         guard let e = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(key.code), keyDown: down) else { throw OpError("CGEvent could not be created") }
         lock.lock()
@@ -391,8 +391,8 @@ final class MacBackend: DesktopBackend {
         try requireAccessibility()
         var n = 0
         for ch in text {
-            if ch == "\r\n" || ch == "\n" || ch == "\r" { try key(KeyMap.Key(0x24), down: true); try key(KeyMap.Key(0x24), down: false) }
-            else if ch == "\t" { try key(KeyMap.Key(0x30), down: true); try key(KeyMap.Key(0x30), down: false) }
+            if ch == "\r\n" || ch == "\n" || ch == "\r" { try key(AgentCore.KeyMap.Key(0x24), down: true); try key(AgentCore.KeyMap.Key(0x24), down: false) }
+            else if ch == "\t" { try key(AgentCore.KeyMap.Key(0x30), down: true); try key(AgentCore.KeyMap.Key(0x30), down: false) }
             else {
                 let units = Array(String(ch).utf16)
                 for down in [true, false] {
