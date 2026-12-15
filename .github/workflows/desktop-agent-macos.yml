@@ -1,0 +1,66 @@
+name: desktop-agent-macos
+
+# Builds the macOS desktop-agent (Swift, no dependencies) and runs its protocol tests.
+# Free on public repositories: GitHub-hosted macOS and Ubuntu runners.
+on:
+  push:
+    paths:
+      - 'desktop-agent-macos/**'
+      - '.github/workflows/desktop-agent-macos.yml'
+    tags:
+      - 'desktop-agent-macos-v*'
+  pull_request:
+    paths:
+      - 'desktop-agent-macos/**'
+      - '.github/workflows/desktop-agent-macos.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write   # only used to attach the zip to a release on a desktop-agent-macos-v* tag
+
+defaults:
+  run:
+    working-directory: desktop-agent-macos
+
+jobs:
+  protocol-tests-linux:
+    # The protocol layer (AgentCore) is plain Foundation: its tests also run on Linux.
+    runs-on: ubuntu-22.04
+    container: swift:5.10-jammy
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: swift build --build-tests
+      - run: swift test --skip-build
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - run: sw_vers && swift --version
+      - name: Protocol tests
+        run: swift test
+      - name: Release build (universal arm64 + x86_64)
+        run: swift build -c release --arch arm64 --arch x86_64
+      - name: App bundle (ad-hoc signed; re-sign locally with a stable identity, see README)
+        run: |
+          BIN="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/desktop-agent"
+          file "$BIN"
+          scripts/make-app.sh "$BIN" dist
+          codesign --force --sign - --identifier com.thanatos333.ahk.desktop-agent dist/DesktopAgent.app
+          codesign -dv dist/DesktopAgent.app 2>&1 | head -20
+          dist/DesktopAgent.app/Contents/MacOS/desktop-agent version
+          cp -R scripts README.md dist/
+          (cd dist && ditto -c -k --keepParent DesktopAgent.app DesktopAgent-app.zip && zip -qr desktop-agent-macos.zip DesktopAgent-app.zip scripts README.md)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-agent-macos
+          path: desktop-agent-macos/dist/desktop-agent-macos.zip
+          if-no-files-found: error
+      - name: Attach to release (tags desktop-agent-macos-v* only)
+        if: startsWith(github.ref, 'refs/tags/desktop-agent-macos-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --notes "desktop-agent for macOS (see desktop-agent-macos/README.md)"
+          gh release upload "$GITHUB_REF_NAME" dist/desktop-agent-macos.zip --clobber
