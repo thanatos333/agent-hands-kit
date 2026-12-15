@@ -31,15 +31,15 @@ jobs:
     runs-on: ubuntu-22.04
     container: swift:5.10-jammy
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: swift --version
       - run: swift build --build-tests
       - run: swift test --skip-build
 
   macos:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: sw_vers && swift --version
       - name: Protocol tests
         run: swift test
