@@ -54,7 +54,7 @@ channel (end screens, cards, playlists), fixed this kit's installer and prepared
 
 Free and open source (MIT). Read [SECURITY.md](SECURITY.md) before use — an agent with these tools can do anything you can do on your desktop.
 
-> Status: v0.8 (2026-12-09). Changelog: [Releases](https://github.com/thanatos333/agent-hands-kit/releases) · Site: https://thanatos333.github.io/agent-hands-kit/
+> Status: v0.9 (2026-12-15). Changelog: [Releases](https://github.com/thanatos333/agent-hands-kit/releases) · Site: https://thanatos333.github.io/agent-hands-kit/
 > Everything here is a sanitized copy of tools in daily use; personal paths, names and secrets have been removed.
 
 ## The problem it solves
