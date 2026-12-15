@@ -59,6 +59,24 @@ jobs:
           dist/DesktopAgent.app/Contents/MacOS/desktop-agent version
           cp -R scripts README.md dist/
           (cd dist && ditto -c -k --keepParent DesktopAgent.app DesktopAgent-app.zip && zip -qr desktop-agent-macos.zip DesktopAgent-app.zip scripts README.md)
+      - name: Smoke test of the built app (real HTTP server on the runner; no TCC grants here)
+        run: |
+          A=dist/DesktopAgent.app/Contents/MacOS/desktop-agent
+          export DESKTOP_AGENT_DIR="$RUNNER_TEMP/da" DESKTOP_AGENT_PORT=8791
+          "$A" serve > "$RUNNER_TEMP/serve.log" 2>&1 &
+          for i in $(seq 1 20); do [ -s "$DESKTOP_AGENT_DIR/token.txt" ] && "$A" ping > /dev/null 2>&1 && break; sleep 0.5; done
+          echo "--- ping";   "$A" ping
+          echo "--- status"; "$A" status
+          echo "--- bad token (expect 401)"
+          code=$(curl -s -o "$RUNNER_TEMP/401.json" -w '%{http_code}' -X POST -H 'X-Token: wrong' -d '{"action":"status"}' http://127.0.0.1:8791/); cat "$RUNNER_TEMP/401.json"; echo; test "$code" = 401
+          echo "--- unknown action";  "$A" request '{"action":"no-such-action"}' || true
+          echo "--- monitors";        "$A" monitors || true
+          echo "--- windows";         "$A" windows || true
+          echo "--- screenshot (no Screen Recording grant on the runner: expect PERMISSION_DENIED or an image)"; "$A" request '{"action":"screenshot","scale":0.25}' || true
+          echo "--- permissions";     "$A" permissions || true
+          echo "--- stop-server";     "$A" stop-server
+          sleep 1; ! kill -0 $! 2>/dev/null
+          echo "--- serve.log"; cat "$RUNNER_TEMP/serve.log"
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-agent-macos
