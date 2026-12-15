@@ -1,7 +1,7 @@
 {
   "manifestVersion": 1,
   "kit": "agent-hands-kit",
-  "kitVersion": "0.9.0",
+  "kitVersion": "0.10.0",
   "about": "Machine-readable capability list for AI agents. Read this instead of guessing from folder names. Human docs: README.md, SETUP.md, AGENTS.md.",
   "whereToFindThisFile": [
     "<repository root>/ahk-manifest.json",
