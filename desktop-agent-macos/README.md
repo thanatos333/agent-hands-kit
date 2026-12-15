@@ -150,6 +150,24 @@ curl -s -H "X-Token: $TOKEN" -d '{"action":"step","steps":[{"do":"key","chord":"
 The binary is also a small client: `desktop-agent status`, `desktop-agent request '{"action":"windows"}'`,
 `--owner NAME` adds the lease owner.
 
+### MCP wrapper (Claude Desktop etc.)
+
+`mcp/ahk_mcp.py` is the Agent Hands Kit MCP wrapper (stdio, Python 3 standard library only) with macOS support.
+On Windows with no settings it behaves as the original wrapper (same requests, same tool list); on other systems
+it reads `~/tools/desktop-agent/token.txt`, launches apps through the agent's `launch` action and reports the
+screen size the agent returns. Optional environment variables: `AHK_API_URL`, `AHK_TOKEN_PATH`
+(or `DESKTOP_AGENT_PORT` / `DESKTOP_AGENT_DIR`), `AHK_LAUNCH` (`local` | `server`), `AHK_SCREEN_SIZE`.
+It also fixes two requests the server never accepted: `right_click` now sends `{"do":"click","button":"right"}`
+and `drag` sends `x1/y1/x2/y2`.
+
+Claude Desktop on the Mac (`~/Library/Application Support/Claude/claude_desktop_config.json`):
+
+```json
+{ "mcpServers": { "agent-hands-kit": { "command": "/usr/bin/python3", "args": ["/Users/YOU/tools/ahk-mcp/ahk_mcp.py"] } } }
+```
+
+`ctrl` in key chords is the Control key on macOS (not remapped); use `cmd+c`, `cmd+v`, `cmd+tab` for Command shortcuts.
+`python3 mcp/test_ahk_mcp.py` checks the wrapper offline; CI also runs `mcp/mcp_smoke.py` against the built app.
 ## Verified / not verified
 
 - Verified in CI: the protocol layer (JSON parsing, envelope, token/401, STOP, lease, every action's argument handling,

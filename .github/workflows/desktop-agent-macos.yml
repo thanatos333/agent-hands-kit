@@ -57,8 +57,8 @@ jobs:
           codesign --force --sign - --identifier com.thanatos333.ahk.desktop-agent dist/DesktopAgent.app
           codesign -dv dist/DesktopAgent.app 2>&1 | head -20
           dist/DesktopAgent.app/Contents/MacOS/desktop-agent version
-          cp -R scripts README.md dist/
-          (cd dist && ditto -c -k --keepParent DesktopAgent.app DesktopAgent-app.zip && zip -qr desktop-agent-macos.zip DesktopAgent-app.zip scripts README.md)
+          cp -R scripts mcp README.md dist/
+          (cd dist && ditto -c -k --keepParent DesktopAgent.app DesktopAgent-app.zip && zip -qr desktop-agent-macos.zip DesktopAgent-app.zip scripts mcp README.md)
       - name: Smoke test of the built app (real HTTP server on the runner; no TCC grants here)
         run: |
           A=dist/DesktopAgent.app/Contents/MacOS/desktop-agent
@@ -77,6 +77,17 @@ jobs:
           echo "--- stop-server";     "$A" stop-server
           sleep 1; ! kill -0 $! 2>/dev/null
           echo "--- serve.log"; cat "$RUNNER_TEMP/serve.log"
+      - name: MCP wrapper (mcp/ahk_mcp.py) unit checks and end-to-end against the built app
+        run: |
+          python3 mcp/test_ahk_mcp.py
+          A=dist/DesktopAgent.app/Contents/MacOS/desktop-agent
+          export DESKTOP_AGENT_DIR="$RUNNER_TEMP/da2" DESKTOP_AGENT_PORT=8792
+          "$A" serve > "$RUNNER_TEMP/serve2.log" 2>&1 &
+          for i in $(seq 1 20); do [ -s "$DESKTOP_AGENT_DIR/token.txt" ] && "$A" ping > /dev/null 2>&1 && break; sleep 0.5; done
+          rc=0; python3 mcp/mcp_smoke.py mcp/ahk_mcp.py || rc=$?
+          "$A" stop-server || true
+          echo "--- serve2.log"; cat "$RUNNER_TEMP/serve2.log"
+          exit $rc
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-agent-macos
