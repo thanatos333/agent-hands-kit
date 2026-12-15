@@ -17,6 +17,10 @@ on:
       - 'desktop-agent-macos/**'
       - '.github/workflows/desktop-agent-macos.yml'
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner label (macos-15 = arm64, macos-15-intel = x86_64)'
+        default: 'macos-15'
 
 permissions:
   contents: write   # only used to attach the zip to a release on a desktop-agent-macos-v* tag
@@ -37,7 +41,7 @@ jobs:
       - run: swift test --skip-build
 
   macos:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     steps:
       - uses: actions/checkout@v5
       - run: sw_vers && swift --version
