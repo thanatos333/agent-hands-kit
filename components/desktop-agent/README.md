@@ -99,6 +99,7 @@ task needs. The tables below are generated from the same data (`check-docs.ps1` 
 | `hold <key> <ms>` | hold a key for an exact time (blocks until done) | lease hwnd | 1.0 |
 | `move x y \| move dx dy --rel [--steps n] [--interval-ms ms]` | move the cursor to a screen point; --rel sends a raw relative delta (game camera look, works with a hidden cursor); --steps n (1.7.1) splits it into n parts sent --interval-ms apart (default 10; n<=1000, total<=10 s) for smooth, even turns | lease hwnd | 1.0 |
 | `raw '<json events>' \| raw --file f.json` | low-level SendInput events when no command fits, e.g. holding a mouse button: {"kind":"mouse","flags":f,"dx":n,"dy":n,"data":n} with MOUSEEVENTF bits (1 move relative, 2/4 left down/up, 8/16 right down/up, 0x800 wheel by data, 0x8000 absolute: pixel "x"/"y" are converted); {"kind":"key","vk":n\|"scan":n,"flags":n,"down":true\|false} | lease hwnd | 1.0 |
+| `mouse-stream dx dy [--step n] [--interval-ms ms] [--button none\|left\|right\|middle] [--pre-ms ms] [--post-ms ms] [--no-coalesce]` | 1.7.2: press a button (optional), stream relative mouse deltas of at most --step counts (default 4) every --interval-ms (default 8), release the button, all in one action (sequence/step can use it as {"do":"mouse-stream","dx":n,"dy":n,...}); for apps that read the mouse's movement itself (raw input / DirectInput, e.g. an orbit camera dragged with a held button) where move/drag do nothing. --pre-ms/--post-ms (default 50) hold the button before/after the motion; <=5000 events, <=15 s | lease hwnd | 1.7.2 |
 | `sequence <json> \| sequence --file f [--dry-run] [--quiet] [--inline]` | a timed batch of steps with checks, executed server-side | lease hwnd | 1.0 |
 | `step ['<json steps>' \| --file f] [--client w \| --window w \| --rect x,y,w,h] [--settle-ms n \| --stable ms --timeout ms \| --no-settle] [--scale s] [--image-out p]` | act, settle, capture in ONE request: the low-latency loop for remote/game control (inline JPEG) | lease hwnd | 1.7.1 |
 | `plan '<json steps>' [--cancel]` | asynchronous timed keys (returns at once); a newer plan or a firing watch supersedes it | lease hwnd | 1.6 |
@@ -158,6 +159,25 @@ Warnings (`warnings[]` in successful responses, each with `message` and `next`) 
 <!-- /generated:warnings -->
 
 The error codes are in [AGENTS.md, section 5](../../AGENTS.md#5-error-codes-desktop-agent).
+
+### v1.7.2 (2026-12-15) — mouse-stream: relative mouse deltas with a held button, in one action
+
+Some apps read the mouse's movement itself (raw input / DirectInput deltas), not the cursor position: an orbit
+camera dragged with a held button, for example. `mouse-stream` presses a button (optional), streams relative
+`MOUSEEVENTF_MOVE` deltas of at most `--step` counts every `--interval-ms`, and releases the button, all in one
+action, so the button is never left held between requests (it is released in a `finally`, even on failure).
+
+```
+desktop-agent mouse-stream 400 0 --button right                 # turn an orbit camera: 100 x 4 counts, 8 ms apart
+desktop-agent mouse-stream -300 120 --step 2 --interval-ms 4 --button left --pre-ms 100 --post-ms 100
+```
+
+- Defaults: `--step 4`, `--interval-ms 8`, `--button none`, `--pre-ms 50` / `--post-ms 50` (button held before the
+  first and after the last delta). `--no-coalesce` adds `MOUSEEVENTF_MOVE_NOCOALESCE`, so a raw-input reader gets one
+  message per event (otherwise Windows may merge them; the total is the same).
+- The parts sum exactly to `dx, dy`; at most 5000 events and 15 s, else `BAD_ARGUMENT` and nothing is sent.
+- As a sequence / step / plan step: `{"do":"mouse-stream","dx":400,"dy":0,"button":"right"}`. Skipped in dry-run.
+- `move` and `raw` are unchanged.
 
 ### v1.7.1 (2026-12-04) — act and look in one round trip (low-latency stage 1)
 

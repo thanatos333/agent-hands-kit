@@ -119,6 +119,33 @@ string Show((int dx, int dy)[] p) => string.Join(" ", p.Select(q => $"{q.dx},{q.
     Check("shot rect + client rejected", E("{\"shot\":{\"rect\":[0,0,5,5],\"client\":\"x\"}}")?.Contains("only one") == true);
 }
 
+// --- MouseStream (1.7.2)
+{
+    var p = MouseStream.Plan(600, 0, 4);
+    Check("stream 600/4 = 150 events of 4", p.Length == 150 && p.All(q => q == (4, 0)), $"{p.Length}");
+    p = MouseStream.Plan(-601, 37, 4);
+    Check("stream sums exactly, no event over step", p.Sum(q => q.dx) == -601 && p.Sum(q => q.dy) == 37 && p.All(q => Math.Abs(q.dx) <= 4 && Math.Abs(q.dy) <= 4), $"{p.Length}");
+    Check("stream event count = ceil(max/step)", MouseStream.EventCount(-601, 37, 4) == 151 && p.Length == 151);
+    Check("stream zero move = no events", MouseStream.Plan(0, 0, 4).Length == 0);
+    var rnd = new Random(77); bool ok = true; string bad = "";
+    for (int k = 0; k < 2000; k++)
+    {
+        int dx = rnd.Next(-20000, 20001), dy = rnd.Next(-20000, 20001), st = rnd.Next(1, 200);
+        if (MouseStream.EventCount(dx, dy, st) > MouseStream.MaxEvents) continue;
+        var r = MouseStream.Plan(dx, dy, st);
+        if (r.Sum(q => (long)q.dx) != dx || r.Sum(q => (long)q.dy) != dy || r.Any(q => Math.Abs(q.dx) > st || Math.Abs(q.dy) > st)) { ok = false; bad = $"{dx},{dy},{st}"; break; }
+    }
+    Check("stream random: exact sums, |part| <= step", ok, bad);
+    Check("stream validate defaults ok", MouseStream.Validate(600, 0, 4, 8, "right", 50, 50) == null);
+    Check("stream validate button only ok", MouseStream.Validate(0, 0, 4, 8, "left", 50, 50) == null);
+    Check("stream validate nothing rejected", MouseStream.Validate(0, 0, 4, 8, "none", 50, 50)?.Contains("nothing") == true);
+    Check("stream validate bad button", MouseStream.Validate(10, 0, 4, 8, "x1", 0, 0)?.Contains("--button") == true);
+    Check("stream validate step 0", MouseStream.Validate(10, 0, 0, 8, "none", 0, 0)?.Contains("--step") == true);
+    Check("stream validate too many events", MouseStream.Validate(100000, 0, 1, 0, "none", 0, 0)?.Contains("events") == true);
+    Check("stream validate too long", MouseStream.Validate(4000, 0, 1, 10, "none", 0, 0)?.Contains("ms") == true);
+    Check("stream planned ms with button", MouseStream.PlannedMs(40, 0, 4, 10, "right", 50, 60) == 9 * 10 + 110);
+    Check("stream planned ms no button ignores holds", MouseStream.PlannedMs(40, 0, 4, 10, "none", 50, 60) == 90);
+}
 // --- InlineImage
 {
     var o = new JsonObject();

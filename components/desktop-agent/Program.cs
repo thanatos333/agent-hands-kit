@@ -396,6 +396,16 @@ internal static class Program
                 if (p.Flag("steps") != null) req["steps"] = p.FlagInt("steps", 1);
                 if (p.Flag("interval-ms") != null) req["intervalMs"] = p.FlagInt("interval-ms", RelMove.DefaultIntervalMs);
                 break;
+            case "mouse-stream":
+                req["action"] = "mouse-stream";
+                req["dx"] = int.Parse(p.Pos(0)); req["dy"] = int.Parse(p.Pos(1));
+                if (p.Flag("step") != null) req["step"] = p.FlagInt("step", MouseStream.DefaultStep);
+                if (p.Flag("interval-ms") != null) req["intervalMs"] = p.FlagInt("interval-ms", MouseStream.DefaultIntervalMs);
+                if (p.Flag("button") is string msb) req["button"] = msb;
+                if (p.Flag("pre-ms") != null) req["preMs"] = p.FlagInt("pre-ms", MouseStream.DefaultPreMs);
+                if (p.Flag("post-ms") != null) req["postMs"] = p.FlagInt("post-ms", MouseStream.DefaultPostMs);
+                if (p.Switch("no-coalesce")) req["noCoalesce"] = true;
+                break;
             case "path":
             {
                 req["action"] = "path";
@@ -838,6 +848,9 @@ internal static class Program
           move x y [--rel]                               absolute, or relative delta with --rel
           move dx dy --rel --steps n [--interval-ms ms]  relative move split into n parts sent
                      ms apart (default 10): smooth, even camera turns in games
+          mouse-stream dx dy [--step n] [--interval-ms ms] [--button none|left|right|middle]
+                     [--pre-ms ms] [--post-ms ms] [--no-coalesce]   (1.7.2) button down ->
+                     relative deltas of <=step counts every interval -> button up, one action
           path x,y x,y [x,y ...] [--duration ms]         smooth timed cursor path
                      [--profile taper|taper-in|taper-out|constant] [--peak 0-1024]
                      [--pressure n]  with any pressure option (or x,y,pressure

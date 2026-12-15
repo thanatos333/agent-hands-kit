@@ -345,6 +345,29 @@ internal static class DesktopOps
         Send(new[] { MouseInput(NativeMethods.MOUSEEVENTF_MOVE, dx, dy) });
     }
 
+    /// <summary>v1.7.2 (mouse-stream): relative move, optionally with MOUSEEVENTF_MOVE_NOCOALESCE.</summary>
+    public static void MoveRelativeEx(int dx, int dy, bool noCoalesce)
+    {
+        uint f = NativeMethods.MOUSEEVENTF_MOVE | (noCoalesce ? NativeMethods.MOUSEEVENTF_MOVE_NOCOALESCE : 0u);
+        Send(new[] { MouseInput(f, dx, dy) });
+    }
+
+    /// <summary>v1.7.2 (mouse-stream): a button down or up with no movement (no MOVE/ABSOLUTE bit, the cursor stays).</summary>
+    public static void MouseButtonInPlace(string button, bool down)
+    {
+        uint f = (button, down) switch
+        {
+            ("left", true) => NativeMethods.MOUSEEVENTF_LEFTDOWN,
+            ("left", false) => NativeMethods.MOUSEEVENTF_LEFTUP,
+            ("right", true) => NativeMethods.MOUSEEVENTF_RIGHTDOWN,
+            ("right", false) => NativeMethods.MOUSEEVENTF_RIGHTUP,
+            ("middle", true) => NativeMethods.MOUSEEVENTF_MIDDLEDOWN,
+            ("middle", false) => NativeMethods.MOUSEEVENTF_MIDDLEUP,
+            _ => throw new InvalidOperationException($"unknown mouse button '{button}'"),
+        };
+        Send(new[] { MouseInput(f, 0, 0) });
+    }
+
     /// <summary>Move the cursor along a polyline, spread evenly over durationMs
     /// with the precise timer — for smooth, game-like pointer motion.</summary>
     public static void MousePath(IReadOnlyList<(int x, int y)> points, int durationMs)

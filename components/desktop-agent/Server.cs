@@ -48,7 +48,7 @@ internal static class Server
     {
         "click", "drag", "scroll", "move", "path", "key", "keydown", "keyup", "hold",
         "raw", "sequence", "step", "type", "setvalue", "scrollintoview", "paste", "focus", "launch",
-        "pen-down", "pen-move", "pen-up", "pen-stroke", "close",
+        "pen-down", "pen-move", "pen-up", "pen-stroke", "close", "mouse-stream",
         "plan", "watch", "release-all",   // v1.6: watches press keys later, so arming one is input too
     };
     /// <summary>Actions where a --hwnd binding is enforced (focus/launch are
@@ -58,7 +58,7 @@ internal static class Server
     {
         "click", "drag", "scroll", "move", "path", "key", "keydown", "keyup", "hold",
         "raw", "sequence", "step", "type", "setvalue", "scrollintoview", "paste",
-        "pen-down", "pen-move", "pen-up", "pen-stroke", "plan",
+        "pen-down", "pen-move", "pen-up", "pen-stroke", "plan", "mouse-stream",
     };
 
     private static string CallerOwner(JsonObject req) => Opt(req, "owner") ?? "default";
@@ -1020,6 +1020,61 @@ internal static class Server
                 }
                 DesktopOps.MoveMouse(Req2(req, "x"), Req2(req, "y"));
                 return new JsonObject { ["moved"] = true };
+            }
+            case "mouse-stream":
+            {
+                // v1.7.2: [button down] -> relative deltas of <= step counts, interval apart -> [button up], in one
+                // action. The button is released in finally, so a failed SendInput never leaves it held.
+                int dx = OptInt(req, "dx", 0), dy = OptInt(req, "dy", 0);
+                int step = OptInt(req, "step", MouseStream.DefaultStep);
+                int intervalMs = OptInt(req, "intervalMs", MouseStream.DefaultIntervalMs);
+                string button = (Opt(req, "button") ?? "none").Trim().ToLowerInvariant();
+                int preMs = OptInt(req, "preMs", MouseStream.DefaultPreMs), postMs = OptInt(req, "postMs", MouseStream.DefaultPostMs);
+                bool noCoalesce = OptBool(req, "noCoalesce", false);
+                if (MouseStream.Validate(dx, dy, step, intervalMs, button, preMs, postMs) is string bad)
+                    throw new AgentError("BAD_ARGUMENT", bad, "capabilities --command mouse-stream");
+                EnsureUnlocked(action);
+                var parts = MouseStream.Plan(dx, dy, step);
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                bool pressed = false;
+                int sent = 0; long sumX = 0, sumY = 0; double motionMs = 0;
+                try
+                {
+                    if (button != "none")
+                    {
+                        DesktopOps.MouseButtonInPlace(button, true);
+                        pressed = true;
+                        if (preMs > 0) DesktopOps.PreciseWait(preMs);
+                    }
+                    double t0 = sw.Elapsed.TotalMilliseconds;
+                    for (int i = 0; i < parts.Length; i++)
+                    {
+                        // Each event is due at t0 + i*interval (no drift); same timing loop as move --rel --steps.
+                        double due = t0 + (double)i * intervalMs;
+                        while (sw.Elapsed.TotalMilliseconds < due)
+                        {
+                            if (due - sw.Elapsed.TotalMilliseconds > 17) Thread.Sleep(1);
+                            else Thread.Yield();
+                        }
+                        if (parts[i].dx == 0 && parts[i].dy == 0) continue;
+                        DesktopOps.MoveRelativeEx(parts[i].dx, parts[i].dy, noCoalesce);
+                        sent++; sumX += parts[i].dx; sumY += parts[i].dy;
+                    }
+                    motionMs = sw.Elapsed.TotalMilliseconds - t0;
+                    if (pressed && postMs > 0) DesktopOps.PreciseWait(postMs);
+                }
+                finally
+                {
+                    if (pressed) DesktopOps.MouseButtonInPlace(button, false);
+                }
+                return new JsonObject
+                {
+                    ["streamed"] = true, ["dx"] = sumX, ["dy"] = sumY, ["events"] = sent, ["step"] = step,
+                    ["intervalMs"] = intervalMs, ["button"] = button,
+                    ["preMs"] = button == "none" ? 0 : preMs, ["postMs"] = button == "none" ? 0 : postMs,
+                    ["noCoalesce"] = noCoalesce,
+                    ["motionMs"] = Math.Round(motionMs, 1), ["durationMs"] = Math.Round(sw.Elapsed.TotalMilliseconds, 1)
+                };
             }
             case "path":
             {

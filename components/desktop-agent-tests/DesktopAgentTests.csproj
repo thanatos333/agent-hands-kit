@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <Compile Include="..\desktop-agent\RelMove.cs" Link="RelMove.cs" />
+    <Compile Include="..\desktop-agent\MouseStream.cs" Link="MouseStream.cs" />
     <Compile Include="..\desktop-agent\InlineImage.cs" Link="InlineImage.cs" />
   </ItemGroup>
 
