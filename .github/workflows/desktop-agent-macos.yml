@@ -1,0 +1,102 @@
+name: desktop-agent-macos
+
+# Builds the macOS desktop-agent (Swift, no dependencies) and runs its protocol tests.
+# Free on public repositories: GitHub-hosted macOS and Ubuntu runners.
+on:
+  push:
+    # branches must be listed too: with only 'tags' GitHub ignores branch pushes (paths are not checked for tag pushes)
+    branches:
+      - '**'
+    tags:
+      - 'desktop-agent-macos-v*'
+    paths:
+      - 'desktop-agent-macos/**'
+      - '.github/workflows/desktop-agent-macos.yml'
+  pull_request:
+    paths:
+      - 'desktop-agent-macos/**'
+      - '.github/workflows/desktop-agent-macos.yml'
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner label (macos-15 = arm64, macos-15-intel = x86_64)'
+        default: 'macos-15'
+
+permissions:
+  contents: write   # only used to attach the zip to a release on a desktop-agent-macos-v* tag
+
+defaults:
+  run:
+    working-directory: desktop-agent-macos
+
+jobs:
+  protocol-tests-linux:
+    # The protocol layer (AgentCore) is plain Foundation: its tests also run on Linux.
+    runs-on: ubuntu-22.04
+    container: swift:5.10-jammy
+    steps:
+      - uses: actions/checkout@v5
+      - run: swift --version
+      - run: swift build --build-tests
+      - run: swift test --skip-build
+
+  macos:
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: sw_vers && swift --version
+      - name: Protocol tests
+        run: swift test
+      - name: Release build (universal arm64 + x86_64)
+        run: swift build -c release --arch arm64 --arch x86_64
+      - name: App bundle (ad-hoc signed; re-sign locally with a stable identity, see README)
+        run: |
+          BIN="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/desktop-agent"
+          file "$BIN"
+          scripts/make-app.sh "$BIN" dist
+          codesign --force --sign - --identifier com.thanatos333.ahk.desktop-agent dist/DesktopAgent.app
+          codesign -dv dist/DesktopAgent.app 2>&1 | head -20
+          dist/DesktopAgent.app/Contents/MacOS/desktop-agent version
+          cp -R scripts mcp README.md dist/
+          (cd dist && ditto -c -k --keepParent DesktopAgent.app DesktopAgent-app.zip && zip -qr desktop-agent-macos.zip DesktopAgent-app.zip scripts mcp README.md)
+      - name: Smoke test of the built app (real HTTP server on the runner; no TCC grants here)
+        run: |
+          A=dist/DesktopAgent.app/Contents/MacOS/desktop-agent
+          export DESKTOP_AGENT_DIR="$RUNNER_TEMP/da" DESKTOP_AGENT_PORT=8791
+          "$A" serve > "$RUNNER_TEMP/serve.log" 2>&1 &
+          for i in $(seq 1 20); do [ -s "$DESKTOP_AGENT_DIR/token.txt" ] && "$A" ping > /dev/null 2>&1 && break; sleep 0.5; done
+          echo "--- ping";   "$A" ping
+          echo "--- status"; "$A" status
+          echo "--- bad token (expect 401)"
+          code=$(curl -s -o "$RUNNER_TEMP/401.json" -w '%{http_code}' -X POST -H 'X-Token: wrong' -d '{"action":"status"}' http://127.0.0.1:8791/); cat "$RUNNER_TEMP/401.json"; echo; test "$code" = 401
+          echo "--- unknown action";  "$A" request '{"action":"no-such-action"}' || true
+          echo "--- monitors";        "$A" monitors || true
+          echo "--- windows";         "$A" windows || true
+          echo "--- screenshot (no Screen Recording grant on the runner: expect PERMISSION_DENIED or an image)"; "$A" request '{"action":"screenshot","scale":0.25}' || true
+          echo "--- permissions";     "$A" permissions || true
+          echo "--- stop-server";     "$A" stop-server
+          sleep 1; ! kill -0 $! 2>/dev/null
+          echo "--- serve.log"; cat "$RUNNER_TEMP/serve.log"
+      - name: MCP wrapper (mcp/ahk_mcp.py) unit checks and end-to-end against the built app
+        run: |
+          python3 mcp/test_ahk_mcp.py
+          A=dist/DesktopAgent.app/Contents/MacOS/desktop-agent
+          export DESKTOP_AGENT_DIR="$RUNNER_TEMP/da2" DESKTOP_AGENT_PORT=8792
+          "$A" serve > "$RUNNER_TEMP/serve2.log" 2>&1 &
+          for i in $(seq 1 20); do [ -s "$DESKTOP_AGENT_DIR/token.txt" ] && "$A" ping > /dev/null 2>&1 && break; sleep 0.5; done
+          rc=0; python3 mcp/mcp_smoke.py mcp/ahk_mcp.py || rc=$?
+          "$A" stop-server || true
+          echo "--- serve2.log"; cat "$RUNNER_TEMP/serve2.log"
+          exit $rc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-agent-macos
+          path: desktop-agent-macos/dist/desktop-agent-macos.zip
+          if-no-files-found: error
+      - name: Attach to release (tags desktop-agent-macos-v* only)
+        if: startsWith(github.ref, 'refs/tags/desktop-agent-macos-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --notes "desktop-agent for macOS (see desktop-agent-macos/README.md)"
+          gh release upload "$GITHUB_REF_NAME" dist/desktop-agent-macos.zip --clobber
