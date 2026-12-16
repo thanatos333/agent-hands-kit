@@ -24,6 +24,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="ReflexTickTests" />
     <!-- v1.7 recipes (design/ai-onboarding.md 4.7), embedded so the single-file exe carries them -->
     <EmbeddedResource Include="recipes\*.json" />
   </ItemGroup>

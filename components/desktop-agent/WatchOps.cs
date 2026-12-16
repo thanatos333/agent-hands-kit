@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Text.Json;
@@ -668,8 +669,29 @@ internal static class WatchOps
     // ---------------------------------------------------------------- scoring
     public static double Score(Detector d, Bitmap img)
     {
-        var (buf, stride) = Bytes(img);
         int w = img.Width, h = img.Height;
+        int stride = checked(w * 4);
+        int size = checked(stride * h);
+        var buf = ArrayPool<byte>.Shared.Rent(size);
+        try
+        {
+            var data = img.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                if (data.Stride == stride)
+                    System.Runtime.InteropServices.Marshal.Copy(data.Scan0, buf, 0, size);
+                else
+                    for (int y = 0; y < h; y++)
+                        System.Runtime.InteropServices.Marshal.Copy(data.Scan0 + y * data.Stride, buf, y * stride, stride);
+            }
+            finally { img.UnlockBits(data); }
+            return ScorePixels(d, buf, stride, w, h);
+        }
+        finally { ArrayPool<byte>.Shared.Return(buf); }
+    }
+
+    private static double ScorePixels(Detector d, byte[] buf, int stride, int w, int h)
+    {
         if (d.Kind == "color")
         {
             var c = DesktopOps.ParseHex(d.Color!);
@@ -688,10 +710,16 @@ internal static class WatchOps
             if (d.Lookalike != null)
                 using (var l = new Bitmap(Path.Combine(FolderOf(d.Id), d.Lookalike))) { d.LookCache = Channel(d, l); d.LookW = l.Width; d.LookH = l.Height; }
         }
-        var img2 = Channel(d, buf, stride, w, h);
-        double s = Ncc.Max(img2, w, h, d.TplCache, d.TplW, d.TplH);
-        if (d.LookCache != null && d.LookW <= w && d.LookH <= h) s -= Ncc.Max(img2, w, h, d.LookCache, d.LookW, d.LookH);
-        return s;
+        // Only transient image channels are pooled. Cached templates need exact-length arrays for Prep.
+        var img2 = ArrayPool<float>.Shared.Rent(w * h);
+        try
+        {
+            FillChannel(d, buf, stride, w, h, img2);
+            double s = Ncc.Max(img2, w, h, d.TplCache, d.TplW, d.TplH);
+            if (d.LookCache != null && d.LookW <= w && d.LookH <= h) s -= Ncc.Max(img2, w, h, d.LookCache, d.LookW, d.LookH);
+            return s;
+        }
+        finally { ArrayPool<float>.Shared.Return(img2); }
     }
 
     internal static (byte[] buf, int stride) Bytes(Bitmap b)
@@ -713,6 +741,12 @@ internal static class WatchOps
     private static float[] Channel(Detector d, byte[] buf, int stride, int w, int h)
     {
         var o = new float[w * h];
+        FillChannel(d, buf, stride, w, h, o);
+        return o;
+    }
+
+    private static void FillChannel(Detector d, byte[] buf, int stride, int w, int h, float[] o)
+    {
         (int R, int G, int B)? key = d.KeyColor != null ? DesktopOps.ParseHex(d.KeyColor) : null;
         float scale = 255f / d.KeyTol;
         for (int y = 0; y < h; y++)
@@ -726,7 +760,6 @@ internal static class WatchOps
                 }
                 else o[y * w + x] = 0.114f * buf[i] + 0.587f * buf[i + 1] + 0.299f * buf[i + 2];
             }
-        return o;
     }
 
     // ================================================================ plans (async timed keys)
@@ -857,7 +890,8 @@ internal static class WatchOps
     internal static readonly object WatchLock = new();
     private static readonly List<Watch> _watches = new();
     private static Thread? _watcher;
-    private static int _intervalMs = 15;
+    private static volatile int _intervalMs = 15;
+    private static readonly bool PeriodicWatch = Environment.GetEnvironmentVariable("AHK_WATCH_PERIODIC") == "1";
     private static long _ticks; private static double _tickMsSum, _tickMsMax;
     private static readonly Dictionary<string, double> _lastScores = new();
 
@@ -959,6 +993,7 @@ internal static class WatchOps
         {
             if (!(req["add"]?.GetValue<bool>() ?? false)) _watches.Clear();
             foreach (var w in parsed) { _watches.RemoveAll(x => x.Id == w.Id); _watches.Add(w); }
+            if (_watches.Count > 0) Monitor.PulseAll(WatchLock);
             if (_watches.Count > 0 && _watcher == null)
             {
                 _watcher = new Thread(WatchLoop) { IsBackground = true, Name = "watcher", Priority = ThreadPriority.AboveNormal };
@@ -1019,13 +1054,24 @@ internal static class WatchOps
 
     private static void WatchLoop()
     {
+        double previousMs = 0;
         while (true)
         {
-            Thread.Sleep(_intervalMs);
+            lock (WatchLock)
+            {
+                while (_watches.Count == 0)
+                {
+                    previousMs = 0;
+                    Monitor.Wait(WatchLock);
+                }
+            }
+            Thread.Sleep(ReflexTick.Delay(_intervalMs, previousMs, PeriodicWatch));
+            previousMs = 0;
             List<Watch> ws;
             lock (WatchLock) ws = _watches.ToList();
             if (ws.Count == 0) continue;
             var sw = System.Diagnostics.Stopwatch.StartNew();
+            using var frame = new ReflexTick(DesktopOps.CaptureBitmap);
             var now = DateTime.Now;
             var scores = new Dictionary<string, double>();
             var crops = new Dictionary<string, Bitmap>();
@@ -1042,14 +1088,14 @@ internal static class WatchOps
                         continue;
                     }
                     if (d.AnchorLost) { d.AnchorLost = false; AddEvent(new JsonObject { ["type"] = "anchor-found", ["det"] = det, ["anchor"] = d.Anchor }); }
-                    var b = DesktopOps.CaptureBitmap(r[0], r[1], r[2], r[3]);
+                    var b = frame.Get(r);
                     lock (DetLock) scores[det] = Score(d, b);
                     crops[det] = b;
                 }
             }
             catch (Exception ex)
             {
-                foreach (var c in crops.Values) c.Dispose();
+                frame.Dispose(); // release before error backoff
                 AddEvent(new JsonObject { ["type"] = "error", ["error"] = ex.Message });
                 Thread.Sleep(500);
                 continue;
@@ -1111,8 +1157,9 @@ internal static class WatchOps
                 Server.Log("watch-fire", $"id={w.Id} det={w.Det} score={v:0.####}{(w.Shadow ? " shadow" : "")}", blocked == null, blocked);
                 if (w.Once) lock (WatchLock) _watches.Remove(w);
             }
-            foreach (var c in crops.Values) c.Dispose();
+            frame.Dispose();
             sw.Stop();
+            previousMs = sw.Elapsed.TotalMilliseconds;
             lock (WatchLock)
             {
                 _ticks++; double ms = sw.Elapsed.TotalMilliseconds; _tickMsSum += ms; _tickMsMax = Math.Max(_tickMsMax, ms);
