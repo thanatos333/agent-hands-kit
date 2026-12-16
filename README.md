@@ -17,7 +17,7 @@ Set yourself up to operate this PC. Apply https://github.com/thanatos333/agent-h
 
 That's all — the agent reads this repository and follows [SETUP.md](SETUP.md) on its own. Any language works; write it in yours if you prefer. Expect a few minutes and possibly a few approval prompts; it is done when the agent shows you the self-check line `DOCTOR_OK`.
 
-Or by hand (Windows 10/11, [.NET 10 SDK](https://dotnet.microsoft.com/download)):
+Or by hand on Windows (Windows 10/11, [.NET 10 SDK](https://dotnet.microsoft.com/download)):
 
 ```powershell
 git clone https://github.com/thanatos333/agent-hands-kit.git; cd agent-hands-kit; dotnet publish components\desktop-agent -c Release -o $env:USERPROFILE\tools\desktop-agent
@@ -29,49 +29,61 @@ On a Mac (Apple silicon or Intel): download `desktop-agent-macos.zip` from the [
 
 **For AI agents:** if you were asked to apply or install this kit, follow [SETUP.md](SETUP.md) "Way C" (Steps 0–2 are required; 3–5 only for apps the user has), then run `doctor.ps1 -Deep` and show the user its last line. Do not report success before `DOCTOR_OK`. To use the kit, start with [AGENTS.md](AGENTS.md) (operating procedure, error codes), the machine-readable tool list [`ahk-manifest.json`](ahk-manifest.json), and the self-check `components/powershell-tools/doctor.ps1`.
 
-## From Microsoft Copilot Studio, with a stop switch
+## What it can do
 
-A Copilot Studio agent runs in the cloud. **PC Bridge** (`components/copilot-studio/`) lets it operate your PC: an MCP
-gateway on 127.0.0.1 with Bearer-key auth, reached over HTTPS (the setup uses Tailscale Funnel). It exposes the
-desktop tools (numbered on-screen items), 15 general-purpose precision tools for screens where those fail (canvas
-apps, CAD, video / image editors, remote desktop) and PowerShell / file tools. `PCBridge-Setup.zip` installs it on
-another PC; without admin rights or Tailscale the installer goes as far as it can and says what is missing
-(`SETUP_PARTIAL`).
+- **See the screen** — UI Automation snapshots with stable element IDs (plus diffs, so a second look costs fewer tokens), screenshots, find-image and OCR, pixel and histogram checks.
+- **Operate apps** — click a named element instead of guessing coordinates, type or paste text, drag along timed paths, draw with a virtual pen (pressure included), scroll, and run multi-step sequences that wait on conditions and verify as they go.
+- **React faster than the model thinks** — reflexes: arm "when this appears, press these keys" inside the agent, and it reacts in tens of milliseconds. Only detectors that passed calibration and a live shadow trial may press anything.
+- **Handle apps that read raw mouse movement** — `mouse-stream` streams relative mouse deltas with a button held, for games and apps that ignore cursor-position moves.
+- **Run creative apps headlessly** — Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice batch wrappers, judged by the files they produce, not by exit codes.
+- **Work on Windows and macOS** — two native agents, one protocol: the same clients drive either machine.
 
-**You can stop it mid-task.** `control-stop.ps1 -Message "..."` makes the gateway refuse every tool call before
-anything runs; the refusal tells the agent to stop and report, and carries your message. `control-run.ps1` resumes.
-No restart, no re-registration.
-
-In daily use on the author's PC since 2026-12-08: through PC Bridge, a Copilot Studio agent has maintained a YouTube
-channel (end screens, cards, playlists), fixed this kit's installer and prepared this release. Registration guide
-(Japanese): [`components/copilot-studio/docs/copilot-studio-registration.ja.md`](components/copilot-studio/docs/copilot-studio-registration.ja.md).
+Measured in daily use on the author's machine: 492 UI operations at an 87.2% success rate, about 1.1 s median per operation.
 
 ## What's inside
 
-- **Desktop Agent** — a small resident C# program: UI Automation snapshots (stable IDs, diffs), screenshots, paste/typing input, timed mouse paths and drags, a virtual pen with pressure, pixel/histogram checks, find-image / OCR, step sequences with checkpoints and dry-run, and a focus lease so two agents don't fight over the same window. Since 1.7.2 it also has **mouse-stream**: relative mouse deltas streamed with a button held, for apps and games that read raw mouse movement rather than cursor position. Since v0.6 also **reflexes**: the agent arms "when this appears, press these keys" in the server, which reacts in tens of milliseconds while the model is still thinking — and only detectors that passed calibration may press anything. v0.7 makes this something a newly introduced AI can build on its own: the agent describes its own capabilities (`capabilities --task ...`), every response names the next command, detectors carry a meaning, follow their window, must pass a live shadow trial before they act, and every fire is checked against an expected outcome. Localhost only, token auth.
-- **Desktop Agent for macOS** — a native Swift agent (`desktop-agent-macos/`) implementing the same HTTP JSON protocol on `127.0.0.1:8791` — same actions (including `step` and `mouse-stream`), same `X-Token` auth — so existing clients drive a Mac unchanged. Universal binary (Apple silicon + Intel); needs Accessibility and Screen Recording permission.
-- **MCP wrapper** — a dependency-free Python stdio MCP server (`desktop-agent-macos/mcp/ahk_mcp.py`) that exposes the desktop agent's actions as MCP tools (status, screenshot, snapshot, click, key, paste, step, and more), so MCP hosts such as Claude Desktop can operate the machine directly. Works against both the Windows and the macOS agent.
-- **App wrappers** — headless runs of Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice, judged by the files they produce.
-- **VOICEVOX harness** — Japanese speech synthesis through the engine API, verified by measuring the output's pitch contour.
-- **Copilot Studio (PC Bridge)** — lets a Microsoft Copilot Studio agent operate the PC: an MCP gateway with Bearer-key auth, general-purpose precision tools for screens where numbered UI items fail (canvas apps, CAD, video/image editors, remote desktop, games), a one-click installer for other PCs, and a guide to registering it (including when Copilot Studio keeps an old tool list). v0.8 adds a **stop switch**: while it is set, every tool call is refused before it runs.
+- **Desktop Agent (Windows)** — a small resident C# program: snapshots, screenshots, input, reflexes, step sequences with checkpoints and dry-run, and a focus lease so two agents don't fight over the same window. It describes its own capabilities (`capabilities --task ...`), and every response names the next command, so a newly introduced AI can learn it on its own.
+- **Desktop Agent (macOS)** — a native Swift agent implementing the same HTTP JSON protocol on `127.0.0.1:8791` (same actions, same `X-Token` auth). Universal binary; needs Accessibility and Screen Recording permission.
+- **MCP wrapper** — a dependency-free Python stdio MCP server that exposes the agent's actions as MCP tools, so MCP hosts can operate the machine directly. Works against both agents.
+- **App wrappers** — headless runs of Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice.
 - **PowerShell tools and patterns** — job control, locks, web/document reading, delegation between AIs via a shared-folder "mailbox". Every tool ends with an `*_OK` / `*_FAILED <reason>` line, so an agent can tell success from failure without reading the whole output.
+- **VOICEVOX harness** — Japanese speech synthesis through the engine API, verified by measuring the output's pitch contour.
 
-Free and open source (MIT). Read [SECURITY.md](SECURITY.md) before use — an agent with these tools can do anything you can do on your desktop.
+Free and open source (MIT).
 
 > Status: v0.10 (2026-12-15). Changelog: [Releases](https://github.com/thanatos333/agent-hands-kit/releases) · Site: https://thanatos333.github.io/agent-hands-kit/
 > Everything here is a sanitized copy of tools in daily use; personal paths, names and secrets have been removed.
 
-## The problem it solves
+## Safety
 
-The execution environment (VM) of a cloud-hosted personal AI can open connections to the outside, but has no entry point that accepts connections from outside. So a setup where another AI or PC sends instructions directly to that AI (over MCP or similar) does not work.
+An agent with these tools can do anything you can do on your desktop. The kit is built to keep that power contained:
 
-This kit takes the other route: **AIs use the entry points built for humans — the desktop GUI, a chat input box, a shared folder — with hands they can operate.** That is how AIs get connected to each other here. In daily use, a cloud AI, a local LLM on the PC and a coding AI on the PC work together this way (verified in real operation, October–November 2026).
+- The desktop agents listen on **localhost only**, with token auth. They are never exposed to the network.
+- Bridges that let a cloud AI reach the machine sit behind key auth, and have a **stop switch**: while it is set, every tool call is refused before anything runs.
+- Read [SECURITY.md](SECURITY.md) before use.
 
-## Three patterns
+## Design principles (learned in real operation)
 
-1. **GUI hands (Desktop Agent)** — a resident agent that "looks, then operates a named element" on the interactive desktop (Windows, and macOS since v0.10). UI Automation snapshots (stable IDs, diffs and pruning to save tokens), screenshots, two input methods (paste / typing), and step sequences that wait on conditions. Localhost with token auth only; never exposed to the network.
-2. **File mailbox** — instead of a direct connection, a shared folder (Google Drive etc.) is where instructions and results are handed over. Comes with a convention for a last-line marker (`*_OK` / `*_FAILED <reason> next: <retry>`) so success can be judged by machine.
-3. **Consult / delegate wrappers** — turn "ask another AI" into one command, including session continuation, saving the answer to a file, and a passphrase drill to prove the route works. Delegation runs on a harness pattern: a task file with fixed premises + a prebuilt scaffold + a guaranteed reporting phase (`patterns/delegation-harness.md`).
+- **Check only at the key points**: one check of the target and the foreground window before acting, and one check of the screen after. Checking over and over costs time and tokens. The design accepts the occasional misclick in exchange for speed.
+- **Judge results by the last-line marker**: success is decided by the final `*_OK` / `*_FAILED` line, not by the body of the output. Long output is capped and the rest saved to a file (`cap-output`).
+- **Trust capabilities you measured, not ones you were told about**: run a small drill (such as a passphrase round trip) through the route you will actually use before relying on it, rather than trusting what a config file says.
+- **Build general parts only**: no special-purpose tools or metrics tuned to one task's failure. Keep only what helps with any task.
+- **Sending tools only on explicit instruction**: tools that send messages are never used without a clear instruction from the user.
+
+## Integrations
+
+- **MCP hosts** (Claude Desktop and others) use the MCP wrapper above to operate a Windows PC or a Mac directly.
+- **Microsoft Copilot Studio** — a cloud agent cannot reach your PC on its own, so **PC Bridge** (`components/copilot-studio/`) puts an MCP gateway with Bearer-key auth in front of the desktop tools, reached over HTTPS (the setup uses Tailscale Funnel). It adds general-purpose precision tools for screens where numbered UI items fail (canvas apps, CAD, editors, games), a one-click installer for other PCs (`PCBridge-Setup.zip`), and the stop switch described under Safety. Registration guide (Japanese): [`components/copilot-studio/docs/copilot-studio-registration.ja.md`](components/copilot-studio/docs/copilot-studio-registration.ja.md).
+
+## Why it's built this way
+
+The execution environment (VM) of a cloud-hosted personal AI can open connections to the outside, but has no entry point that accepts connections from outside — so a setup where another AI sends instructions directly to it (over MCP or similar) does not work. This kit takes the other route: **AIs use the entry points built for humans — the desktop GUI, a chat input box, a shared folder — with hands they can operate.** In daily use, a cloud AI, a local LLM on the PC and a coding AI on the PC work together this way (verified in real operation, October–November 2026).
+
+Three patterns do the work:
+
+1. **GUI hands (Desktop Agent)** — a resident agent that "looks, then operates a named element" on the interactive desktop. Localhost with token auth only.
+2. **File mailbox** — a shared folder (Google Drive etc.) is where instructions and results are handed over, with a last-line marker convention (`*_OK` / `*_FAILED <reason> next: <retry>`) so success can be judged by machine.
+3. **Consult / delegate wrappers** — "ask another AI" as one command, with session continuation, the answer saved to a file, and a passphrase drill to prove the route works (`patterns/delegation-harness.md`).
 
 ## Layout
 
@@ -84,21 +96,13 @@ This kit takes the other route: **AIs use the entry points built for humans — 
 | `components/voicevox-harness/` | Speech synthesis harness that drives VOICEVOX without its GUI (engine API). Shows the accent/pitch plan and verifies the output WAV by measuring F0 | `vv_harness.py` + `vv-say.ps1`. Needs VOICEVOX and Python (numpy/soundfile) |
 | `components/notification-watcher/` | Helper that turns Windows notifications into an event source | Source (storage path configurable by environment variable) |
 | `components/reflex-gym/` | A small test app for reflexes (v0.7): figure with inertia, a door prompt visible only nearby, a look-alike, a success HUD; its own log is the ground truth | Source |
-| `components/copilot-studio/` | **PC Bridge for Microsoft Copilot Studio**: a Streamable-HTTP MCP gateway (Bearer key) that exposes desktop-mcp, 15 precision input/recognition tools and PC tools to a cloud agent, an installer + package builder (`PCBridge-Setup.zip`), and the registration / re-registration / backup guide | Gateway 1.1.0 (Python), with the user stop switch. Needs desktop-agent; desktop-mcp optional |
+| `components/copilot-studio/` | PC Bridge for Microsoft Copilot Studio: an MCP gateway (Bearer key), precision input/recognition tools, an installer + package builder, and the registration / backup guide | Gateway 1.1.0 (Python), with the user stop switch. Needs desktop-agent; desktop-mcp optional |
 | `components/desktop-mcp/` | **Experimental** MCP server over desktop-agent: numbered on-screen items (observe / click / type_text ...) for models that cannot work with coordinates, plus a 10-task benchmark graded by app state, not by the model's claims | desktop-mcp 0.1 (C#). Used by PC Bridge |
 | `patterns/` | Reusable pattern documents: the delegation harness, reflex watches for real-time apps (`reflex-watch.md`, v0.6, updated in v0.7) | Yes |
 | `design/` | Design notes with their evidence (`ai-onboarding.md`: how v0.7 lets a new AI build its own reflexes) | Yes |
 | `mailbox/` | Design and template for the file mailbox | Yes |
 | `docs/` | Architecture document + project site (published with GitHub Pages) | Yes |
 | `SECURITY.md` | Safety design and usage notes | Read before use |
-
-## Design principles (learned in real operation)
-
-- **Check only at the key points**: one check of the target and the foreground window before acting, and one check of the screen after. Checking over and over costs time and tokens. The design accepts the occasional misclick in exchange for speed.
-- **Judge results by the last-line marker**: success is decided by the final `*_OK` / `*_FAILED` line, not by the body of the output. Long output is capped and the rest saved to a file (`cap-output`).
-- **Trust capabilities you measured, not ones you were told about**: run a small drill (such as a passphrase round trip) through the route you will actually use before relying on it, rather than trusting what a config file says.
-- **Build general parts only**: no special-purpose tools or metrics tuned to one task's failure. Keep only what helps with any task.
-- **Sending tools only on explicit instruction**: tools that send messages are never used without a clear instruction from the user.
 
 ## Requirements
 
