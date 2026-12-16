@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions and general discussion
+    url: https://github.com/thanatos333/agent-hands-kit/discussions
+    about: Ask questions and discuss ideas in Discussions instead of opening an issue.
+  - name: Project site
+    url: https://thanatos333.github.io/agent-hands-kit/
+    about: Documentation, demos, and setup guides.
