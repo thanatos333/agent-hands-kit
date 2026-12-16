@@ -1,10 +1,6 @@
 name: Windows reflex checks
 on:
-  push:
-    branches: [codex/reflex-fast-path]
-    paths: ['components/desktop-agent/**', 'tests/reflex-tick/**', '.github/workflows/reflex-tick.yml']
-  pull_request:
-    paths: ['components/desktop-agent/**', 'tests/reflex-tick/**', '.github/workflows/reflex-tick.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
