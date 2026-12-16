@@ -276,6 +276,28 @@ watches, provisional `expect` (confirmed, and a wrong color guess answered with 
 agents, the gym window jumping every 25 s): v0.6 needed 249–483 s, v0.7 193–204 s, and all four v0.7 agents reached
 `armed` through the shadow trial.
 
+### Windows watch performance
+
+During a watch tick, detectors with exactly the same resolved screen rectangle share one capture.
+Different or partially overlapping rectangles still use separate GDI captures. Each tick starts fresh.
+The watcher sleeps while no watches are registered. Color and template scoring reuse temporary
+pixel arrays. Calibration, foreground checks, STOP, leases and shadow review still apply.
+
+By default `--interval 15` waits 15 ms **after** processing. To try a target period instead, set
+`$env:AHK_WATCH_PERIODIC = '1'` in PowerShell **before starting the Windows server in that environment**.
+Setting it on a CLI client does not change a running server. Remove the variable and restart the
+server to revert. The existing 10–1000 ms interval range applies in both modes.
+
+For a 15 ms interval and 9.2 ms of work, periodic mode requests 6 ms of sleep. Overruns yield at
+least 1 ms and never trigger catch-up bursts. Windows scheduling may add delay. Test with shadow
+watches first, since higher sampling rates can increase CPU use and change how often a watch fires.
+To measure observed frequency, divide the change in `watch-status.ticks` by elapsed seconds over
+a steady run. `tickMsMean` excludes sleep. Neither measurement includes the app's response to input.
+
+From the repository root on Windows with .NET 10, run
+`dotnet run --project tests/reflex-tick -c Release`. This offline test uses synthetic bitmaps,
+never sends input, and reports managed allocations and p50/p95/p99 for color scoring alone.
+
 ### v1.6 (2026-12-03) — reflexes: react while the model is still thinking
 
 A model's decide-act cycle takes seconds. In a real-time app that is too slow for things that are on screen for half a
