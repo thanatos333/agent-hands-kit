@@ -5,7 +5,7 @@ namespace DesktopAgent;
 /// One interruptible worker for the latest plan and outstanding key releases.
 /// All state transitions, including the final gate and key send, share one lock.
 internal sealed class PlanScheduler(Action<string> down, Action<string> up,
-    Action<long, string, string?> report) : IDisposable
+    Action<long, string, string?> report, Action<int, int>? move = null) : IDisposable
 {
     private readonly object _gate = new();
     private readonly Dictionary<string, long> _held = new(StringComparer.OrdinalIgnoreCase);
@@ -24,6 +24,10 @@ internal sealed class PlanScheduler(Action<string> down, Action<string> up,
     private int _delayMs;
     internal sealed record Dispatch(long Generation, string Origin, int RequestedDelayMs, double CaptureToSendMs);
     private Dispatch? _last;
+    internal const string Superseded = "superseded";
+    // One pending relative mouse move (follow correction). Moves never wait for
+    // timed key steps, and a newer correction replaces one not yet sent.
+    private (int Dx, int Dy, Func<string?> Blocked, Action<string?> Done)? _move;
     internal Dispatch? LastWatchDispatch => Volatile.Read(ref _last);
     private static long Ticks(int ms) => (long)ms * Stopwatch.Frequency / 1000;
 
@@ -34,12 +38,7 @@ internal sealed class PlanScheduler(Action<string> down, Action<string> up,
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_closed, this);
-            if (ordered.Length > 0 && _worker == null)
-            {
-                var worker = new Thread(Run) { IsBackground = true, Name = "plan", Priority = ThreadPriority.AboveNormal };
-                worker.Start();
-                _worker = worker;
-            }
+            if (ordered.Length > 0) EnsureWorker();
             // A monitored plan owns its keys exclusively across replacements.
             Supersede(cancel || monitor != null || _monitor != null);
             if (_failed.Count > 0)
@@ -61,6 +60,30 @@ internal sealed class PlanScheduler(Action<string> down, Action<string> up,
         }
     }
 
+    private void EnsureWorker()
+    {
+        if (_worker != null) return;
+        var worker = new Thread(Run) { IsBackground = true, Name = "plan", Priority = ThreadPriority.AboveNormal };
+        worker.Start();
+        _worker = worker;
+    }
+
+    /// <summary>Queue one relative mouse move, checked against <paramref name="blocked"/> right before it is sent.
+    /// <paramref name="done"/> gets null when sent, <see cref="Superseded"/> when a newer move replaced it
+    /// unsent, or the blocking reason. Moves are sent in the order they were queued.</summary>
+    internal void Move(int dx, int dy, Func<string?> blocked, Action<string?> done)
+    {
+        if (move == null) throw new InvalidOperationException("this scheduler has no mouse path");
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_closed, this);
+            EnsureWorker();
+            _move?.Done(Superseded);
+            _move = (dx, dy, blocked, done);
+            Monitor.Pulse(_gate);
+        }
+    }
+
     internal string[] Held() { lock (_gate) return _held.Keys.ToArray(); }
 
     internal int ReleaseAll()
@@ -68,6 +91,8 @@ internal sealed class PlanScheduler(Action<string> down, Action<string> up,
         lock (_gate)
         {
             int count = _held.Count;
+            _move?.Done(Superseded);
+            _move = null;
             Supersede(true);
             Monitor.Pulse(_gate);
             return count - _held.Count;
@@ -117,6 +142,19 @@ internal sealed class PlanScheduler(Action<string> down, Action<string> up,
             lock (_gate)
             {
                 if (_closed) return;
+                if (_move is { } pending)
+                {
+                    _move = null;
+                    string? outcome;
+                    try
+                    {
+                        outcome = pending.Blocked();
+                        if (outcome == null) move!(pending.Dx, pending.Dy);
+                    }
+                    catch (Exception e) { outcome = "mouse move: " + e.Message; }
+                    pending.Done(outcome);
+                    continue;
+                }
                 long due = _next < _steps.Length ? _start + Ticks(_steps[_next].At) : long.MaxValue;
                 string? release = null;
                 foreach (var pair in _held)

@@ -775,7 +775,8 @@ internal static class WatchOps
     private static readonly PlanScheduler Plans = new(DesktopOps.KeyDown, DesktopOps.KeyUp,
         (gen, origin, reason) => AddEvent(reason == null
             ? new JsonObject { ["type"] = "plan-superseded", ["gen"] = gen, ["origin"] = origin, ["pressedAny"] = false }
-            : new JsonObject { ["type"] = "plan-aborted", ["gen"] = gen, ["origin"] = origin, ["reason"] = reason }));
+            : new JsonObject { ["type"] = "plan-aborted", ["gen"] = gen, ["origin"] = origin, ["reason"] = reason }),
+        DesktopOps.MoveRelative);
     internal sealed record Step(string Key, int Ms, int At);
 
     public static List<Step> ParseSteps(JsonNode? node, int maxAt = 10000)
@@ -885,11 +886,15 @@ internal static class WatchOps
         public MultiTrack? Multi;
         public AutoColor? ColorRoute;
         public FollowProgram? Follow;
+        public PlanScheduler? Input;          // set only for a non-shadow follow (follow.input)
+        public Func<string?>? InputBlocked;   // the same gates as a fire, checked before every move
         internal void ConfigureFollow(JsonNode config, int[]? rect = null)
         {
-            if (!Shadow || Track == null)
-                throw new AgentError("BAD_ARGUMENT", "follow requires a shadow color watch with trackMs");
-            Follow = FollowProgram.Parse(config, Multi != null, rect);
+            if (Track == null)
+                throw new AgentError("BAD_ARGUMENT", "follow requires a color watch with trackMs");
+            if (!Shadow && RequireHwnd == 0)
+                throw new AgentError("BAD_ARGUMENT", "follow on a non-shadow watch sends mouse input: set requireHwnd to the window that receives it");
+            Follow = FollowProgram.Parse(config, Multi != null, rect, !Shadow);
             if (Follow.Stages != null)
                 Follow.Stages.Changed = (stage, complete) => AddEvent(new JsonObject
                 {
@@ -913,8 +918,12 @@ internal static class WatchOps
             {
                 long now = System.Diagnostics.Stopwatch.GetTimestamp();
                 double x = (width - 1) / 2.0, y = (height - 1) / 2.0;
-                if (Multi != null && captured != 0) Follow.UpdateGroup(Multi, captured, now, x, y);
-                else Follow.Update(position, captured, now, x, y);
+                var output = Multi != null && captured != 0
+                    ? Follow.UpdateGroup(Multi, captured, now, x, y)
+                    : Follow.Update(position, captured, now, x, y);
+                // A shadow watch never reaches here with Input set; check anyway.
+                if (!Shadow && Input != null && Follow.Input is { } mouse && mouse.Next(output) is { } counts)
+                    Input.Move(counts.Dx, counts.Dy, InputBlocked ?? (() => "NO_INPUT_GATE"), mouse.Done);
             }
             if (_visible == position.HasValue) return;
             _visible = position.HasValue;
@@ -932,7 +941,7 @@ internal static class WatchOps
         public DateTime Last = DateTime.MinValue;
         public double MaxScore = double.NaN;
         public int FireCount;
-        public bool Acts => !Shadow && (Then.Count > 0 || ReleaseHeld);
+        public bool Acts => !Shadow && (Then.Count > 0 || ReleaseHeld || Follow?.Input != null);
     }
 
     internal static readonly object WatchLock = new();
@@ -974,7 +983,7 @@ internal static class WatchOps
             {
                 Id = o["id"]?.GetValue<string>() ?? $"w{i}:{det}", Det = det, Owner = owner, Shadow = shadow,
                 Then = shadow ? new() : ParseSteps(o["then"], 3000),
-                Once = o["once"]?.GetValue<bool>() ?? !shadow,
+                Once = o["once"]?.GetValue<bool>() ?? (!shadow && o["follow"] == null),
                 RefireMs = Math.Clamp(o["refireMs"]?.GetValue<int>() ?? (shadow ? 1500 : 500), 50, 60000),
                 SettleMs = Math.Clamp(o["settleMs"]?.GetValue<int>() ?? 0, 0, 3000),
                 ReleaseHeld = !shadow && (o["releaseHeld"]?.GetValue<bool>() ?? true),
@@ -1000,9 +1009,9 @@ internal static class WatchOps
                 var d = Get(det);
                 if (o["trackMs"] is JsonNode lead)
                 {
-                    if (!shadow || d.Kind != "color" || lead is not JsonValue value ||
+                    if ((!shadow && o["follow"] == null) || d.Kind != "color" || lead is not JsonValue value ||
                         !value.TryGetValue<int>(out int ms) || ms is < 0 or > 100)
-                        throw new AgentError("BAD_ARGUMENT", "trackMs requires a shadow color watch and an integer 0..100");
+                        throw new AgentError("BAD_ARGUMENT", "trackMs requires a color watch that is shadow or has follow, and an integer 0..100");
                     w.Track = new ColorTrack(ms);
                     if (o["trackCount"] is JsonNode count)
                     {
@@ -1044,6 +1053,20 @@ internal static class WatchOps
                         ["code"] = "ACTING_ON_CALIBRATED", ["message"] = $"'{det}' acts without a shadow trial (allowCalibrated)",
                         ["next"] = w.ExpectDet == null ? "add \"expect\":{\"det\":\"<success detector>\",\"withinMs\":2000} so the fire is checked" : "check the outcome events after it fires",
                     });
+                }
+                if (w.Follow?.Input != null)
+                {
+                    var watch = w;
+                    var detector = d;
+                    w.Input = Plans;
+                    w.InputBlocked = () =>
+                    {
+                        // No DetLock here: this runs under the scheduler lock.
+                        if (NativeMethods.GetForegroundWindow().ToInt64() != watch.RequireHwnd) return "WINDOW_NOT_FOREGROUND";
+                        if (watch.RequireFg != null && !DesktopOps.ForegroundInfo().Title.StartsWith(watch.RequireFg, StringComparison.Ordinal))
+                            return "WINDOW_NOT_FOREGROUND";
+                        return Blocked(watch.Owner, detector.Fire, detector.Schema == 1 || detector.Armed || watch.AllowCalibrated);
+                    };
                 }
                 if (d.Anchor == null)
                     warnings.Add(new JsonObject { ["code"] = "UNANCHORED", ["message"] = $"'{det}' uses absolute screen pixels; it breaks if the window moves", ["next"] = $"detector show {det}" });

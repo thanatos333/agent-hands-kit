@@ -322,6 +322,7 @@ WatchBufferTests.Run(false);
 }
 TrackTests.Run();
 FollowTests.Run();
+FollowInputTests.Run();
 ReadbackTests.Run();
 AutoColorTests.Run();
 FrameProbe.CheckObjectLifetime();

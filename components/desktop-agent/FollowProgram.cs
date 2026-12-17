@@ -4,7 +4,9 @@ using System.Text.Json.Nodes;
 namespace DesktopAgent;
 
 // A bounded, local shadow controller. The server publishes the correction only.
-// The feedback probe applies it to its own markers; there is no desktop input path.
+// The feedback probe applies it to its own markers. On an acting (non-shadow) watch,
+// follow.input converts the correction to relative mouse counts (FollowInput) sent
+// through the plan scheduler; a shadow watch never sends input.
 internal sealed class FollowProgram(int confirmFrames, int maxStepPx, int deadbandPx)
 {
     internal readonly record struct Output(string State, double Dx = 0, double Dy = 0)
@@ -32,17 +34,18 @@ internal sealed class FollowProgram(int confirmFrames, int maxStepPx, int deadba
     private int _maxDecisionMs;
     private bool _boundedGpu;
     internal FollowStages? Stages { get; private set; }
+    internal FollowInput? Input { get; private set; }
     internal long GpuDeadline(long acquired) => _boundedGpu
         ? acquired + Stopwatch.Frequency * _maxDecisionMs / 1000 : 0;
     private long _lateObservations;
     private double _leadMs;
     private (double X, double Y, long At) _older, _recent;
 
-    internal static FollowProgram Parse(JsonNode node, bool multi = false, int[]? rect = null)
+    internal static FollowProgram Parse(JsonNode node, bool multi = false, int[]? rect = null, bool acting = false)
     {
         if (node is not JsonObject config) throw new AgentError("BAD_ARGUMENT", "follow must be an object");
         foreach (var field in config)
-            if (field.Key is not ("confirmFrames" or "maxStepPx" or "deadbandPx" or "seed" or "leadFrames" or "earlyLead" or "alignPx" or "maxDecisionMs" or "boundedGpu" or "stages"))
+            if (field.Key is not ("confirmFrames" or "maxStepPx" or "deadbandPx" or "seed" or "leadFrames" or "earlyLead" or "alignPx" or "maxDecisionMs" or "boundedGpu" or "stages" or "input"))
                 throw new AgentError("BAD_ARGUMENT", $"unknown follow option '{field.Key}'");
         int maxStep = Read("maxStepPx", 12, 1, 256);
         int confirm = Read("confirmFrames", 3, 2, 6);
@@ -50,6 +53,14 @@ internal sealed class FollowProgram(int confirmFrames, int maxStepPx, int deadba
             Read("deadbandPx", 1, 0, 256));
         if (config.TryGetPropertyValue("stages", out var stages))
             result.Stages = new FollowStages(stages, maxStep);
+        if (config.TryGetPropertyValue("input", out var input))
+        {
+            if (!acting)
+                throw new AgentError("BAD_ARGUMENT", "follow.input sends mouse input: use it on a watch without \"shadow\":true");
+            result.Input = FollowInput.Parse(input);
+        }
+        else if (acting)
+            throw new AgentError("BAD_ARGUMENT", "follow on a non-shadow watch needs follow.input {\"gain\":g} (mouse counts per pixel)");
         result._leadFrames = Read("leadFrames", 0, 1, 3);
         if (config.TryGetPropertyValue("earlyLead", out var early) &&
             (early is not JsonValue enabled || !enabled.TryGetValue<bool>(out result._earlyLead) ||
@@ -223,6 +234,7 @@ internal sealed class FollowProgram(int confirmFrames, int maxStepPx, int deadba
                 result["aligned"] = current.State == "following" && _aligned;
             }
             if (_leadFrames > 0) result["effectiveLeadMs"] = current.State == "following" ? Math.Round(_leadMs, 3) : 0;
+            if (Input != null) result["input"] = Input.Snapshot();
             return result;
         }
     }

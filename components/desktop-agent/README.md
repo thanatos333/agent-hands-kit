@@ -513,6 +513,29 @@ inside a 320×72 test window. Both read the target and their own marker from
 captured pixels. Orange follows the current position, cyan follows a 10 ms
 forecast. The probe moves only its own markers and does not inject input.
 
+#### Follow with real mouse input (opt-in)
+
+A shadow watch with `follow` only publishes the correction. To send it as relative
+mouse movement, register the same follow on a **non-shadow** watch and add
+`follow.input`. Shadow watches reject `input`, and a non-shadow follow without it is
+refused, so existing calls keep their behavior.
+
+```json
+[{"id":"aim","det":"marker","trackMs":0,"requireHwnd":123456,"releaseHeld":false,
+  "follow":{"confirmFrames":2,"maxStepPx":20,"deadbandPx":2,"input":{"gain":0.5,"maxCounts":20}}}]
+```
+
+`gain` (required, 0 < gain <= 8) converts pixels to mouse counts and `maxCounts`
+(1..1024, default 64) caps each move. Fractions carry over between frames and reset
+on loss. The watch needs `requireHwnd` and the rights of an acting watch (armed
+detector or `allowCalibrated`). Each correction goes to the plan scheduler, which
+checks the foreground window, the lease, the stop file and the lock state right
+before sending it. A correction still unsent when the next one arrives is
+superseded. A follow watch defaults to `once:false`. `watch-status.follow.<id>.input`
+counts `corrections`, `sent`, `superseded` and `blocked` (with `lastBlock`) and sums
+`totalDx`/`totalDy`. Mouse acceleration applies to these relative moves, so tune
+`gain` on the target.
+
 #### Multiple objects in one color region
 
 Add `trackCount` (integer 2–8) to a calibrated shadow color watch with
