@@ -331,9 +331,10 @@ benchmark saves pixels or sends input. Copy timings begin after acquisition. Loo
 rates include waits and can include repeated screen contents. They do not measure
 input latency. Use a moving desktop for meaningful update counts.
 
-To try the backend, place only the locally built `ahk_dxgi.dll` beside the matching
-server executable and set `AHK_WATCH_DXGI_SHADOW=1` in the server environment before
-startup. With `AHK_WATCH_PERIODIC=1` also set, an all-shadow list accepts intervals
+To try the backend, place `ahk_dxgi.dll` beside the matching server executable
+(`dotnet publish` builds it into the publish output automatically when the Visual
+C++ tools are installed; without them, run `dxgi\build.cmd <out dir>` by hand) and
+set `AHK_WATCH_DXGI_SHADOW=1` in the server environment before startup. With `AHK_WATCH_PERIODIC=1` also set, an all-shadow list accepts intervals
 down to 4 ms. Adding any non-shadow watch restores GDI and the 10 ms minimum.
 Unset the DXGI variable and restart to disable. Ordinary shadow review and image
 retention still apply to real watches. Validate detector scores against GDI before

@@ -29,4 +29,27 @@
     <EmbeddedResource Include="recipes\*.json" />
   </ItemGroup>
 
+  <!-- Optional DXGI fast capture: build the native ahk_dxgi.dll (dxgi\build.cmd) into the
+       publish output when the Visual C++ toolchain is installed, so the published folder
+       carries it beside desktop-agent.exe. Skipped quietly without the tools (e.g. CI):
+       the server then falls back to GDI capture. Enable at runtime by setting
+       AHK_WATCH_DXGI_SHADOW=1 in the server environment before startup. -->
+  <Target Name="BuildDxgiDll" AfterTargets="Publish">
+    <PropertyGroup>
+      <!-- TrimEnd: a trailing backslash would escape the closing quote of a command argument.
+           The native build runs in the intermediate dir so its .obj/.lib by-products stay out
+           of the publish output; only the DLL is copied across. -->
+      <_DxgiOut>$(PublishDir.TrimEnd('\'))</_DxgiOut>
+      <_DxgiBuildDir>$([MSBuild]::NormalizePath('$(IntermediateOutputPath)', 'dxgi-build'))</_DxgiBuildDir>
+    </PropertyGroup>
+    <Exec Command="&quot;$(MSBuildProjectDirectory)\dxgi\build.cmd&quot; &quot;$(_DxgiBuildDir)&quot;"
+          IgnoreExitCode="true">
+      <Output TaskParameter="ExitCode" PropertyName="_DxgiExit" />
+    </Exec>
+    <Copy SourceFiles="$(_DxgiBuildDir)\ahk_dxgi.dll" DestinationFolder="$(_DxgiOut)"
+          Condition="'$(_DxgiExit)' == '0'" />
+    <Warning Text="ahk_dxgi.dll was not built (build.cmd exit $(_DxgiExit)); the published server will use GDI capture. Install the Visual C++ tools to enable the DXGI fast path."
+             Condition="'$(_DxgiExit)' != '0'" />
+  </Target>
+
 </Project>
