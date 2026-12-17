@@ -7,6 +7,19 @@ For people running coding agents (Claude Code, Codex, local LLMs with a shell) w
 
 *Claude drawing an illustration in MediBang Paint with mouse and keyboard only, through this kit ([2-min video](https://youtu.be/xSapT3aN2Sw): real screen recording, sped up). Also: [an AI agent modelling a hinge in a CAD app](https://youtu.be/olbPBROgM3w) (full video with narration).*
 
+## The veteran, not the newcomer — and far lighter on tokens
+
+Computer use is suddenly crowded: OpenAI's Skydive, Freefall, and a wave of similar launches. Agent Hands Kit predates all of them. It has been in **daily, real-world operation since October 2026**, and its design is a record of what actually broke along the way: paste verification exists because clipboards got overwritten mid-operation; the focus lease exists because two agents fought over one window; `mouse-stream` exists because some games read raw mouse deltas and ignore everything else; detectors must earn the right to press keys through calibration and a live shadow trial because a confident wrong meaning cost more than a wrong pixel. That know-how is written down where agents can read it — [AGENTS.md](AGENTS.md) (including the complete feature map in section 3c) and the design notes — not locked in a demo video.
+
+It is also built to spend far fewer tokens than screenshot-streaming computer use:
+
+- **Text first, pixels on demand.** The default observation is the UI tree, and a session delta returns only what changed: on a real application tree, 16,731 bytes shrank to 1,047 (about 94% less). A "what is in front?" check costs about 150–470 characters of text instead of a full-screen image.
+- **Watching is free.** Detectors, watches, follow and local programs run inside the agent on your PC. The screen can be monitored continuously and reacted to in milliseconds while the model spends **zero** tokens — no frame stream is sent anywhere.
+- **Images only when they earn their place.** A changed-region screenshot returns just the box that changed (and nothing when nothing changed); when a check fails, the answer includes a small crop of the checked area (about 6 image tokens) instead of a full screenshot.
+- **Any brain, including a local one.** The kit is a tool layer, not a tied cloud service: Claude, Codex, Copilot Studio agents and local LLMs all drive the same machine through it, so the model budget goes to judgement, not to watching pixels move.
+
+Field numbers from daily use are in "What it can do" below; the design evidence is in `design/` and the component READMEs.
+
 ## Quick start
 
 There is exactly one way to install this kit: **let an AI agent do it.** Paste this one line to an AI agent that can run commands on your PC (Claude Code, Codex, Antigravity, a local LLM with a shell):
