@@ -144,6 +144,42 @@ Start with `desktop-agent capabilities --task "<what you want to react to>"`; it
    if it never fired (with the best score it saw). Success is the app's own state (a second detector, a log), never
    your assumption. If fires do not succeed, open the saved frames before changing anything.
 
+### 3c. Spend your turns on decisions, not on watching (v1.8)
+
+Sections 3a-3b cover the mechanics. This section is about economy: a model that only takes screenshots
+and sends one action per round trip spends most of its turns on work the server can do continuously.
+Three habits fix that.
+
+- **Batch with `step`.** Over HTTP/MCP, send a whole sequence in one `step` call: the server runs the
+  actions, waits for the screen to settle, and returns one inline screenshot. Waiting is not an action:
+  put `delay` on the following step (a key hold is a `keydown` whose `keyup` carries the delay).
+  Keys go as `{"do":"key","chord":"ctrl+l"}`.
+- **Read state as deltas.** The first `snapshot` in a delta session returns the full UI tree; later calls
+  return only what changed since the revision you pass. On a real desktop app this cut the payload from
+  16,731 to 1,047 bytes (about 94%). Take a full snapshot again only when you have lost the revision.
+  (The macOS agent refuses delta parameters with an explicit `NOT_SUPPORTED_ON_MACOS` error instead of
+  silently ignoring them.)
+- **Delegate continuous work to the server.**
+  - A target that moves (a game camera subject, a moving control): arm `follow` on its detector instead
+    of correcting the aim from a screenshot every turn. Follow tracks with prediction (median error
+    about 1 px in the kit's own measurements) while you think. A shadow watch never sends input;
+    registering the watch as non-shadow is the switch that lets follow and programs move the mouse.
+  - A fixed reaction ("when X appears, press Y"): a watch with `then`, or a local program, fires inside
+    the server without spending one of your turns.
+  - Waiting for a change: a watch event, not a screenshot polling loop.
+- **Match the mouse to the app.** Apps read the mouse in one of two ways, and the wrong tool silently
+  does nothing. Cursor-position apps (most game cameras, e.g. Genshin) read where the cursor is: use
+  `{"do":"move","relative":true,"x":...,"y":...}` - `dx`/`dy` keys are ignored. Split large moves into steps
+  of 300 or less (games damp large single moves) and verify the heading after moving; sensitivity is
+  not constant. Raw-delta apps (e.g. Cold Waters' external camera) read the movement amounts
+  themselves: coordinate moves, relative moves and drags do nothing there; use
+  `{"do":"mouse-stream", ...}`, which streams small relative deltas with a button held. Run a small test
+  first to learn which type the app is.
+- **Anti-patterns.** Polling screenshots to detect change; one round trip per click; steering a follow
+  target by hand every turn; estimating coordinates from a downscaled screenshot for a consequential
+  click (use `snapshot` elements or visual grounding); declaring success from the same screen you
+  acted on, without a fresh look.
+
 ## 4. Environment facts to check, not assume
 
 | Fact | How to see it | What it changes |
