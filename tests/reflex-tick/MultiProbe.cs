@@ -54,7 +54,7 @@ internal sealed partial class FrameProbe
     internal static void MeasureObjects(Point? origin, FrameProbe? window = null)
     {
         using var dx = origin.HasValue ? new DxgiCapture() : null;
-        if (dx != null)
+        if (dx != null && Environment.GetEnvironmentVariable("AHK_PROBE_PREPARE") != "0")
         {
             long preparing = Stopwatch.GetTimestamp();
             if (!dx.PrepareTracking()) throw new Exception("tracking shader self-check failed");
@@ -130,12 +130,29 @@ internal sealed partial class FrameProbe
         using var process = Process.GetCurrentProcess();
         var cpuStart = process.TotalProcessorTime;
         int acquired = 0;
+        // Production parity: the watcher thread runs AboveNormal; AHK_PROBE_REFLEX=1 applies LatencyMode.
+        bool reflex = Environment.GetEnvironmentVariable("AHK_PROBE_REFLEX") == "1";
+        System.Threading.Thread.CurrentThread.Priority = System.Threading.ThreadPriority.AboveNormal;
+        nint mmcss = 0;
+        if (reflex)
+        {
+            // LatencyMode is opt-in: switch both on unless the run sets them (ablations).
+            if (Environment.GetEnvironmentVariable("AHK_REFLEX_MMCSS") == null) Environment.SetEnvironmentVariable("AHK_REFLEX_MMCSS", "1");
+            if (Environment.GetEnvironmentVariable("AHK_REFLEX_THROTTLE") == null) Environment.SetEnvironmentVariable("AHK_REFLEX_THROTTLE", "0");
+            LatencyMode.DisableThrottling();
+            mmcss = LatencyMode.EnterReflexThread();
+            LatencyMode.Arm(true);
+        }
+        Console.WriteLine($"Reflex mode={reflex} mmcss={mmcss != 0}");
+        SpikeDiag.Calibrate();
+        var diag = new SpikeDiag();
         var timer = Stopwatch.StartNew();
         while (times.Count < 500 && timer.Elapsed.TotalSeconds < 12)
         {
             try
             {
                 if (dx != null && !dx.Acquire(20)) continue;
+                diag.Begin();
                 long start = Stopwatch.GetTimestamp();
                 if (dx == null)
                 {
@@ -225,6 +242,7 @@ internal sealed partial class FrameProbe
                     long end = Stopwatch.GetTimestamp();
                     phases[loop.Count] = (copied-start-dispatch, gpuStart-copied, gpuDone-gpuStart+dispatch, now-gpuDone, end-now);
                     loop.Add(Stopwatch.GetElapsedTime(start, end).TotalMilliseconds);
+                    diag.End(loop.Count - 1, loop[^1], $"copy={Ms(phases[loop.Count - 1].Copy):F3} gpu={Ms(phases[loop.Count - 1].Gpu):F3}");
 
                     // Use the trajectory only to grade the visible result, never as controller input.
                     int offset = LeftPath(number) - 160;
@@ -294,6 +312,9 @@ internal sealed partial class FrameProbe
         {
             process.Refresh();
             Console.WriteLine($"Prefetch={Prefetch} acquired={acquired} processCPU={(process.TotalProcessorTime-cpuStart).TotalMilliseconds/500:F3}ms/update");
+            Console.WriteLine(SpikeDiag.Stats(loop));
+            foreach (var s in diag.Slow) Console.WriteLine(s);
+            Console.WriteLine($"SPIKECAUSE gc={diag.Gc} jit={diag.Jit} preempt={diag.Preempt} busy={diag.Busy}");
             int copyLate = 0, gpuLate = 0, otherLate = 0;
             for (int i = 0; i < loop.Count; i++)
             {

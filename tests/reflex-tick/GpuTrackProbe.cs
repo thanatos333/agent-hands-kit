@@ -161,6 +161,6 @@ internal sealed partial class FrameProbe
             throw new Exception($"incomplete auto follow: bounded={bounded} samples={samples} stopped={stopped} recovered={recovered} {policy.Status().ToJsonString()}");
         Array.Sort(times);
         Console.WriteLine($"Bounded={bounded} skipped={skipped} late={watch.Follow.Snapshot()["lateObservations"]}");
-        Console.WriteLine($"Auto follow {rect[2]}x{rect[3]} matched={samples} stopped={stopped} recovered={recovered} edges={edges} p50/p95={times[199]:F3}/{times[379]:F3}ms over5ms={Array.FindAll(times, ms => ms > 5).Length} {policy.Status().ToJsonString()}");
+        Console.WriteLine($"Auto follow {rect[2]}x{rect[3]} matched={samples} stopped={stopped} recovered={recovered} edges={edges} p50/p95={times[199]:F3}/{times[379]:F3}ms max={times[399]:F3}ms over5ms={Array.FindAll(times, ms => ms > 5).Length} {policy.Status().ToJsonString()}");
     }
 }

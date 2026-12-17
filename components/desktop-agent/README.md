@@ -536,6 +536,33 @@ counts `corrections`, `sent`, `superseded` and `blocked` (with `lastBlock`) and 
 `totalDx`/`totalDy`. Mouse acceleration applies to these relative moves, so tune
 `gain` on the target.
 
+#### Reflex thread scheduling (opt-in, not a proven fix)
+
+Watcher frames over 5 ms were measured to be scheduling delays, not CPU work: the
+thread ran for under 1 ms of a 5-13 ms frame, no GC ran in it, and the wait sat
+mostly in the DXGI copy. They appeared only while other programs kept every core
+busy (none at idle). Optional settings exist for this, **all off by default**:
+
+- `AHK_REFLEX_MMCSS=1`: the watcher and plan threads join the MMCSS "Games" task
+  (otherwise they stay AboveNormal), and the GC runs in `SustainedLowLatency`
+  while watches are armed.
+- `AHK_REFLEX_THROTTLE=0`: the server opts out of Windows 11 power throttling
+  (EcoQoS and ignored timer resolution for a hidden process).
+
+In an interleaved A/B (old and new alternating run by run) these settings did
+**not** reduce the spikes under load reproducibly (60 Hz: 1/5000 frames over 5 ms
+without them, 3/5000 with them). At idle the p95 and maximum were only slightly
+lower (60 Hz p95 2.168 -> 2.114 ms, max 4.518 -> 4.228 ms; 170 Hz p95 1.173 ->
+1.069 ms, max 4.274 -> 3.194 ms), with no frames over 5 ms either way. See
+[RESULTS.md](../../tests/reflex-tick/RESULTS.md#reflex-thread-scheduling).
+
+GPU tracking preparation (`AHK_WATCH_PREPARE_TRACK`) stays off by default: it runs
+on the watcher thread in the first tick (6-18 ms measured) and saves only about
+2 ms on the first frame, so it adds to the first decision instead of removing it.
+`boundedGpu` is a tail cut, not a speedup: at idle the GPU wait never reaches
+`maxDecisionMs`, so results match the unbounded path; under CPU load its event
+wait can be slower.
+
 #### Multiple objects in one color region
 
 Add `trackCount` (integer 2–8) to a calibrated shadow color watch with

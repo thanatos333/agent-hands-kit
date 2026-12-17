@@ -144,6 +144,7 @@ internal static class Server
     public static int Run()
     {
         NativeMethods.timeBeginPeriod(1); // 1ms timer granularity for hold/sequence precision
+        LatencyMode.DisableThrottling();  // opt-in (AHK_REFLEX_THROTTLE=0): keep full clock and the 1 ms timer under EcoQoS
         using var mutex = new Mutex(true, Port == DefaultPort ? "DesktopAgentServeMutex" : $"DesktopAgentServeMutex-{Port}", out bool createdNew);
         if (!createdNew)
         {

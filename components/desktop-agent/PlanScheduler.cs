@@ -137,6 +137,7 @@ internal sealed class PlanScheduler(Action<string> down, Action<string> up,
 
     private void Run()
     {
+        LatencyMode.EnterReflexThread();
         while (true)
         {
             lock (_gate)

@@ -1215,6 +1215,8 @@ internal static class WatchOps
         var desktopFrame = new ReflexTick(DesktopOps.CaptureBitmap);
         var shadowFrame = new ReflexTick(ShadowScreen.Capture);
         double previousMs = 0;
+        LatencyMode.EnterReflexThread();   // opt-in MMCSS "Games" (AHK_REFLEX_MMCSS=1); otherwise stays AboveNormal
+        bool lowLatency = false;
         while (true)
         {
             int delay;
@@ -1222,11 +1224,13 @@ internal static class WatchOps
             {
                 while (_watches.Count == 0)
                 {
+                    if (lowLatency) { LatencyMode.Arm(false); lowLatency = false; }
                     Pacing.Update(_intervalMs, 0, false);
                     ShadowScreen.Dispose();
                     previousMs = 0;
                     Monitor.Wait(WatchLock);
                 }
+                if (!lowLatency && LatencyMode.MmcssEnabled) { LatencyMode.Arm(true); lowLatency = true; }
                 bool paced = Adaptive && _watches.TrueForAll(w => w.Shadow);
                 if (!paced) Pacing.Update(_intervalMs, 0, false);
                 delay = ShadowScreen.Delay(_intervalMs, previousMs, PeriodicWatch, EventMode(_watches)) + Pacing.ExtraMs;

@@ -670,3 +670,52 @@ Two additional 60 Hz runs had four over-5 ms frames out of 1,000. In
 the slowest samples the copy and GPU phases together took 6.801 and
 5.886 ms, while CPU scoring took 0.087 and 0.050 ms. These marker
 benchmarks include verification and exclude OS input.
+
+## Reflex thread scheduling
+
+Ryzen 5 5600X, RTX 3090, 170 Hz primary display. `--multi-60` (60 Hz marker)
+and `--multi` (about 170 Hz), 500 frames per run, loop time in ms. Frames over
+5 ms are classified by `SpikeDiag`: thread CPU cycles, GC pause and JIT time per
+frame. Every over-5 ms frame outside the first frame was `preempt`: the thread
+ran 0.40-0.92 ms of a 5-12.7 ms frame, no GC, and the wait sat in the DXGI copy
+(4.9-12.4 ms) or once in the GPU wait (9.5 ms). None occurred at idle.
+
+`ab.ps1` alternates the default path (old) and `AHK_PROBE_REFLEX=1` (new: MMCSS
+"Games", power-throttling opt-out, GC `SustainedLowLatency`) run by run. Load is
+12 busy threads on 12 logical cores.
+
+| Condition | Rate | Path | Frames | p50 | p95 | Max | Over 5 ms |
+|---|---|---|---|---|---|---|---|
+| Idle | 60 Hz | old | 3000 | 0.956 | 2.168 | 4.518 | 0 |
+| Idle | 60 Hz | new | 3000 | 0.842 | 2.114 | 4.228 | 0 |
+| Idle | 170 Hz | old | 3000 | 0.586 | 1.173 | 4.274 | 0 |
+| Idle | 170 Hz | new | 3000 | 0.567 | 1.069 | 3.194 | 0 |
+| Load | 60 Hz | old | 5000 | 0.992 | 2.277 | 6.710 | 1 |
+| Load | 60 Hz | new | 5000 | 1.000 | 2.487 | 11.782 | 3 |
+| Load | 170 Hz | old | 2000 | 0.656 | 1.499 | 12.739 | 1 |
+| Load | 170 Hz | new | 2500 | 0.634 | 1.287 | 10.197 | 2 |
+
+Under load at 170 Hz, three of twelve runs stopped on the probe's own identity
+check ("correction during merge") and are excluded. A first sequential
+comparison (old runs, then new runs) showed 21 -> 0 over-5 ms frames in 2,000 at
+60 Hz under load, but the interleaved comparison did not reproduce it, so the
+settings remain opt-in (`AHK_REFLEX_MMCSS=1`, `AHK_REFLEX_THROTTLE=0`). The
+result is consistent with the wait being outside this thread (DWM or the
+driver), which was not traced.
+
+GPU tracking preparation took 6.434-12.898 ms at idle and 8.079-18.240 ms under
+load. The first frame took 1.679-3.537 ms with preparation and 4.030-5.211 ms
+without it (`AHK_PROBE_PREPARE=0`).
+
+`--gpu-track`, 1280x720 auto follow, 400 matches, `maxDecisionMs` 5:
+
+| Condition | Unbounded p50/p95/max | Bounded p50/p95/max | Bounded skipped/late |
+|---|---|---|---|
+| Idle, run 1 | 0.557/1.274/2.317 | 0.521/1.304/2.412 | 0/0 |
+| Idle, run 2 | 0.516/1.536/1.999 | 0.602/1.294/2.694 | 0/0 |
+| Load, run 1 | 0.609/1.592/2.444 | 1.703/2.584/4.271 (CPU mode chosen) | 0/0 |
+| Load, run 2 | 0.673/1.684/2.470 | 1.259/2.280/3.573 | 0/0 |
+
+The bounded path never reached its limit in these runs, so it cannot be faster
+there. Its fence and event wait can be slower under load. The 50 us stress
+case rejected 20 and recovered 20.
