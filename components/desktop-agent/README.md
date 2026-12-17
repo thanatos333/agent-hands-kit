@@ -36,7 +36,7 @@ and restart the resident task.
 | `windows` / `focus <hwnd\|title>` | List visible windows / bring one to the front |
 | `launch <exe/app name>` | Start an app in the interactive session (file names can also be resolved via cmd) |
 | `screenshot [--window h] [--element id] [--region x,y,w,h] [--format png\|jpg] [--quality n] [--scale s]` | Capture the screen / a window / an element / a rectangle. Returns the saved path and the measured `captureMs`. Saved under `...\desktop-agent\shots\` |
-| `snapshot [hwnd] [--max n] [--region x,y,w,h] [--diff]` | Return the UI Automation tree pruned to interactive elements (see below) |
+| `snapshot [hwnd] [--max n] [--region x,y,w,h] [--diff] [--delta SESSION] [--baseline SESSION]` | Return the UI Automation tree or session changes (see below) |
 | `click / double_click / right_click <id \| x y>` | For elements, the Invoke/Toggle pattern is used first; otherwise a coordinate click |
 | `setvalue <id> <text>` / `scrollintoview <id>` | Set a value (direct input into a field) / scroll an element into view |
 | `type <text>` | Unicode text input (SendInput, surrogate pairs supported) |
@@ -93,7 +93,7 @@ task needs. The tables below are generated from the same data (`check-docs.ps1` 
 | `windows [--process name] [--title text]` | list windows with hwnd, process, window rect and client rect |  | 1.0 |
 | `look [--window w] [--rect x,y,w,h] [--ocr [--lang ja]]` | text-first observation of what is on screen, before any screenshot |  | 1.5 |
 | `screenshot [--window w \| --client w \| --rect x,y,w,h] [--out p] [--format png\|jpg] [--scale s] [--changed] [--inline [--save]] [--image-out p]` | look at pixels; --changed returns only what changed; --inline returns the image as Base64 (1.7.1) |  | 1.0 |
-| `snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff]` | UIA controls of a normal app (clickable element ids) |  | 1.0 |
+| `snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff] [--delta SESSION] [--baseline SESSION]` | UIA controls with clickable IDs. Use --delta for session changes or --baseline to reset. |  | 1.0 |
 | `pixel x y` | color of one screen point |  | 1.0 |
 | `histogram [--rect x,y,w,h \| --window w] [--top n]` | dominant colors of a region (state check, key color for a detector) |  | 1.4 |
 | `find-image --file t.png [--region r \| --window w] [--threshold 0.85]` | locate an element by its picture (one-off; for repeated fast checks use a detector) |  | 1.0 |
@@ -450,6 +450,26 @@ Run `& "$out\ReflexTickTests.exe" --gpu-track` for a moving marker,
 occlusions, similar-color distractions, capacity checks and automatic
 selection with follow output. The comparison reads regions up to 1920×1080
 without saving images or sending input.
+
+Run `& "$out\ReflexTickTests.exe" --cpu-regions` for a CPU-only sweep of
+1080p synthetic frames with zero through 65,536 matching pixels. Expect
+`CPU_REGIONS_OK`. Large regions start with a pooled list of up to 4,096
+coordinates. On overflow the scanner restores complete rows into a mask
+and resumes at the row that filled the list. This preserves the full count
+and connectivity across the transition.
+
+Run `& "$out\ReflexTickTests.exe" --watch-buffers` to isolate registration
+snapshots, detector deduplication and score storage. This in-memory replay
+checks that a warmed watcher can reuse its collections without allocating.
+It excludes capture, scoring, logging and input. Expect `WATCH_BUFFERS_OK`.
+
+With an updated DLL, automatic color selection queues a required verification
+crop before GPU scoring when the crop is missing. It reuses the same staging
+texture and invalidates the region on frame release. With older DLLs the
+normal copy still works. Add `--prefetch` to `--multi` or `--multi-60` to
+compare this order on every frame of the CPU/GPU validation probe.
+Compare the combined loop p95. The GPU phase includes waiting for earlier
+work on the same context, so individual phase times shift with the order.
 
 Run `& "$out\ReflexTickTests.exe" --resources` with a freshly built native DLL
 to compare process CPU time per frame, working set, private bytes, managed
@@ -954,6 +974,39 @@ Learned from a browser-side accessibility snapshot that reached 277 KB:
 - `--region`: keeps only the subtrees that intersect a rectangle (useful for looking at just a dialog; measured 118 → 16 elements).
 - WinUI PopupHost subtrees (transient noise such as key tips) are pruned.
   Open menus and the like appear as separate top-level windows in `windows`; snapshot those instead.
+
+### Session snapshots (Windows, protocol v1)
+
+Run `snapshot 12345 --delta job7 --compact` before and after an action.
+Use `--baseline job7` instead to force a full result. Choose one of these
+or the original `--diff`. Existing `--full` still adjusts depth and count.
+The equivalent JSON request is
+`{"action":"snapshot","window":"12345","deltaSession":"job7"}`.
+Add `"resetDelta":true` to force a baseline. Use a distinct session name
+(1–128 characters) per caller. Names separate state within the agent.
+
+The first result contains `v:1`, `mode:"full"`, an opaque string `window`,
+`revision` and `elements`. A subsequent `mode:"delta"` includes the previous
+revision in `base`, full rows in `added` and `changed`, and IDs in `removed`.
+Replace changed rows completely so omitted flags clear. Match by opaque
+`id` and parent `p`. Sibling order alone is not a change. On a missed base,
+request a baseline. The compact response omits foreground and timing data.
+
+The 16 most recently used combinations of session, window, depth, maximum
+and region are held in agent memory. Restart, eviction or a new window
+instance yields a full response. A limit change in coverage or a missing
+row in a truncated view also triggers a full response to avoid false
+removals. Normal snapshots and `look` leave this history intact. As before,
+element actions use the most recently captured tree.
+
+Windows matches controls by role under a matched parent, preferring a unique
+AutomationId, then a unique runtime ID. Without runtime IDs, it pairs equal
+identifiers and names in sibling order. Identical anonymous siblings can be
+ambiguous. The root survives title edits. Returned attributes include
+integer screen bounds, name, focus, selection, enabled and offscreen flags,
+patterns, toggle, expansion, range and available non-password ValuePattern
+values. A long value has a 120-character preview and `valTruncated:true`.
+Changes beyond the preview are detected using a private digest.
 
 ## Measured latency (2026-11-11, 2560×1440, one monitor, the author's PC)
 

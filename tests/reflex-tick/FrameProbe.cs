@@ -17,6 +17,30 @@ internal sealed partial class FrameProbe : Form
     int id;
 
     [DllImport("dwmapi.dll")] static extern int DwmFlush();
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(nint hwnd, int key, out int value, int size);
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int w, int h, uint flags);
+    private void PrepareMarker()
+    {
+        // Another topmost window can cover the marker even after Show().
+        // Raise only our probe once, without changing focus or geometry.
+        const uint noSize = 1, noMove = 2, noActivate = 0x10;
+        if (!SetWindowPos(Handle, -1, 0, 0, 0, 0, noSize | noMove | noActivate))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        var origin = PointToScreen(Point.Empty);
+        var start = Stopwatch.GetTimestamp();
+        do
+        {
+            Refresh();
+            Marshal.ThrowExceptionForHR(DwmFlush());
+            using var sample = DesktopOps.CaptureBitmap(origin.X, origin.Y, Bits*Cell, Cell*2);
+            if (Decode(sample) == id) return;
+            Thread.Sleep(10);
+        } while (Stopwatch.GetElapsedTime(start).TotalMilliseconds < 300);
+        DwmGetWindowAttribute(Handle, 14, out int cloaked, sizeof(int));
+        throw new InvalidOperationException($"Marker not visible at {origin} (cloaked={cloaked}). Check overlapping windows.");
+    }
+
     [DllImport("gdi32.dll")] static extern int GetDeviceCaps(nint dc, int cap);
 
     protected override bool ShowWithoutActivation => true;
@@ -90,6 +114,7 @@ internal sealed partial class FrameProbe : Form
         target.recovery = recovery;
         if (tracking || multi) target.ClientSize = new Size(320, 72);
         target.Show();
+        if (gpuTrack || multi) target.PrepareMarker();
         using (var g = target.CreateGraphics())
         {
             var dc = g.GetHdc();

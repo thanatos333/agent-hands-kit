@@ -258,6 +258,14 @@ internal static class Program
                 req["depth"] = p.FlagInt("depth", p.Switch("full") ? 14 : 10);
                 req["max"] = p.FlagInt("max", p.Switch("full") ? 1000 : 300);
                 req["diff"] = p.Switch("diff");
+                string? delta = p.Flag("delta"), baseline = p.Flag("baseline");
+                if (p.Switch("delta") || p.Switch("baseline") || (delta != null && baseline != null))
+                    throw new AgentError("BAD_ARGUMENT", "use --delta SESSION or --baseline SESSION");
+                if ((delta ?? baseline) is string session)
+                {
+                    req["deltaSession"] = session;
+                    if (baseline != null) req["resetDelta"] = true;
+                }
                 if (p.Flag("region") is string rg)
                 {
                     var parts = rg.Split(',').Select(int.Parse).ToArray();
@@ -845,9 +853,11 @@ internal static class Program
                      (not an error: settle.stable=false). Default shot: whole screen,
                      JPEG q80 at scale 0.5, inline Base64 in data.shot.image. For games
                      (always moving) use --settle-ms n or a static HUD --settle-rect.
-          snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff] [--full]
+          snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff | --delta SESSION | --baseline SESSION] [--full]
                      UIA tree pruned to interactive elements, compact fields, stable IDs.
                      --diff returns only added/changed/removed vs the previous snapshot.
+                     --delta SESSION starts full, then returns changes for this session and scope.
+                     --baseline SESSION forces a new full result for that scope.
           focus <hwnd|title> [--strict]                  --strict: error FOCUS_FAILED unless it is in front
           close <hwnd|title> [--expect-process name] [--expect-title text] [--timeout ms]
                      close that window by WM_CLOSE (no keyboard, so no focus needed and

@@ -159,6 +159,7 @@ string Show((int dx, int dy)[] p) => string.Join(" ", p.Select(q => $"{q.dx},{q.
     Check("mime jpeg alias", InlineImage.Mime("jpeg") == "image/jpeg" && InlineImage.Mime("png") == "image/png");
 }
 
+SnapshotDeltaTests.Run((name, ok) => Check(name, ok));
 Console.WriteLine($"{passed} passed, {failed} failed");
 Console.WriteLine(failed == 0 ? "UNITTESTS_OK" : $"UNITTESTS_FAILED {failed}");
 return failed == 0 ? 0 : 1;

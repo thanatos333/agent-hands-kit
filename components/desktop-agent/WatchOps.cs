@@ -1164,9 +1164,31 @@ internal static class WatchOps
         return (s, null);
     }
 
+    // Owned by one watcher thread. Keep capacity across iterations but
+    // release all registrations, scores and images before sleeping.
+    internal sealed class WatchBuffers : IDisposable
+    {
+        internal readonly List<Watch> Watches = new();
+        internal readonly Dictionary<string, double> Scores = new();
+        internal readonly Dictionary<string, (Bitmap Image, long Captured)> Crops = new();
+        private readonly HashSet<string> _visited = new();
+        internal bool First(string detector) => _visited.Add(detector);
+
+        public void Dispose()
+        {
+            Watches.Clear();
+            Scores.Clear();
+            Crops.Clear();
+            _visited.Clear();
+        }
+    }
+
     private static void WatchLoop()
     {
         var objects = new BlobSet();
+        var storage = new WatchBuffers();
+        var desktopFrame = new ReflexTick(DesktopOps.CaptureBitmap);
+        var shadowFrame = new ReflexTick(ShadowScreen.Capture);
         double previousMs = 0;
         while (true)
         {
@@ -1183,28 +1205,31 @@ internal static class WatchOps
             }
             if (delay > 0) Thread.Sleep(delay);
             previousMs = 0;
-            List<Watch> ws;
+            using var buffers = storage;
+            var ws = buffers.Watches;
             bool events;
             lock (WatchLock)
             {
-                ws = _watches.ToList();
+                ws.AddRange(_watches);
                 events = EventMode(ws);
             }
             if (ws.Count == 0) continue;
-            var sw = System.Diagnostics.Stopwatch.StartNew();
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
             bool dxgi = UseDxgi(DxgiShadow, ws);
             bool asyncRead = DxgiAsync && events && ws.Count == 1;
             if (dxgi) ShadowScreen.Begin(ws.All(w => w.Edge), events, asyncRead ? ws[0] : null);
             else ShadowScreen.Dispose();
-            using var frame = new ReflexTick(dxgi ? ShadowScreen.Capture : DesktopOps.CaptureBitmap);
+            using var frame = dxgi ? shadowFrame : desktopFrame;
             var now = DateTime.Now;
-            var scores = new Dictionary<string, double>();
-            var crops = new Dictionary<string, (Bitmap Image, long Captured)>();
+            var scores = buffers.Scores;
+            var crops = buffers.Crops;
             bool tracking = ws.Exists(w => w.Track != null);
             try
             {
-                foreach (var det in ws.Select(w => w.Det).Distinct())
+                foreach (var registration in ws)
                 {
+                    var det = registration.Det;
+                    if (!buffers.First(det)) continue;
                     Detector d;
                     lock (DetLock) { if (!Dets.TryGetValue(det, out d!)) { ResetTrack(det); continue; } }
                     int[]? r = Anchor.ScreenRect(d.Rect, d.Anchor);
@@ -1357,11 +1382,10 @@ internal static class WatchOps
                 if (w.Once) lock (WatchLock) _watches.Remove(w);
             }
             frame.Dispose();
-            sw.Stop();
-            previousMs = sw.Elapsed.TotalMilliseconds;
+            previousMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             lock (WatchLock)
             {
-                _ticks++; double ms = sw.Elapsed.TotalMilliseconds; _tickMsSum += ms; _tickMsMax = Math.Max(_tickMsMax, ms);
+                _ticks++; _tickMsSum += previousMs; _tickMsMax = Math.Max(_tickMsMax, previousMs);
                 foreach (var kv in scores) _lastScores[kv.Key] = kv.Value;
             }
         }

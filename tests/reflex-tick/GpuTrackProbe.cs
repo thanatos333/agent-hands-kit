@@ -19,22 +19,20 @@ internal sealed partial class FrameProbe
             var cpu = new double[150];
             var gpu = new double[150];
             int samples = 0, visible = 0, ambiguous = 0, absent = 0;
+            int acquired = 0, decoded = 0;
             var timeout = Stopwatch.StartNew();
             while (samples < 320 && timeout.Elapsed.TotalSeconds < 15)
             {
                 try
                 {
                     if (!dx.Acquire(25)) continue;
+                    acquired++;
                     if (samples == 0)
                     {
-                        // The two halves of a Gray-code cell have opposite
-                        // brightness. Same dimensions, different screen origin.
-                        int x = r[0] + Cell/2, y = r[1] + Cell/2;
-                        dx.Prefetch([x,y,1,1]);
-                        using var bottom = dx.Copy(x,y+Cell,1,1);
-                        using var top = dx.Copy(x,y,1,1);
-                        if (Math.Abs(top.GetPixel(0,0).R - bottom.GetPixel(0,0).R) < 60)
-                            throw new Exception("staged region reused for another origin");
+                        using var marker = dx.Copy(r[0],r[1],Bits*Cell,Cell*2);
+                        if (Decode(marker) <= 0) continue;
+                        decoded++;
+                        ResourceProbe.CheckCrops(dx, r[0], r[1]);
                         if (dx.TrackScore([r[0], r[1], 64, 64], "#123456", 255, out var full) != 1 ||
                             full != new ColorTrack.Blob(31.5,31.5,4096) ||
                             dx.TrackScore([r[0], r[1], 65, 64], "#123456", 255, out var overflow) != null ||
@@ -55,7 +53,7 @@ internal sealed partial class FrameProbe
                 finally { dx.Release(); }
             }
             if (samples < 320 || visible == 0 || (w == 320 && (absent == 0 || ambiguous == 0)))
-                throw new Exception($"insufficient samples {samples}/{visible}/{absent}/{ambiguous}");
+                throw new Exception($"insufficient samples {w}x{h} {samples}/{visible}/{absent}/{ambiguous} acquired={acquired} decodedDuringSetup={decoded}");
             Array.Sort(cpu);
             Array.Sort(gpu);
             Console.WriteLine($"{w}x{h} matched={samples} located={visible} absent={absent} unresolved={ambiguous} CPU p50/p95={cpu[74]:F3}/{cpu[142]:F3}ms GPU p50/p95={gpu[74]:F3}/{gpu[142]:F3}ms");

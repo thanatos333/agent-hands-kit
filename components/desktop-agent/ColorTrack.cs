@@ -26,14 +26,23 @@ internal sealed class ColorTrack(int leadMs)
     // inclusive, and a tolerance of 255 on the alpha lane ignores opacity.
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     internal static int Count(ReadOnlySpan<byte> pixels, int stride, int width, int height,
-        (int R, int G, int B) color, int tol, byte[]? mask = null)
+        (int R, int G, int B) color, int tol, byte[]? mask = null) =>
+        Scan(pixels, stride, width, height, color, tol, mask, null, 0, out _);
+
+    // A full point buffer returns the count through the last complete row.
+    // Resume that row in mask mode so a dense crop never needs a second scan.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static int Scan(ReadOnlySpan<byte> pixels, int stride, int width, int height,
+        (int R, int G, int B) color, int tol, byte[]? mask, uint[]? points, int start, out int resume)
     {
+        resume = height;
         if (tol < 0) return 0;
         int hits = 0;
         var target = Vector256.Create(color.B | color.G << 8 | color.R << 16).AsByte();
         var limit = Vector256.Create(Math.Min(tol, 255) * 0x010101 | unchecked((int)0xff000000)).AsByte();
-        for (int y = 0; y < height; y++)
+        for (int y = start; y < height; y++)
         {
+            int prior = hits;
             var row = pixels.Slice(y * stride, width * 4);
             int m = (y + 1) * (width + 2) + 1, x = 0;
             if (Avx2.IsSupported)
@@ -44,6 +53,17 @@ internal sealed class ColorTrack(int leadMs)
                     var diff = Avx2.Or(Avx2.SubtractSaturate(sample, target), Avx2.SubtractSaturate(target, sample));
                     var excess = Avx2.SubtractSaturate(diff, limit).AsInt32();
                     uint bits = Vector256.Equals(excess, Vector256<int>.Zero).ExtractMostSignificantBits();
+                    if (bits == 0) continue;
+                    if (points != null)
+                    {
+                        do
+                        {
+                            if (hits == 4096) { resume = y; return prior; }
+                            points[hits++] = (uint)((y << 16) | (x + BitOperations.TrailingZeroCount(bits)));
+                            bits &= bits - 1;
+                        } while (bits != 0);
+                        continue;
+                    }
                     hits += BitOperations.PopCount(bits);
                     if (mask == null) continue;
                     while (bits != 0)
@@ -59,6 +79,11 @@ internal sealed class ColorTrack(int leadMs)
                 if (Math.Abs(row[p] - color.B) > tol || Math.Abs(row[p+1] - color.G) > tol ||
                     Math.Abs(row[p+2] - color.R) > tol) continue;
                 if (mask != null) mask[m+x] = 1;
+                if (points != null)
+                {
+                    if (hits == 4096) { resume = y; return prior; }
+                    points[hits] = (uint)((y << 16) | x);
+                }
                 hits++;
             }
         }
@@ -72,16 +97,38 @@ internal sealed class ColorTrack(int leadMs)
         (int R, int G, int B) color, int tol, out Blob? blob, BlobSet? objects = null)
     {
         int pitch = width + 2, size = checked(pitch * (height + 2));
-        var mask = ArrayPool<byte>.Shared.Rent(size);
+        uint[]? points = null;
+        byte[]? mask = null;
         try
         {
+            int hits = 0, firstRow = 0;
+            if (size >= 512*1024 && width <= 65536 && height <= 65536)
+            {
+                points = ArrayPool<uint>.Shared.Rent(4096);
+                hits = Scan(pixels, stride, width, height, color, tol, null, points, 0, out firstRow);
+                if (firstRow == height)
+                {
+                    blob = Locate(points.AsSpan(0, hits), width, height, objects);
+                    return hits / ((double)width * height);
+                }
+            }
+            mask = ArrayPool<byte>.Shared.Rent(size);
             Array.Clear(mask, 0, size);
-            int hits = Count(pixels, stride, width, height, color, tol, mask);
+            for (int i = 0; i < hits; i++)
+            {
+                uint p = points![i];
+                mask[((int)(p >> 16)+1)*pitch + (int)(p & 65535)+1] = 1;
+            }
+            hits += Scan(pixels, stride, width, height, color, tol, mask, null, firstRow, out _);
             objects?.Clear();
             blob = hits >= 4 ? Largest(mask, size, pitch, hits, objects: objects) : null;
             return hits / ((double)width * height);
         }
-        finally { ArrayPool<byte>.Shared.Return(mask); }
+        finally
+        {
+            if (mask != null) ArrayPool<byte>.Shared.Return(mask);
+            if (points != null) ArrayPool<uint>.Shared.Return(points);
+        }
     }
 
     // Packed coordinates arrive in arbitrary tile order. Restrict CPU labeling

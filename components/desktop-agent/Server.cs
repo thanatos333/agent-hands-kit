@@ -309,7 +309,7 @@ internal static class Server
                 try { data = DispatchDesktop(action, req); }
                 finally { DesktopGate.Release(); }
                 sw.Stop();
-                if (data is JsonObject dobj)
+                if (data is JsonObject dobj && !(action == "snapshot" && req.ContainsKey("deltaSession")))
                 {
                     if (!dobj.ContainsKey("elapsedMs")) dobj["elapsedMs"] = sw.ElapsedMilliseconds;
                     // Observation digest: every response says what is in front now,
@@ -866,6 +866,15 @@ internal static class Server
                     region = regArr.Select(v => v!.GetValue<int>()).ToArray();
                 }
                 bool wantDiff = OptBool(req, "diff", false);
+                if (req.ContainsKey("deltaSession") || req.ContainsKey("resetDelta"))
+                {
+                    if (req["deltaSession"] is not JsonValue key || !key.TryGetValue<string>(out var session) ||
+                        string.IsNullOrWhiteSpace(session) || session.Length > 128 || wantDiff ||
+                        depth < 0 || max < 1 || (req.ContainsKey("region") && region == null) ||
+                        (req.ContainsKey("resetDelta") && (req["resetDelta"] is not JsonValue reset || !reset.TryGetValue<bool>(out _))))
+                        throw new AgentError("BAD_ARGUMENT", "deltaSession requires a nonblank string up to 128 characters, depth >= 0, max >= 1, optional boolean resetDelta and no diff");
+                    return UiaOps.Delta(hwnd, depth, max, region, session, OptBool(req, "resetDelta", false));
+                }
                 var snap = UiaOps.Snapshot(hwnd, depth, max, region, wantDiff);
                 var data = new JsonObject
                 {

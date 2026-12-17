@@ -140,6 +140,38 @@ internal static class TrackTests
             Array.Sort(times);
             Console.WriteLine($"Corner points={corners.Length} p50={times[249]:F3} p95={times[474]:F3}ms");
         }
+        CheckLargeRegions();
         Console.WriteLine("COLOR_TRACK_OK");
+    }
+
+    private static void CheckLargeRegions()
+    {
+        // The last three columns use the scalar tail on AVX2 machines.
+        const int w = 1027, h = 520, stride = w*4+12;
+        var pixels = new byte[h*stride];
+        var objects = new BlobSet();
+        foreach (int area in new[] { 4, 4095, 4096, 4097, 4108, 4110, 0 })
+        {
+            Array.Clear(pixels);
+            long sumX = 0, sumY = 0;
+            for (int i = 0; i < area; i++)
+            {
+                int x = i % w, y = i / w;
+                pixels[y*stride+x*4+2] = 255;
+                sumX += x;
+                sumY += y;
+            }
+            var fraction = ColorTrack.Measure(pixels,stride,w,h,(255,0,0),0,out var blob,objects);
+            ColorTrack.Blob? expected = area == 0 ? null : new((double)sumX/area,(double)sumY/area,area);
+            if (fraction != area/(double)(w*h) || blob != expected || objects.Count != (area == 0 ? 0 : 1) ||
+                (area != 0 && objects[0] != expected)) throw new Exception($"point overflow area={area}");
+        }
+        // Put exactly 4096 hits before the first scalar-tail hit.
+        for (int y = 0; y < 4; y++)
+            for (int x = 0; x < 1024; x++) pixels[y*stride+x*4+2] = 255;
+        pixels[3*stride+1024*4+2] = 255;
+        pixels[(h-1)*stride+(w-1)*4+2] = 255;
+        if (ColorTrack.Measure(pixels,stride,w,h,(255,0,0),0,out var found,objects) != 4098d/(w*h)
+            || found?.Area != 4097 || objects.Count != 1) throw new Exception("scalar tail overflow");
     }
 }

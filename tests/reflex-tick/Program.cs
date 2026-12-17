@@ -3,6 +3,18 @@ using System.Diagnostics;
 using System.Drawing;
 using DesktopAgent;
 
+if (args.Length == 1 && args[0] == "--cpu-regions")
+{
+    ResourceProbe.CpuRegions();
+    return;
+}
+
+if (args.Length == 1 && args[0] == "--watch-buffers")
+{
+    WatchBufferTests.Run(true);
+    return;
+}
+
 if (args.Length == 1 && args[0] == "--resources")
 {
     ResourceProbe.Run();
@@ -270,6 +282,7 @@ using (var marker = new Bitmap(128, 16))
     Check(FrameProbe.Decode(marker) == -1, "obscured marker");
 }
 PlanTests.Run();
+WatchBufferTests.Run(false);
 TrackTests.Run();
 FollowTests.Run();
 ReadbackTests.Run();

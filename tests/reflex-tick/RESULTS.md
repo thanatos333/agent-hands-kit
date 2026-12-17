@@ -1,5 +1,78 @@
 # Local Windows capture measurements
 
+## Watch bookkeeping and verification readback
+
+Ryzen 5 5600X, RTX 3090, 64 GB, .NET 10 Release x64. All probes ran locally.
+The `--watch-buffers` replay compares the bookkeeping at checkpoint
+`9573293` with thread-local collection reuse. After 10,000 warmups, 100,000
+iterations with one registration went from 928 to 0 managed bytes per tick.
+Eight registrations sharing four detectors went from 1,232 to 0. These
+figures cover snapshotting, deduplication, score storage and frame container
+management. Excluded costs include image data, detectors, events and input.
+
+The separate live probe used `--early-lead` and 500 updates per run,
+alternating the order of baseline and `--prefetch`. Both variants check the
+same CPU and GPU observations. The combined loop begins after acquisition.
+Process CPU covers the whole probe including rendering and duplicate frames.
+
+| Marker pace | Queued crop | Acquired | Process CPU ms/update | Loop p95 ms | Over 5 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 60 Hz | no | 796 | 3.906 | 3.946 | 1 |
+| 60 Hz | yes | 721 | 3.062 | 2.366 | 0 |
+| Unrestricted | yes | 501 | 1.281 | 0.691 | 0 |
+| Unrestricted | no | 501 | 1.625 | 1.256 | 0 |
+| 60 Hz | yes | 860 | 3.000 | 2.462 | 0 |
+| 60 Hz | no | 718 | 3.812 | 3.176 | 0 |
+
+The slowest baseline took 5.849 ms, including 4.202 ms copying and 1.598 ms
+in the GPU phase. Queuing the copy moves its wait into the GPU phase.
+All runs had zero ID mismatches and zero moves while stopped. All 42 returns
+were verified. The probe requests both paths on every update. Normal watches
+only prefetch for a known verification, so these results apply to that work
+and do not predict steady-state speedup or end-to-end input latency.
+
+The live timing runs above preceded the watcher collection changes. A
+subsequent probe found another window covering the marker. All 16 bits
+were readable in the window DC while GDI and DXGI could not decode them
+on the desktop. The test now raises only its own non-activating window
+once and verifies its marker before timing. After this fix, the combined
+loop p95 with prefetch and early prediction was 0.760 ms unrestricted
+and 2.051 ms at 60 Hz. All 2,840 ID checks and 14 returns passed.
+A separate `--resources`
+check compared five 160×72 crops against one 320×72 DXGI region after a
+GPU dispatch, with all 57,600 pixels matching. Uniform regions report a
+skip because shifted crops would be indistinguishable.
+
+## Large CPU tracking regions
+
+`--cpu-regions` times 400 calls to ColorTrack.Measure after 12 warmups on
+each synthetic 1920×1080 BGRA frame. The green square touches the bottom
+and right borders. Each call checks both centroid and fraction. Times
+exclude capture and bitmap locking. Both paths allocated zero managed
+bytes per call after warmup.
+
+| Side (px) | Baseline p50 / p95 ms | Packed points with overflow fallback p50 / p95 ms |
+| --- | --- | --- |
+| 0 | 0.218 / 0.354 | 0.170 / 0.283 |
+| 9 | 0.283 / 0.450 | 0.174 / 0.283 |
+| 64 | 0.304 / 0.460 | 0.210 / 0.321 |
+| 65 | 0.306 / 0.559 | 0.293 / 0.514 |
+| 256 | 0.548 / 0.837 | 0.524 / 0.886 |
+
+These are individual runs. A compact marker now needs a 16 KiB coordinate
+buffer and a mask covering just the marker. Overflow still requires a
+full mask. The 256 px case showed a higher p95, so these measurements
+support the optimization primarily for sparse frames.
+
+In the separate `--resources` 9×9 bitmap test, the managed heap snapshot
+after CPU tracking fell from 2.68 to 0.70 MiB. The final working set was
+44.41 MiB. The subsequent GPU count and track stage used 31.46 MiB local.
+On the final build, `--gpu-track` matched 1,280 CPU/GPU results across four
+sizes and recovered 20/20 times in the deadline stress test. The two
+500-frame `--early-lead --prefetch` runs had a combined loop p95 of 1.117 ms
+unrestricted and 1.884 ms at 60 Hz. No sample exceeded 5 ms, all 14 returns
+passed and all 2,840 ID checks matched. This loop excludes desktop input.
+
 ## Object assignment and restart latency
 
 Ryzen 5 5600X, RTX 3090, Release x64. The `--association` microbenchmark
