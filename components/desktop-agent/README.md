@@ -93,13 +93,13 @@ task needs. The tables below are generated from the same data (`check-docs.ps1` 
 | `windows [--process name] [--title text]` | list windows with hwnd, process, window rect and client rect |  | 1.0 |
 | `look [--window w] [--rect x,y,w,h] [--ocr [--lang ja]]` | text-first observation of what is on screen, before any screenshot |  | 1.5 |
 | `screenshot [--window w \| --client w \| --rect x,y,w,h] [--out p] [--format png\|jpg] [--scale s] [--changed] [--inline [--save]] [--image-out p]` | look at pixels; --changed returns only what changed; --inline returns the image as Base64 (1.7.1) |  | 1.0 |
-| `snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff] [--delta SESSION] [--baseline SESSION]` | UIA controls with clickable IDs. Use --delta for session changes or --baseline to reset. |  | 1.0 |
+| `snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff] [--delta SESSION [--since REV] [--wait-change MS]] [--baseline SESSION]` | UIA controls with clickable IDs. Use --delta for session changes or --baseline to reset. |  | 1.0 |
 | `pixel x y` | color of one screen point |  | 1.0 |
 | `histogram [--rect x,y,w,h \| --window w] [--top n]` | dominant colors of a region (state check, key color for a detector) |  | 1.4 |
 | `find-image --file t.png [--region r \| --window w] [--threshold 0.85]` | locate an element by its picture (one-off; for repeated fast checks use a detector) |  | 1.0 |
 | `find-text <text> [--region r \| --window w] [--lang ja-JP]` | locate visible text by OCR |  | 1.0 |
 | `wait-stable [--rect r \| --window w] [--stable ms] [--timeout ms]` | wait until a region stops changing (instead of sleeps) |  | 1.4 |
-| `wait-for --window-exists t \| --window-gone t \| --fg-title t \| --text t \| --pixel x,y,#RRGGBB [--timeout ms] [--not]` | wait until a condition holds (window, text, pixel) |  | 1.5 |
+| `wait-for --window-exists t \| --window-gone t \| --fg-title t \| --text t \| --pixel x,y,#RRGGBB \| --any json [--stable-ms n] [--timeout ms]` | wait for a condition or the first matching alternative |  | 1.5 |
 | `focus <hwnd\|title> [--strict]` | bring a window to the front | lease | 1.0 |
 | `close <hwnd\|title> [--expect-process p] [--expect-title t]` | close a window safely (no keyboard, no focus needed) | lease | 1.4 |
 | `click <elementId> \| click --xy x,y \| click --anchor w --rel dx,dy [--button b] [--count n]` | click a control or a point | lease hwnd | 1.0 |
@@ -110,7 +110,7 @@ task needs. The tables below are generated from the same data (`check-docs.ps1` 
 | `move x y \| move dx dy --rel [--steps n] [--interval-ms ms]` | move the cursor to a screen point; --rel sends a raw relative delta (game camera look, works with a hidden cursor); --steps n (1.7.1) splits it into n parts sent --interval-ms apart (default 10; n<=1000, total<=10 s) for smooth, even turns | lease hwnd | 1.0 |
 | `raw '<json events>' \| raw --file f.json` | low-level SendInput events when no command fits, e.g. holding a mouse button: {"kind":"mouse","flags":f,"dx":n,"dy":n,"data":n} with MOUSEEVENTF bits (1 move relative, 2/4 left down/up, 8/16 right down/up, 0x800 wheel by data, 0x8000 absolute: pixel "x"/"y" are converted); {"kind":"key","vk":n\|"scan":n,"flags":n,"down":true\|false} | lease hwnd | 1.0 |
 | `mouse-stream dx dy [--step n] [--interval-ms ms] [--button none\|left\|right\|middle] [--pre-ms ms] [--post-ms ms] [--no-coalesce]` | 1.7.2: press a button (optional), stream relative mouse deltas of at most --step counts (default 4) every --interval-ms (default 8), release the button, all in one action (sequence/step can use it as {"do":"mouse-stream","dx":n,"dy":n,...}); for apps that read the mouse's movement itself (raw input / DirectInput, e.g. an orbit camera dragged with a held button) where move/drag do nothing. --pre-ms/--post-ms (default 50) hold the button before/after the motion; <=5000 events, <=15 s | lease hwnd | 1.7.2 |
-| `sequence <json> \| sequence --file f [--dry-run] [--quiet] [--inline]` | a timed batch of steps with checks, executed server-side | lease hwnd | 1.0 |
+| `sequence <json> \| sequence --file f [--dry-run] [--quiet] [--inline]` | timed steps with checks and local choose branches | lease hwnd | 1.0 |
 | `step ['<json steps>' \| --file f] [--client w \| --window w \| --rect x,y,w,h] [--settle-ms n \| --stable ms --timeout ms \| --no-settle] [--scale s] [--image-out p]` | act, settle, capture in ONE request: the low-latency loop for remote/game control (inline JPEG) | lease hwnd | 1.7.1 |
 | `plan '<json steps>' [--cancel]` | asynchronous timed keys (returns at once); a newer plan or a firing watch supersedes it | lease hwnd | 1.6 |
 | `guarded-plan '<json steps>' --hwnd n [--takeover-px 12]` | timed keys with pointer takeover and continued guard checks | lease hwnd | dev |
@@ -842,6 +842,40 @@ Detectors live in `<baseDir>\detectors\` (`detectors.json`, one folder per detec
 they survive restarts. Screen capture is GDI (`CopyFromScreen`), as for screenshots; keep detector rects small.
 Watches and plans do not take the desktop lock that `sequence` holds: do not run a long `sequence` while reflexes are armed.
 
+### Local alternatives
+
+Use `wait-for --any '[{"windowExists":"Error"},{"windowExists":"Complete"}]' --stable-ms 150 --timeout 3000`
+to observe either outcome in one call. The result includes the zero-based
+`matched` index and `waitedMs`. The JSON fields are `any`, `stableMs` and
+`timeoutMs`. A timeout returns `WAIT_TIMEOUT` without an image in this mode.
+Use ordinary `--cond` and `--not` separately from `--any`.
+
+In a sequence, a `choose` step runs the first matching branch once. This
+example leaves a completed task alone or saves a modified document.
+
+```json
+[{"do":"choose","timeoutMs":1500,"stableMs":100,"cases":[
+  {"when":{"uiaText":"Saved"},"step":{"do":"noop"}},
+  {"when":{"window":"*draft.txt"},"step":{"do":"key","chord":"ctrl+s","expect":{"not":{"window":"*draft.txt"}}}}
+]}]
+```
+
+Use the target application's own observable conditions. Test with
+`sequence --file choices.json --hwnd 12345 --owner job7 --dry-run`. The
+choice preview only reports the selected branch. A live input branch
+requires a bound foreground window. Element actions require a snapshot
+of that window. The selected step can be `noop`, `key`, `type`, `hold`,
+`click` (element only), `setvalue` or `scrollintoview`. Input steps accept
+`expect` and `expectTimeoutMs`. Nested choices are rejected. Results include
+`choices` with the step index `i` and case index `matched`, even in quiet mode.
+
+Both forms support 1–16 ordered alternatives and the existing condition
+keys. A change in the winning case or a missed sample resets stability.
+Sampling pauses up to 100 ms, so brief transitions can be missed. Use a
+reflex for frame-sensitive reactions. Timeout defaults to 5000 ms for
+`--any` and zero for `choose` (one scan). The maximum is 60000 ms.
+An unmatched choice stops the sequence before later steps.
+
 ### v1.5 (2026-11-29) — fewer round trips, fewer images
 
 The model's decide-act cycle (seconds per round trip) and images (tokens by pixel count, and they stay in context) are the
@@ -992,6 +1026,23 @@ Replace changed rows completely so omitted flags clear. Match by opaque
 `id` and parent `p`. Sibling order alone is not a change. On a missed base,
 request a baseline. The compact response omits foreground and timing data.
 
+To verify an asynchronous operation in one request, pass the last received
+revision and the time to wait for a change. For example, after revision 7,
+use `snapshot 12345 --delta job7 --since 7 --wait-change 3000 --compact`.
+The equivalent standalone JSON request is
+`{"action":"snapshot","window":"12345","deltaSession":"job7","since":7,"waitChangeMs":3000}`.
+
+- Both options are optional and require delta mode. A stale `since` returns
+  a fresh full tree immediately. Replace the local tree, including IDs.
+- The wait (1–30000 ms) pins the first resolved window. It returns on any
+  observed change. Check the specific element and expected state before
+  concluding the operation succeeded. A timeout returns `timedOut:true`,
+  empty arrays and the unchanged revision. Retry with the same `since`.
+- Local polling backs off from 50 to 400 ms between reads and releases
+  the desktop command lock during delays. Short-lived changes can be missed.
+  Waiting for the lock or completing a UIA read may exceed the requested time.
+  Use a standalone snapshot outside a sequence for this option.
+
 The 16 most recently used combinations of session, window, depth, maximum
 and region are held in agent memory. Restart, eviction or a new window
 instance yields a full response. A limit change in coverage or a missing
@@ -1000,13 +1051,16 @@ removals. Normal snapshots and `look` leave this history intact. As before,
 element actions use the most recently captured tree.
 
 Windows matches controls by role under a matched parent, preferring a unique
-AutomationId, then a unique runtime ID. Without runtime IDs, it pairs equal
-identifiers and names in sibling order. Identical anonymous siblings can be
+AutomationId, then a unique runtime ID. With missing or repeated runtime
+IDs, it pairs equal identifiers and names in sibling order. Identical anonymous siblings can be
 ambiguous. The root survives title edits. Returned attributes include
 integer screen bounds, name, focus, selection, enabled and offscreen flags,
 patterns, toggle, expansion, range and available non-password ValuePattern
 values. A long value has a 120-character preview and `valTruncated:true`.
 Changes beyond the preview are detected using a private digest.
+Delta collection batches UI Automation properties per element during tree
+navigation. Each request reads a fresh tree. The previous tree is used only
+for matching and comparison.
 
 ## Measured latency (2026-11-11, 2560×1440, one monitor, the author's PC)
 

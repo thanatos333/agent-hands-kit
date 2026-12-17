@@ -266,6 +266,11 @@ internal static class Program
                     req["deltaSession"] = session;
                     if (baseline != null) req["resetDelta"] = true;
                 }
+                if (p.Switch("since") || p.Switch("wait-change") ||
+                    (delta == null && (p.Flag("since") != null || p.Flag("wait-change") != null)))
+                    throw new AgentError("BAD_ARGUMENT", "use --delta SESSION [--since REVISION] [--wait-change MS]");
+                if (p.Flag("since") is string revision) req["since"] = long.Parse(revision);
+                if (p.Flag("wait-change") is string waitMs) req["waitChangeMs"] = int.Parse(waitMs);
                 if (p.Flag("region") is string rg)
                 {
                     var parts = rg.Split(',').Select(int.Parse).ToArray();
@@ -713,7 +718,21 @@ internal static class Program
                     cond["pixel"] = arr;
                 }
                 if (p.Switch("not")) cond = new JsonObject { ["not"] = cond };
-                req["cond"] = cond;
+                if (p.Switch("any") || p.Switch("stable-ms"))
+                    throw new AgentError("BAD_ARGUMENT", "--any and --stable-ms require values");
+                if (p.Flag("any") is string alternatives)
+                {
+                    if (cond.Count != 0 || p.Flag("cond") != null)
+                        throw new AgentError("BAD_ARGUMENT", "use --any alone with a JSON array of conditions");
+                    req["any"] = JsonNode.Parse(alternatives) as JsonArray ??
+                        throw new AgentError("BAD_ARGUMENT", "--any requires a JSON array");
+                    req["stableMs"] = p.FlagInt("stable-ms", 0);
+                }
+                else
+                {
+                    if (p.Flag("stable-ms") != null) throw new AgentError("BAD_ARGUMENT", "--stable-ms requires --any");
+                    req["cond"] = cond;
+                }
                 req["timeoutMs"] = p.FlagInt("timeout", 5000);
                 if (p.Switch("no-fail-shot")) req["failShot"] = false;
                 break;
@@ -833,6 +852,8 @@ internal static class Program
                      focused element, named controls (clickable ids), and with --ocr
                      the OCR'd lines of the window/rect. Try this before any screenshot.
           wait-for <condition> [--timeout ms] [--not] [--no-fail-shot]
+          wait-for --any '[{"windowExists":"Save"},{"windowExists":"Error"}]' [--stable-ms n] [--timeout ms]
+                     Returns the first matching zero-based index in matched.
                      wait until it holds (v1.5). condition flags (combine = all must hold):
                      --window-exists t | --window-gone t | --fg-title t | --process p |
                      --uia-text t | --text t [--rect x,y,w,h] [--lang ja] |
@@ -858,6 +879,7 @@ internal static class Program
                      --diff returns only added/changed/removed vs the previous snapshot.
                      --delta SESSION starts full, then returns changes for this session and scope.
                      --baseline SESSION forces a new full result for that scope.
+                     --delta supports --since REVISION (full on mismatch) and --wait-change MS (1..30000).
           focus <hwnd|title> [--strict]                  --strict: error FOCUS_FAILED unless it is in front
           close <hwnd|title> [--expect-process name] [--expect-title text] [--timeout ms]
                      close that window by WM_CLOSE (no keyboard, so no focus needed and
@@ -892,6 +914,7 @@ internal static class Program
           raw <json events> | raw --file f.json          raw SendInput events;
                      mouse events accept pixel "x"/"y" as well as normalized "dx"/"dy"
           sequence <json steps> | sequence --file f.json [--dry-run] [--no-receipt] [--inline]
+                     A choose step executes only the first matching case. Bind input with --hwnd.
                      timed batch executed server-side;
                      step = {"do":"hold","key":"w","ms":800,"delay":100}
                      conditions (precond/expect) accept pixel / regionDominant keys;
@@ -901,8 +924,8 @@ internal static class Program
                      attached to the result. --dry-run traces geometry, presses nothing.
                      v1.5: conditions also accept windowExists / windowGone / text
                      (OCR, textRect) / not; a step may carry "settle": ms (wait until
-                     the screen is still); --quiet returns only {ok,executed,totalMs}
-                     on success; a failure returns code + failShot (small image path).
+                     the screen is still). --quiet keeps totals and any choices.
+                     A failure returns code + failShot (small image path).
                      --inline (1.7.1): receipt.image (JPEG) and failShotImage come back Base64.
           --- reflexes (v1.6/1.7): react in milliseconds while the model is still thinking ---
           Start with: capabilities --task "<what to react to>"; every detector response

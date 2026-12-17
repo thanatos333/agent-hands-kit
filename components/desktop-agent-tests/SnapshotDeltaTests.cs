@@ -68,7 +68,54 @@ internal static class SnapshotDeltaTests
         Read([root,Node(0,"a"),Node(0,"a")],reset:true);
         var fallback = Read([root,Node(0,"new"),Node(0,"a"),Node(0,"a")]);
         check("delta anonymous siblings", Count(fallback,"added") == 1 && Count(fallback,"removed") == 0);
+        var repeated = Read([root,Node(0,"A","shared"),Node(0,"B","shared")],reset:true);
+        var inserted = Read([root,Node(0,"C","shared"),Node(0,"B","shared"),Node(0,"A","shared")]);
+        check("delta repeated runtime preserves labels", Count(inserted,"added") == 1 &&
+            Count(inserted,"changed") == 0 && Count(inserted,"removed") == 0);
+        var selected = Node(0,"A","shared");
+        selected.Fields["sel"] = 1;
+        var updated = Read([root,Node(0,"C","shared"),Node(0,"B","shared"),selected]);
+        check("delta state-only change after reorder", Count(updated,"changed") == 1 &&
+            (string?)updated["changed"]![0]!["id"] == (string?)repeated["elements"]![1]!["id"]);
+        var tree = Read([root,Node(0,"group","parent"),Node(1,"child","kid")],reset:true);
+        var shifted = Read([root,Node(0,"new","new"),Node(0,"group","parent"),Node(2,"child","kid")]);
+        var edited = Read([root,Node(0,"group","parent"),Node(1,"edit","kid")]);
+        check("delta remembers shifted parent index", Count(shifted,"added") == 1 &&
+            Count(shifted,"changed") == 0 && Count(edited,"removed") == 1 &&
+            (string?)edited["changed"]![0]!["id"] == (string?)tree["elements"]![2]!["id"]);
         for (int i = 0; i < 16; i++) Read(initial, key with { Session="other"+i });
         check("delta bounded eviction", Full(Read(initial)));
+
+        var wait = new SnapshotWait(1000);
+        JsonObject Poll(Item[] items, long? since = null) =>
+            store.Apply(key, "p", items, false, false, out _, since, waiting:true);
+        var start = Read(initial,reset:true);
+        long revision = start["revision"]!.GetValue<long>();
+        var empty = Poll(initial,revision);
+        wait.Observe(empty, 10);
+        check("wait pins revision on first idle poll", wait.Base == revision && wait.DelayMs == 50 &&
+            (long?)empty["revision"] == revision);
+        wait.Observe(Poll(initial,wait.Base), 80);
+        check("wait backs off", wait.DelayMs == 100);
+        wait.Observe(Poll(initial,wait.Base), 990);
+        check("wait caps remaining delay", wait.DelayMs == 10);
+        var timeout = Poll(initial,wait.Base);
+        wait.Observe(timeout, 1000);
+        check("wait timeout safe retry", wait.DelayMs == 0 && (bool?)timeout["timedOut"] == true &&
+            (long?)timeout["revision"] == revision);
+        var signal = Poll([root,input],revision);
+        wait.Observe(signal, 210);
+        check("wait publishes changes from original base", Count(signal,"removed") == 1 &&
+            (long?)signal["base"] == revision && (long?)signal["revision"] == revision+1 &&
+            wait.DelayMs == 0 && signal["timedOut"] == null);
+        var recovery = Poll([root,input],revision);
+        wait.Observe(recovery, 10);
+        check("wait stale revision returns full immediately", Full(recovery) &&
+            Count(recovery,"elements") == 2 && wait.DelayMs == 0 && recovery["timedOut"] == null);
+        var stale = store.Apply(key, "p", initial, false, false, out _, revision);
+        check("delta stale revision without wait", Full(stale) && Count(stale,"elements") == 3);
+        var fresh = store.Apply(key, "p", initial, false, false, out _, (long?)stale["revision"]);
+        check("delta current revision preserves ordinary behavior", !Full(fresh) &&
+            (long?)fresh["revision"] != (long?)fresh["base"]);
     }
 }

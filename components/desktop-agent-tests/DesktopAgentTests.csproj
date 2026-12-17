@@ -15,6 +15,7 @@
     <Compile Include="..\desktop-agent\MouseStream.cs" Link="MouseStream.cs" />
     <Compile Include="..\desktop-agent\InlineImage.cs" Link="InlineImage.cs" />
     <Compile Include="..\desktop-agent\SnapshotDelta.cs" Link="SnapshotDelta.cs" />
+    <Compile Include="..\desktop-agent\LocalChoice.cs" Link="LocalChoice.cs" />
   </ItemGroup>
 
 </Project>
