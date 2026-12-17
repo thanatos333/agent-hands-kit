@@ -1,6 +1,6 @@
 # Setup Guide — Agent Hands Kit
 
-**A beginner-friendly, step-by-step guide to installing Agent Hands Kit on a Windows PC and handing it to your AI.**
+**How Agent Hands Kit gets installed: an AI agent does it, following this guide.** There is no manual install path — this document is the procedure the installing agent follows, written so the PC's owner can read along.
 
 ---
 
@@ -10,14 +10,9 @@ Agent Hands Kit is a set of small tools that let an AI agent **see and operate a
 
 ```mermaid
 flowchart TD
-    A[You] -->|choose one| B{How do you want to install?}
-    B -->|easiest| C[Way A: an agent AI does it<br/>Claude Code / Claude with PC access / Codex]
-    B -->|guided| D[Way B: a chat AI coaches you<br/>ChatGPT / Gemini / Copilot / Claude chat]
-    B -->|DIY| E[Way C: follow the manual steps below]
-    C --> F[Installed kit on your Windows PC]
-    D --> F
-    E --> F
-    F --> G[Your AI uses the tools:<br/>desktop agent, wrappers, VOICEVOX harness]
+    A[You] -->|one line| B[An AI agent that can run commands<br/>Claude Code / Codex / a local LLM with a shell]
+    B -->|follows the procedure below| C[Installed kit on your Windows PC]
+    C --> D[Your AI uses the tools:<br/>desktop agent, wrappers, VOICEVOX harness]
 ```
 
 ## What you need
@@ -26,7 +21,7 @@ flowchart TD
 |---|---|
 | A Windows 10/11 PC | The kit is Windows-native. You should be logged in as an administrator for setup. |
 | Internet access | To download the kit and the .NET SDK. |
-| .NET 10 SDK | Only needed to build the Desktop Agent from source (Way C, or Way A where the AI builds it). Free from Microsoft. |
+| .NET 10 SDK | The installing agent builds the Desktop Agent from source. Free from Microsoft. |
 | PowerShell 5.1+ | Built into Windows. Nothing to install. |
 | Optional: Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice | Only the ones you actually want the AI to run. Install them normally; the wrappers find them automatically. |
 | Optional: VOICEVOX | Only for the speech harness. Install from the official VOICEVOX site. |
@@ -34,7 +29,7 @@ flowchart TD
 
 ---
 
-## Way A — Let an AI agent do it (easiest)
+## The one way to install: hand it to an AI agent
 
 If you use an AI that can **run commands on your PC** — for example Claude Code, the Claude desktop app in a code/agent session, OpenAI Codex, or a local LLM with shell access — you do not need to touch a terminal yourself. Give the AI one sentence:
 
@@ -44,7 +39,7 @@ If you use an AI that can **run commands on your PC** — for example Claude Cod
 Set yourself up to operate this PC. Apply https://github.com/thanatos333/agent-hands-kit.
 ```
 
-That is enough: the agent reads the repository, finds the instructions meant for it, and follows "Way C" below. You can write the sentence in any language. (Tested in the field: given a nearly identical sentence, an agent completed the installation on its own.)
+That is enough: the agent reads the repository, finds the instructions meant for it, and follows the procedure below. You can write the sentence in any language. (Tested in the field: given a nearly identical sentence, an agent completed the installation on its own.)
 
 The agent may stop to ask before running a command or building. Approve the steps you are comfortable with. **Installation is finished when the agent shows you a line starting with `DOCTOR_OK`** — not when it just says "done".
 
@@ -52,7 +47,7 @@ The agent may stop to ask before running a command or building. Approve the step
 
 ```text
 Read the setup guide at https://github.com/thanatos333/agent-hands-kit/blob/main/SETUP.md
-and set up Agent Hands Kit on this Windows PC, following "Way C" in that guide.
+and set up Agent Hands Kit on this Windows PC, following the procedure in that guide.
 Rules: work step by step; after each component, run its verification check and
 show me the result line (success lines end with _OK). Do not skip the Desktop
 Agent screenshot test. If a step fails, show me the error and your fix before
@@ -64,30 +59,9 @@ What happens next: the AI clones the repository, builds the Desktop Agent, regis
 
 ---
 
-## Way B — A chat AI as your coach
+## The procedure (for the installing agent)
 
-Chat-only AIs (ChatGPT, Gemini, Copilot, Claude in a normal chat) **cannot touch your PC**. They can still make setup painless by coaching you one step at a time — you do the clicking, the AI reads your screenshots and tells you the next move.
-
-1. Open your chat AI and paste this prompt:
-
-```text
-You are my setup coach. Read this guide:
-https://github.com/thanatos333/agent-hands-kit/blob/main/SETUP.md
-I will install Agent Hands Kit on my Windows PC following "Way C".
-Guide me ONE step at a time: tell me exactly what to do, wait for me to
-reply "done" or send a screenshot, then give me the next step.
-If I paste an error message, explain in plain words what it means and
-what to do. Do not dump the whole guide at once.
-```
-
-2. Follow its instructions. When something on your screen differs from what the AI expects, **send it a screenshot** — that is the fastest way to unstick any setup.
-3. At each verification step, paste the AI the last line of the tool output. Success lines end with `_OK` (for example `VV_OK ...`); failure lines contain `_FAILED` plus a reason. The kit is designed so that this single line tells the truth.
-
----
-
-## Way C — Manual setup
-
-You only need the parts you will use. The Desktop Agent is the core; everything else is optional and independent.
+You only need the parts the user will use. The Desktop Agent is the core; everything else is optional and independent. Steps 0–2 are required; Steps 3–5 only for apps the user has.
 
 ### Step 0 — Get the files
 
@@ -219,7 +193,7 @@ A small helper that turns Windows notifications into an event source for agents.
 
 ## Final check — the two-minute drill
 
-Whichever way you installed, finish with this end-to-end test. Ask your AI (or run it yourself):
+Finish with this end-to-end test. Ask your AI:
 
 0. Run `doctor.ps1 -Deep` and confirm the last line is `DOCTOR_OK ...` (it checks paths, versions, the running server and that a real screenshot is not blank).
 1. Take a screenshot with the desktop agent and describe what is on screen.

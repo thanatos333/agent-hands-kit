@@ -9,31 +9,24 @@ For people running coding agents (Claude Code, Codex, local LLMs with a shell) w
 
 ## Quick start
 
-The easiest way: paste this one line to an AI agent that can run commands on your PC (Claude Code, Codex, Antigravity, a local LLM with a shell):
+There is exactly one way to install this kit: **let an AI agent do it.** Paste this one line to an AI agent that can run commands on your PC (Claude Code, Codex, Antigravity, a local LLM with a shell):
 
 ```text
 Set yourself up to operate this PC. Apply https://github.com/thanatos333/agent-hands-kit.
 ```
 
-That's all — the agent reads this repository and follows [SETUP.md](SETUP.md) on its own. Any language works; write it in yours if you prefer. Expect a few minutes and possibly a few approval prompts; it is done when the agent shows you the self-check line `DOCTOR_OK`.
+That's all — the agent reads this repository and follows [SETUP.md](SETUP.md) on its own. Any language works; write it in yours if you prefer. Expect a few minutes and possibly a few approval prompts; it is done when the agent shows you the self-check line `DOCTOR_OK`. There is no manual install path: the kit is designed to be set up by the agent that will use it, and SETUP.md is written as that agent's procedure.
 
-Or by hand on Windows (Windows 10/11, [.NET 10 SDK](https://dotnet.microsoft.com/download)):
+The same one line works on a Mac (Apple silicon or Intel): the agent downloads `desktop-agent-macos.zip` from the [latest release](https://github.com/thanatos333/agent-hands-kit/releases) and follows [`desktop-agent-macos/README.md`](desktop-agent-macos/README.md). The Mac agent speaks the same protocol as the Windows one, so the same MCP wrapper and bridges work against either.
 
-```powershell
-git clone https://github.com/thanatos333/agent-hands-kit.git; cd agent-hands-kit; dotnet publish components\desktop-agent -c Release -o $env:USERPROFILE\tools\desktop-agent
-```
-
-Then register the startup task and run the screenshot check in [SETUP.md](SETUP.md) (Step 1). SETUP.md also covers having a chat AI coach you step by step.
-
-On a Mac (Apple silicon or Intel): download `desktop-agent-macos.zip` from the [latest release](https://github.com/thanatos333/agent-hands-kit/releases), unzip it, and follow [`desktop-agent-macos/README.md`](desktop-agent-macos/README.md). The Mac agent speaks the same protocol as the Windows one, so the same MCP wrapper and bridges work against either.
-
-**For AI agents:** if you were asked to apply or install this kit, follow [SETUP.md](SETUP.md) "Way C" (Steps 0–2 are required; 3–5 only for apps the user has), then run `doctor.ps1 -Deep` and show the user its last line. Do not report success before `DOCTOR_OK`. To use the kit, start with [AGENTS.md](AGENTS.md) (operating procedure, error codes), the machine-readable tool list [`ahk-manifest.json`](ahk-manifest.json), and the self-check `components/powershell-tools/doctor.ps1`.
+**For AI agents:** if you were asked to apply or install this kit, follow [SETUP.md](SETUP.md) (Steps 0–2 are required; 3–5 only for apps the user has), then run `doctor.ps1 -Deep` and show the user its last line. Do not report success before `DOCTOR_OK`. To use the kit, start with [AGENTS.md](AGENTS.md) (operating procedure, error codes, and a complete feature map in section 3c), the machine-readable tool list [`ahk-manifest.json`](ahk-manifest.json), and the self-check `components/powershell-tools/doctor.ps1`.
 
 ## What it can do
 
 - **See the screen** — UI Automation snapshots with stable element IDs (plus diffs, so a second look costs fewer tokens), screenshots, find-image and OCR, pixel and histogram checks.
 - **Operate apps** — click a named element instead of guessing coordinates, type or paste text, drag along timed paths, draw with a virtual pen (pressure included), scroll, and run multi-step sequences that wait on conditions and verify as they go.
-- **React faster than the model thinks** — reflexes: arm "when this appears, press these keys" inside the agent, and it reacts in tens of milliseconds. Only detectors that passed calibration and a live shadow trial may press anything.
+- **React faster than the model thinks** — reflexes: arm "when this appears, press these keys" inside the agent, and it reacts in tens of milliseconds. Only detectors that passed calibration and a live shadow trial may press anything. A `follow` reflex tracks a moving target with prediction and corrects the real cursor, and local programs run whole fixed procedures server-side — the model's turns stay free for judgement.
+- **An operator guide written for the agent** — [AGENTS.md](AGENTS.md) documents every feature of the kit and when to use it, so an agent that has just installed the kit can also drive it well.
 - **Handle apps that read raw mouse movement** — `mouse-stream` streams relative mouse deltas with a button held, for games and apps that ignore cursor-position moves.
 - **Run creative apps headlessly** — Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice batch wrappers, judged by the files they produce, not by exit codes.
 - **Work on Windows and macOS** — two native agents, one protocol: the same clients drive either machine.
@@ -42,7 +35,7 @@ Measured in daily use on the author's machine: 492 UI operations at an 87.2% suc
 
 ## What's inside
 
-- **Desktop Agent (Windows)** — a small resident C# program: snapshots, screenshots, input, reflexes, step sequences with checkpoints and dry-run, and a focus lease so two agents don't fight over the same window. It describes its own capabilities (`capabilities --task ...`), and every response names the next command, so a newly introduced AI can learn it on its own.
+- **Desktop Agent (Windows)** — a small resident C# program (v1.8.0): snapshots with session deltas, screenshots, input (including a pressure-sensitive virtual pen), reflexes with detectors, watches, follow and local programs, step sequences with checkpoints and dry-run, DXGI-accelerated screen watching, and a focus lease so two agents don't fight over the same window. It describes its own capabilities (`capabilities --task ...`), and every response names the next command, so a newly introduced AI can learn it on its own.
 - **Desktop Agent (macOS)** — a native Swift agent implementing the same HTTP JSON protocol on `127.0.0.1:8791` (same actions, same `X-Token` auth). Universal binary; needs Accessibility and Screen Recording permission.
 - **MCP wrapper** — a dependency-free Python stdio MCP server that exposes the agent's actions as MCP tools, so MCP hosts can operate the machine directly. Works against both agents.
 - **App wrappers** — headless runs of Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice.
@@ -51,7 +44,7 @@ Measured in daily use on the author's machine: 492 UI operations at an 87.2% suc
 
 Free and open source (MIT).
 
-> Status: v0.10 (2026-12-15). Changelog: [Releases](https://github.com/thanatos333/agent-hands-kit/releases) · Site: https://thanatos333.github.io/agent-hands-kit/
+> Status: v0.14.0 (2026-12-18); desktop agent 1.8.0. Changelog: [Releases](https://github.com/thanatos333/agent-hands-kit/releases) · Site: https://thanatos333.github.io/agent-hands-kit/
 > Everything here is a sanitized copy of tools in daily use; personal paths, names and secrets have been removed.
 
 ## Safety
@@ -108,7 +101,7 @@ Three patterns do the work:
 
 - Windows 10/11 (desktop agent, PowerShell tools, app wrappers)
 - macOS on Apple silicon or Intel (macOS desktop agent)
-- .NET 10 SDK (to build the Windows desktop agent; `PCBridge-Setup.zip` ships prebuilt binaries)
+- .NET 10 SDK (the installing agent builds the Windows desktop agent from source; `PCBridge-Setup.zip` ships prebuilt binaries)
 - PowerShell 5.1 or later
 - Optional: a private network such as Tailscale (cloud AI ⇔ PC), shared storage such as Google Drive (mailbox)
 
