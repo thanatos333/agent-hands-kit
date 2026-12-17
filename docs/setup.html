@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Setup Guide — Agent Hands Kit</title>
-<meta name="description" content="How to install Agent Hands Kit on a Windows PC, explained for AI beginners: let an AI do it, let a chat AI coach you, or follow the manual steps.">
+<meta name="description" content="Agent Hands Kit is installed by an AI agent: hand it one line, and it follows this guide. The procedure, the checks, and troubleshooting.">
 <style>
   :root{
     --bg:#0b0e14; --surface:#12161f; --surface2:#171c28; --border:#232a3a;
@@ -97,13 +97,11 @@
 <div class="wrap">
   <section>
     <h1>Setup Guide</h1>
-    <p class="sub">How to install Agent Hands Kit on a Windows PC and hand your AI a pair of hands and eyes. No advanced knowledge needed — there are three ways in, and they all end at the same place.</p>
+    <p class="sub">How Agent Hands Kit gets installed on a Windows PC: an AI agent does it, following this guide. There is no manual install path — this page is the agent's procedure, written so you can read along.</p>
     <div class="flow">
-      <div class="box"><b>You</b><span>just pick a way</span></div>
+      <div class="box"><b>You</b><span>say one sentence</span></div>
       <div class="arr">→</div>
-      <div class="box"><b>A: Let an AI do it</b><span>paste a link, say one sentence</span></div>
-      <div class="box"><b>B: Let an AI coach you</b><span>chat, one step at a time</span></div>
-      <div class="box"><b>C: Do it yourself</b><span>follow the steps</span></div>
+      <div class="box"><b>An AI agent</b><span>follows the procedure below</span></div>
       <div class="arr">→</div>
       <div class="box"><b>Done</b><span>your AI can operate the PC</span></div>
     </div>
@@ -116,7 +114,7 @@
       <tr><th style="width:32%">Item</th><th>Notes</th></tr>
       <tr><td><b>A Windows 10/11 PC</b></td><td class="c">Required. Be logged in as an administrator for setup.</td></tr>
       <tr><td><b>Internet access</b></td><td class="c">To download the kit and the .NET SDK.</td></tr>
-      <tr><td><b>.NET 10 SDK</b> (free)</td><td class="c">Needed to build the Desktop Agent. With Way A, the AI installs it for you.</td></tr>
+      <tr><td><b>.NET 10 SDK</b> (free)</td><td class="c">The installing agent builds the Desktop Agent with it.</td></tr>
       <tr><td>Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice</td><td class="c">Optional. Install only the apps you want the AI to run; the wrappers find them automatically.</td></tr>
       <tr><td>VOICEVOX</td><td class="c">Optional, only for the speech harness. Install from the official VOICEVOX site.</td></tr>
       <tr><td>Python 3</td><td class="c">Optional, for the VOICEVOX harness (plus two libraries).</td></tr>
@@ -124,32 +122,18 @@
   </section>
 
   <section id="way-a">
-    <h2>Way A — Let an AI agent do it (easiest)</h2>
+    <h2>Let an AI agent do it — the one way</h2>
     <p class="sub">If you have an AI that can run commands on your PC — Claude Code, the Claude desktop app's coding features, OpenAI Codex, Antigravity, or a local LLM with shell access — this is the shortest path. Paste one sentence.</p>
     <div class="prompt"><span class="lbl">COPY, PASTE, DONE</span>Set yourself up to operate this PC. Apply https://github.com/thanatos333/agent-hands-kit.</div>
-    <div class="note"><b>That is enough.</b> The agent reads the repository, finds the instructions meant for it, and follows the manual steps (Way C) on its own. Any language works. It may stop to ask before running a command — approve what you are comfortable with. <b>It is finished when the agent shows you a line starting with <code>DOCTOR_OK</code></b>, not when it just says "done". (Tested in the field: given a nearly identical sentence, an agent completed the installation on its own.)</div>
+    <div class="note"><b>That is enough.</b> The agent reads the repository, finds the instructions meant for it, and follows the procedure below on its own. Any language works. It may stop to ask before running a command — approve what you are comfortable with. <b>It is finished when the agent shows you a line starting with <code>DOCTOR_OK</code></b>, not when it just says "done". (Tested in the field: given a nearly identical sentence, an agent completed the installation on its own.)</div>
     <p class="sub" style="margin-top:22px">Longer prompt, if you want a report at every step:</p>
-    <div class="prompt"><span class="lbl">STEP-BY-STEP VERSION</span>Read the setup guide at https://github.com/thanatos333/agent-hands-kit/blob/main/SETUP.md and set up Agent Hands Kit on this Windows PC, following "Way C" in that guide. Rules: work step by step; after each component, run its verification check and show me the result line (success lines end with _OK). Do not skip the Desktop Agent screenshot test. If a step fails, show me the error and your fix before continuing. When everything is done, give me a short summary of what is installed and where.</div>
+    <div class="prompt"><span class="lbl">STEP-BY-STEP VERSION</span>Read the setup guide at https://github.com/thanatos333/agent-hands-kit/blob/main/SETUP.md and set up Agent Hands Kit on this Windows PC, following the procedure in that guide. Rules: work step by step; after each component, run its verification check and show me the result line (success lines end with _OK). Do not skip the Desktop Agent screenshot test. If a step fails, show me the error and your fix before continuing. When everything is done, give me a short summary of what is installed and where.</div>
     <div class="note"><b>What happens next?</b> The AI fetches the repository, builds the Desktop Agent, registers its startup task, places the tools, and verifies each part. Your job is only to watch and answer if it asks something. Expect a few minutes, most of it the first build.</div>
   </section>
 
-  <section id="way-b">
-    <h2>Way B — A chat AI as your coach</h2>
-    <p class="sub">Chat-only AIs (ChatGPT, Gemini, Copilot, Claude in a normal chat) <b>cannot touch your PC</b> — but they make excellent coaches. You do the clicking; the AI tells you the next move.</p>
-    <div class="prompt"><span class="lbl">PASTE THIS FIRST</span>You are my setup coach. Read this guide:
-https://github.com/thanatos333/agent-hands-kit/blob/main/SETUP.md
-I will install Agent Hands Kit on my Windows PC following "Way C".
-Guide me ONE step at a time: tell me exactly what to do, wait for me to reply "done" or send a screenshot, then give me the next step. If I paste an error message, explain in plain words what it means and what to do. Do not dump the whole guide at once.</div>
-    <ol class="steps" style="margin-top:18px">
-      <li><b class="t">Follow the AI's instructions, one at a time</b><p>You do the clicking and typing. There is no rush — one step at a time is fine.</p></li>
-      <li><b class="t">When stuck, send a screenshot</b><p>One screenshot beats a paragraph of description. Send one whenever your screen differs from what the AI expects.</p></li>
-      <li><b class="t">Paste the last line at each check</b><p>Every tool in this kit reports its verdict on the last line: success ends with <code>_OK</code>, failure contains <code>_FAILED</code> plus a reason. Paste that line to the AI and it can judge exactly what happened.</p></li>
-    </ol>
-  </section>
-
   <section id="way-c">
-    <h2>Way C — Manual setup (all steps)</h2>
-    <p class="sub">Install only the parts you will use. The Desktop Agent is the core; everything else is optional and independent. Commands can be pasted into PowerShell as-is.</p>
+    <h2>The procedure (for the installing agent)</h2>
+    <p class="sub">Install only the parts the user will use. The Desktop Agent is the core; everything else is optional and independent. Steps 0–2 are required; Steps 3–5 only for apps the user has.</p>
 
     <h3>Step 0 — Get the files</h3>
     <ol class="steps">

@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent Hands Kit — Hands and eyes for AI agents.</title>
-<meta name="description" content="A production-proven toolkit that lets AI agents operate a Windows desktop GUI, run creative apps headlessly, and hand work to each other. Free and open source (MIT).">
+<meta name="description" content="A production-proven toolkit that lets AI agents operate Windows and Mac desktops, run creative apps headlessly, and hand work to each other. Free and open source (MIT).">
 <meta property="og:title" content="Agent Hands Kit">
-<meta property="og:description" content="Let AI agents use real Windows apps - from Claude Code, local LLMs or Microsoft Copilot Studio - and stop them the moment you say so. Free and open source (MIT).">
+<meta property="og:description" content="Let AI agents use real Windows and Mac apps - from Claude Code, local LLMs or Microsoft Copilot Studio - and stop them the moment you say so. Free and open source (MIT).">
 <meta property="og:image" content="https://thanatos333.github.io/agent-hands-kit/assets/social-preview.png">
 <meta property="og:url" content="https://thanatos333.github.io/agent-hands-kit/">
 <meta property="og:type" content="website">
@@ -103,10 +103,21 @@
     <div class="badges">
       <span class="badge">Free &amp; open source</span>
       <span class="badge">MIT License</span>
-      <span class="badge">Windows 10 / 11</span>
+      <span class="badge">Windows 10 / 11 · macOS</span>
       <span class="badge">Battle-tested in production</span>
     </div>
   </div>
+
+  <section id="veteran">
+    <h2>The veteran, not the newcomer — and far lighter on tokens</h2>
+    <p class="sub">Computer use is suddenly crowded: OpenAI's Skydive, Freefall, and a wave of similar launches. Agent Hands Kit predates all of them. It has been in <b>daily, real-world operation since October 2026</b>, and its design is a record of what actually broke along the way: paste verification exists because clipboards got overwritten mid-operation; the focus lease exists because two agents fought over one window; <code>mouse-stream</code> exists because some games read raw mouse deltas and ignore everything else; detectors must earn the right to press keys through calibration and a live shadow trial because a confident wrong meaning cost more than a wrong pixel. That know-how is written down where agents can read it — <a href="https://github.com/thanatos333/agent-hands-kit/blob/main/AGENTS.md">AGENTS.md</a>, including the complete feature map in section 3c.</p>
+    <ul class="principles">
+      <li><b>Text first, pixels on demand</b> <span>— the default observation is the UI tree, and a session delta returns only what changed: on a real application tree, 16,731 bytes shrank to 1,047 (about 94% less).</span></li>
+      <li><b>Watching is free</b> <span>— detectors, watches, follow and local programs run inside the agent on your PC, reacting in milliseconds while the model spends zero tokens. No frame stream is sent anywhere.</span></li>
+      <li><b>Images only when they earn their place</b> <span>— a changed-region screenshot returns just the box that changed (and nothing when nothing changed); a failed check answers with a small crop of the checked area instead of a full screenshot.</span></li>
+      <li><b>Any brain, including a local one</b> <span>— the kit is a tool layer, not a tied cloud service: Claude, Codex, Copilot Studio agents and local LLMs drive the same machine through it.</span></li>
+    </ul>
+  </section>
 
   <section id="pillars">
     <h2>Three pillars</h2>
@@ -115,7 +126,7 @@
       <div class="card">
         <span class="tag">Desktop Agent</span>
         <h3>GUI hands</h3>
-        <p>A resident agent that sees the Windows desktop and acts on elements: UI Automation snapshots (diffed and pruned to save tokens), screenshots, and two input modes — clipboard paste and keystrokes. It can drive apps that have no API at all.</p>
+        <p>A resident agent that sees the Windows or Mac desktop and acts on elements: UI Automation snapshots (diffed and pruned to save tokens), screenshots, and two input modes — clipboard paste and keystrokes. It can drive apps that have no API at all.</p>
       </div>
       <div class="card">
         <span class="tag">App Wrappers</span>
@@ -125,7 +136,7 @@
       <div class="card">
         <span class="tag">Tools &amp; Patterns</span>
         <h3>Handoffs and delegation</h3>
-        <p>Twelve PowerShell tools (delegation, job control, locking, web reading, document extraction, and more), a file-mailbox pattern that turns a shared folder into the handoff point, and a delegation harness pattern for passing long tasks to another AI.</p>
+        <p>Thirteen PowerShell tools (delegation, job control, locking, web reading, document extraction, and more), a file-mailbox pattern that turns a shared folder into the handoff point, and a delegation harness pattern for passing long tasks to another AI.</p>
       </div>
     </div>
   </section>
@@ -135,13 +146,14 @@
     <p class="sub">Organized by part under <code>components/</code> in the repository.</p>
     <table>
       <tr><th style="width:30%">Part</th><th>Contents</th></tr>
-      <tr><td><code>desktop-agent/</code></td><td class="c">The C# / .NET desktop GUI agent, its detailed README, and the thin client <code>desktop.ps1</code>. Localhost + token auth only</td></tr>
+      <tr><td><code>desktop-agent/</code></td><td class="c">The C# / .NET desktop GUI agent (v1.8.0), its detailed README, and the thin client <code>desktop.ps1</code>. Localhost + token auth only</td></tr>
+      <tr><td><code>desktop-agent-macos/</code></td><td class="c">The native Swift macOS agent: the same protocol and action vocabulary on the same port, as a universal binary</td></tr>
       <tr><td><code>app-wrappers/</code></td><td class="c">Seven batch wrappers (Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice / img-peek)</td></tr>
-      <tr><td><code>powershell-tools/</code></td><td class="c">Twelve tools: delegation, jobs, locking, web reading, full-text search, self-scheduling, and more</td></tr>
+      <tr><td><code>powershell-tools/</code></td><td class="c">Thirteen tools: delegation, jobs, locking, web reading, full-text search, self-scheduling, and more</td></tr>
       <tr><td><code>voicevox-harness/</code></td><td class="c">Drives the VOICEVOX speech engine through its API (no GUI): accent/pitch plan display plus F0-measured verification of the output</td></tr>
       <tr><td><code>notification-watcher/</code></td><td class="c">Turns Windows notifications into an event source for agents</td></tr>
       <tr><td><code>reflex-gym/</code></td><td class="c">A small test app for reflexes (v0.7): a figure with inertia, a door prompt that shows only nearby, a look-alike, a success HUD; its own log is the ground truth</td></tr>
-      <tr><td><code>copilot-studio/</code></td><td class="c">PC Bridge: lets a Microsoft Copilot Studio agent operate the PC over MCP (Bearer key, 127.0.0.1), with precision tools, an installer and a user stop switch (v0.8)</td></tr>
+      <tr><td><code>copilot-studio/</code></td><td class="c">PC Bridge: lets a Microsoft Copilot Studio agent operate the PC over MCP (Bearer key, 127.0.0.1), with precision tools, an installer and a user stop switch</td></tr>
       <tr><td><code>desktop-mcp/</code></td><td class="c">Experimental MCP server over the Desktop Agent: numbered on-screen items for models that cannot work with coordinates, plus a benchmark graded by app state</td></tr>
       <tr><td><code>patterns/ · mailbox/</code></td><td class="c">The delegation harness pattern, plus the file-mailbox design and templates</td></tr>
     </table>
@@ -149,7 +161,8 @@
 
   <section id="example">
     <h2>In practice: a demo video, made entirely by AI</h2>
-    <p class="sub">This demo video for the open-source CAD "SolidCraft" was produced end to end by AI agents using this kit — from screen recording to narration.</p>
+    <p class="sub">Two demos, both real operation — no mock-ups. First, Claude drawing an illustration in MediBang Paint with mouse and keyboard only. Below it, a demo video for the open-source CAD "SolidCraft", produced end to end by AI agents using this kit — from screen recording to narration.</p>
+    <p style="margin:0 0 14px"><a href="https://youtu.be/xSapT3aN2Sw"><img src="assets/demo-drawing-en.jpg" alt="Claude drawing an illustration in MediBang Paint with mouse and keyboard only - watch on YouTube" style="width:100%;border-radius:10px;border:1px solid rgba(128,128,128,.35)"></a><br><span style="color:var(--muted)">Claude drawing in MediBang Paint through this kit (<a href="https://youtu.be/xSapT3aN2Sw">2-min video</a>: real screen recording, sped up).</span></p>
     <div style="display:flex;gap:12px;flex-wrap:wrap">
       <img src="assets/example-hinge.jpg" alt="A hinge modeled in SolidCraft by an AI agent" style="flex:1 1 320px;min-width:280px;width:100%;border-radius:10px;border:1px solid rgba(128,128,128,.35)">
       <div style="flex:1 1 320px;min-width:280px;width:100%"><div style="position:relative;padding-top:56.25%;border-radius:10px;overflow:hidden;border:1px solid rgba(128,128,128,.35)"><iframe src="https://www.youtube-nocookie.com/embed/olbPBROgM3w" title="Demo video: an AI operates CAD and generates the VOICEVOX narration" loading="lazy" allowfullscreen style="position:absolute;top:0;left:0;width:100%;height:100%;border:0"></iframe></div></div>
@@ -179,6 +192,11 @@
         <span class="tag">Measured</span>
         <h3>From a real-time game task</h3>
         <p>In the prototype that motivated it, releasing held keys and waiting 250 ms before the reflex pressed raised re-boarding from 12/23 to 8/10 fires. The v0.7 flow was tested end to end on the kit's own test app: from nothing to an armed detector whose fire the app's own log confirms.</p>
+      </div>
+      <div class="card">
+        <span class="tag">v1.8 · follow &amp; programs</span>
+        <h3>Tracking and fixed procedures, delegated</h3>
+        <p>A <code>follow</code> reflex tracks a moving target with prediction (median error about 1 px) and corrects the real cursor; local programs run whole fixed procedures as server-side state machines. Snapshot session deltas and DXGI-accelerated watching keep it cheap and fast — the model's turns stay free for judgement.</p>
       </div>
     </div>
     <p style="margin-top:18px"><a class="btn primary" href="reflexes.html">How reflexes work, and the AI guide</a></p>
@@ -210,14 +228,9 @@
     <h2>Get started</h2>
     <p class="sub">The easiest way: paste this one line to an AI agent that can run commands on your PC (Claude Code, Codex, Antigravity, a local LLM with a shell). It reads the repository and installs the kit itself; it is done when it shows you <code>DOCTOR_OK</code>.</p>
     <pre><code>Set yourself up to operate this PC. Apply https://github.com/thanatos333/agent-hands-kit.</code></pre>
-    <p class="sub">Or by hand — requires Windows 10/11, the .NET 10 SDK, and PowerShell 5.1+.</p>
-    <pre><code>git clone https://github.com/thanatos333/agent-hands-kit.git
-
-# Build and deploy the Desktop Agent (single-file exe)
-dotnet publish components/desktop-agent -c Release -o $env:USERPROFILE\tools\desktop-agent</code></pre>
-    <p style="color:var(--muted)">Token generation, the resident-task setup, and tool placement are covered in the repository <a href="https://github.com/thanatos333/agent-hands-kit">README</a> and each component's docs. Optionally combine with a private network such as Tailscale (cloud AI ⇔ PC) and shared storage such as Google Drive (the mailbox).</p>
-    <p><a class="btn primary" href="setup.html">Read the setup guide (beginner-friendly, 3 ways)</a></p>
-    <p style="color:var(--muted)">Let an AI agent do it for you, let a chat AI coach you step by step, or follow the full manual setup — with diagrams and copy-paste prompts.</p>
+    <p class="sub">There is no manual install path: the kit is designed to be set up by the agent that will use it. The same one line works on a Mac — the agent downloads the macOS agent from the repository's releases and follows its README. Optionally combine with a private network such as Tailscale (cloud AI ⇔ PC) and shared storage such as Google Drive (the mailbox).</p>
+    <p><a class="btn primary" href="setup.html">Read the setup guide (the agent's procedure)</a></p>
+    <p style="color:var(--muted)">The setup guide is the procedure the installing agent follows — read along, or hand it to the agent directly.</p>
   </section>
 
   <section id="safety">
@@ -244,7 +257,7 @@ dotnet publish components/desktop-agent -c Release -o $env:USERPROFILE\tools\des
       <tr><td><b>Footprint</b></td><td>One .ps1 file and one exe; near-zero dependencies, and you can fix it yourself</td><td class="c">State management, a REPL and a test suite — a bigger machine</td></tr>
       <tr><td><b>Strength</b></td><td>GUI-only apps, lightness, freedom</td><td class="c">Breadth (40+ prebuilt harnesses) and tested, reproducible commands</td></tr>
     </table>
-    <p style="color:var(--muted)">For standardized, repeatable operations on supported apps, CLI-Anything is a solid choice. If you want to drive everything on Windows — including GUI-only apps — lightly and freely, take Agent Hands Kit.</p>
+    <p style="color:var(--muted)">For standardized, repeatable operations on supported apps, CLI-Anything is a solid choice. If you want to drive everything on Windows or Mac — including GUI-only apps — lightly and freely, take Agent Hands Kit.</p>
   </section>
 
   <section id="support">

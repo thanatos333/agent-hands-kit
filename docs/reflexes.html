@@ -136,6 +136,18 @@
     <p class="muted">Each response carries its <code>state</code> and a literal <code>next</code> command; each error carries a <code>code</code> and a <code>next</code>. An agent can follow the whole flow by reading responses only. Humans get <code>detector report</code>, one self-contained HTML page of all detectors; <code>detector export / import</code> moves them to another PC, where they must earn their rights again.</p>
   </section>
 
+  <section id="v18">
+    <h2>v1.8 — follow, local programs, cheaper watching</h2>
+    <p class="sub">The reflex layer grew from reacting to tracking and doing.</p>
+    <table>
+      <tr><th style="width:24%">Piece</th><th>What it does</th></tr>
+      <tr><td><code>follow</code></td><td class="c">A watch that tracks a moving target with prediction — median error about 1 px in the kit's measurements — and, on a non-shadow watch, corrects the real cursor. The model reads the track afterwards instead of steering frame by frame.</td></tr>
+      <tr><td><code>program</code></td><td class="c">A bounded local state machine with guarded inputs and timeout recovery: a whole fixed procedure runs inside the server, without the model's turns.</td></tr>
+      <tr><td>snapshot deltas</td><td class="c">Session snapshots return only what changed (a real tree went from 16,731 to 1,047 bytes), and DXGI-accelerated capture keeps shadow watches at frame pace — watching costs the model zero tokens.</td></tr>
+      <tr><td>operator guide</td><td class="c"><a href="https://github.com/thanatos333/agent-hands-kit/blob/main/AGENTS.md">AGENTS.md</a> section 3c now maps every feature of the kit and when to use it, so an agent that just installed the kit can also drive it well.</td></tr>
+    </table>
+  </section>
+
   <section id="try">
     <h2>Try it on the test app</h2>
     <p class="sub">The kit ships a small test app, <code>components/reflex-gym</code>: a figure with inertia, a door whose prompt shows only nearby, a look-alike sign, and a HUD that turns green on success. Its own log is the ground truth, not the agent's report.</p>
@@ -144,7 +156,7 @@
 
 desktop-agent capabilities --task "press E when the Enter prompt appears"
 desktop-agent windows --process reflex-gym          # hwnd and client rect</code></pre>
-    <p class="muted">Then follow the <code>next</code> field of each response. The operating procedure for agents is <a href="https://github.com/thanatos333/agent-hands-kit/blob/main/AGENTS.md">AGENTS.md</a> (section 3b); the pattern with its field evidence is <a href="https://github.com/thanatos333/agent-hands-kit/blob/main/patterns/reflex-watch.md">patterns/reflex-watch.md</a>.</p>
+    <p class="muted">Then follow the <code>next</code> field of each response. The operating procedure for agents is <a href="https://github.com/thanatos333/agent-hands-kit/blob/main/AGENTS.md">AGENTS.md</a> (sections 3b and 3c); the pattern with its field evidence is <a href="https://github.com/thanatos333/agent-hands-kit/blob/main/patterns/reflex-watch.md">patterns/reflex-watch.md</a>.</p>
   </section>
 </div>
 
