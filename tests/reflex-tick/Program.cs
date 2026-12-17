@@ -29,9 +29,16 @@ if (args.Length == 2 && args[0] == "--shortcuts")
     return;
 }
 
-if (args.Length == 3 && args[0] == "--observe-window")
+if (args.Length is 3 or 4 && args[0] == "--observe-window")
 {
-    WindowProbe.Run(long.Parse(args[1]), uint.Parse(args[2]));
+    WindowProbe.Run(long.Parse(args[1]), uint.Parse(args[2]),
+        args.Length == 4 ? Math.Clamp(double.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture), 1, 3600) : 5);
+    return;
+}
+
+if (args.Length == 1 && args[0] == "--move-dispatch")
+{
+    MoveDispatchProbe.Run();
     return;
 }
 
@@ -333,6 +340,12 @@ FrameProbe.TwoConfirm = FrameProbe.EarlyLead || Array.IndexOf(args, "--two-confi
 if (Array.IndexOf(args, "--association") >= 0) FrameProbe.MeasureAssociation();
 FrameProbe.MeasureObjects(null);
 if (Array.IndexOf(args, "--multi") >= 0) FrameProbe.Run(multi: true);
+if (Array.IndexOf(args, "--rate") is int rateArg and >= 0)
+{
+    if (rateArg + 1 < args.Length && double.TryParse(args[rateArg + 1], System.Globalization.NumberStyles.Float,
+        System.Globalization.CultureInfo.InvariantCulture, out double rateSeconds)) FrameProbe.RateSeconds = Math.Clamp(rateSeconds, 1, 600);
+    FrameProbe.Run(rate: true);
+}
 if (Array.IndexOf(args, "--multi-60") >= 0) FrameProbe.Run(multi: true, paced: true);
 if (Array.IndexOf(args, "--gpu-color") >= 0) FrameProbe.Run(tracking: true, gpuColor: true);
 if (Array.IndexOf(args, "--gpu-track") >= 0) FrameProbe.Run(tracking: true, recovery: true, gpuTrack: true);

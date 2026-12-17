@@ -104,7 +104,7 @@ internal sealed partial class FrameProbe : Form
     }
 
     internal static void Run(bool dispatch = false, bool tracking = false, bool recovery = false, bool pipeline = false,
-        bool gpuColor = false, bool gpuTrack = false, bool multi = false, bool paced = false)
+        bool gpuColor = false, bool gpuTrack = false, bool multi = false, bool paced = false, bool rate = false)
     {
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         using var target = new FrameProbe();
@@ -114,11 +114,12 @@ internal sealed partial class FrameProbe : Form
         target.recovery = recovery;
         if (tracking || multi) target.ClientSize = new Size(320, 72);
         target.Show();
-        if (gpuTrack || multi) target.PrepareMarker();
+        if (gpuTrack || multi || rate) target.PrepareMarker();
+        int refreshHz = 0;
         using (var g = target.CreateGraphics())
         {
             var dc = g.GetHdc();
-            try { Console.WriteLine($"Primary display {GetDeviceCaps(dc, 116)}Hz"); }
+            try { refreshHz = GetDeviceCaps(dc, 116); Console.WriteLine($"Primary display {refreshHz}Hz"); }
             finally { g.ReleaseHdc(dc); }
         }
         var origin = target.PointToScreen(Point.Empty);
@@ -128,6 +129,7 @@ internal sealed partial class FrameProbe : Form
         {
             var reader = Task.Run(() =>
             {
+                if (rate) { target.MeasureRate(origin, refreshHz); return; }
                 if (gpuColor) { MeasureColor(origin); return; }
                 if (multi) { MeasureObjects(origin, target); return; }
                 if (gpuTrack) { MeasureTracking(origin); return; }

@@ -719,3 +719,59 @@ without it (`AHK_PROBE_PREPARE=0`).
 The bounded path never reached its limit in these runs, so it cannot be faster
 there. Its fence and event wait can be slower under load. The 50 us stress
 case rejected 20 and recovered 20.
+
+## Gate 6 verification (2026-12-18)
+
+Ryzen 5 5600X, RTX 3090, one Acer monitor at 2560x1440. The driver offers 59, 60,
+119, 120, 144 and 170 Hz at any resolution, so 240 Hz could not be set and the
+display settings were left unchanged. Measured at 170 Hz on an everyday desktop
+(browser and other apps open, about 25% total CPU).
+
+`--rate 10` reads the marker with DXGI on every acquired frame (no shadow path).
+Six 10 s runs:
+
+| Run | Acquired/s | Marker IDs/s | Gaps | Capture drops | Repeats | Present interval p50/p95/max (ms) | Present to copy p50/p95/max (ms) |
+|---|---:|---:|---:|---:|---:|---|---|
+| 1 | 170.8 | 167.8 | 22 | 14 | 30 | 5.825/6.448/7.346 | 0.840/1.351/1.926 |
+| 2 | 170.8 | 167.9 | 21 | 12 | 29 | 5.833/6.397/6.964 | 0.737/1.275/3.657 |
+| 3 | 171.6 | 167.3 | 28 | 12 | 43 | 5.795/6.508/7.115 | 0.870/1.350/1.903 |
+| 4 | 171.4 | 160.3 | 97 | 83 | 111 | 5.770/6.594/11.840 | 0.751/1.487/6.779 |
+| 5 | 171.1 | 166.8 | 32 | 20 | 43 | 5.815/6.484/7.056 | 0.851/1.561/3.293 |
+| 6 | 171.8 | 166.5 | 35 | 17 | 53 | 5.798/6.576/7.237 | 0.768/1.383/3.157 |
+
+Capture drops are desktop updates DXGI folded into one acquired frame
+(AccumulatedFrames - 1). Gaps beyond them were never shown (the compositor
+coalesced the producer's draws). Repeats are acquired frames whose marker had
+not changed. The older shadow-path `--probe` gave 121.9-140.6 IDs/s per phase in three runs
+and 164.8-168.7 in a fourth, and failed with the marker hidden in eight runs; it
+does not raise its window above others.
+
+End to end through a separate server (port 8799) with a non-shadow follow watch
+(`follow.input` gain 0.5, `confirmFrames` 2, `intervalMs` 10) and a 400x400 test
+window. The target jumps 80 px every 600 ms; a low-level mouse hook in the window
+records the first injected move. 3 runs x 119 counted stimuli:
+
+| Measured from | p50 | p95 | Max |
+|---|---:|---:|---:|
+| Stimulus draw start | 19.89 / 26.08 / 25.85 | 47.73 / 47.88 / 47.80 | 48.89 / 48.23 / 48.93 |
+| DwmFlush return | 14.50 / 19.92 / 19.84 | 43.29 / 43.46 / 44.04 | 45.00 / 44.05 / 44.99 |
+
+Non-shadow watches use GDI capture at 10 ms or slower; the DXGI path and the
+4 ms interval apply only to all-shadow lists. Server tick (capture and decision
+on GDI) averaged 5.94 ms. The latencies cluster near 0-15, 25-30 and 40-45 ms,
+which matches whole 10 ms ticks plus the two confirming frames and the follow
+program's recoveries (18 and 24 in two runs). `--move-dispatch`
+(PlanScheduler.Move to the move callback, no input) took p50 0.022-0.024 ms,
+p95 0.110-0.147 ms and max 1.627-2.104 ms in three runs of 1,000.
+
+Genshin Impact 7.3.0 standing idle in the field, no input, `--observe-window`
+with a 1280x720 centre region:
+
+| Run | Updates/s | Acquire to score p50/p95/p99 (ms) | Over 5 ms | Present to score p50/p95/p99 (ms) | Over 5 ms |
+|---|---:|---|---:|---|---:|
+| 300 s | 60.3 | 0.606/1.073/1.711 | 16/18103 | 0.708/1.444/2.112 | 21 |
+| 120 s | 60.7 | 0.599/1.038/1.786 | 12/7283 | 0.696/1.409/2.111 | 15 |
+
+Each 10 s window of the 300 s run stayed within 60.1-60.5 updates/s and acquire
+p50 0.580-0.645 ms. The first window held 6 of the 16 over-5 ms frames. In the
+120 s run one window held 10 of its 12 (64.4 updates/s, 8 skipped updates).
