@@ -49,7 +49,7 @@ internal static class Server
         "click", "drag", "scroll", "move", "path", "key", "keydown", "keyup", "hold",
         "raw", "sequence", "step", "type", "setvalue", "scrollintoview", "paste", "focus", "launch",
         "pen-down", "pen-move", "pen-up", "pen-stroke", "close", "mouse-stream",
-        "plan", "watch", "release-all",   // v1.6: watches press keys later, so arming one is input too
+        "plan", "guarded-plan", "watch", "release-all",   // watches press keys later, so arming one is input too
     };
     /// <summary>Actions where a --hwnd binding is enforced (focus/launch are
     /// exempt: changing the foreground is their job; close is exempt because it
@@ -58,7 +58,7 @@ internal static class Server
     {
         "click", "drag", "scroll", "move", "path", "key", "keydown", "keyup", "hold",
         "raw", "sequence", "step", "type", "setvalue", "scrollintoview", "paste",
-        "pen-down", "pen-move", "pen-up", "pen-stroke", "plan", "mouse-stream",
+        "pen-down", "pen-move", "pen-up", "pen-stroke", "plan", "guarded-plan", "mouse-stream",
     };
 
     private static string CallerOwner(JsonObject req) => Opt(req, "owner") ?? "default";
@@ -593,12 +593,17 @@ internal static class Server
             case "watch-status": return WatchOps.Status();
             case "events": return WatchOps.Events(req["since"]?.GetValue<long>() ?? 0);
             case "release-all": return WatchOps.ReleaseAll(OptBool(req, "clearWatches", false));
+            case "guarded-plan":
             case "plan":
             {
                 EnsureUnlocked(action);
                 var steps = WatchOps.ParseSteps(req["steps"]);
                 long guard = req["hwnd"] != null ? req["hwnd"]!.GetValue<long>() : 0;
-                long gen = WatchOps.StartPlan(steps, 0, OptBool(req, "cancel", false), guard, "plan");
+                if (action == "plan" && req.ContainsKey("takeoverPx"))
+                    throw new AgentError("BAD_ARGUMENT", "use guarded-plan for takeoverPx");
+                long gen = action == "guarded-plan"
+                    ? WatchOps.StartGuardedPlan(steps, guard, CallerOwner(req), OptInt(req, "takeoverPx", 12))
+                    : WatchOps.StartPlan(steps, 0, OptBool(req, "cancel", false), guard, "plan", CallerOwner(req));
                 return new JsonObject { ["plan"] = gen, ["steps"] = steps.Count, ["endsInMs"] = steps.Count == 0 ? 0 : steps.Max(x => x.At + x.Ms) };
             }
             case "pixel":

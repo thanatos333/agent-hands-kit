@@ -68,6 +68,15 @@ and restart the resident task.
 | `events [--since n]` / `watch-status` / `release-all [--clear-watches]` | [v1.6] What fired (with the keys sent), was blocked or saved frames / armed watches, tick cost, last scores, held keys / let go of everything |
 | global `--compact` | [v1.5] Token-saving output (also `DESKTOP_AGENT_COMPACT=1`): one line, Japanese printed as is in UTF-8 instead of `\uXXXX`. Without it the output is unchanged (indented, escaped) |
 
+### Offline shortcut suggestions
+
+Run `desktop-agent suggest-key "次のタブ"` or `desktop-agent suggest-key "next tab"`
+with a single quoted phrase. It returns `matched`, the proposed Windows
+`chord` (null for an unknown phrase), and `sent:false`. This standalone
+client command uses neither a server nor a model. It does not inspect
+focus or execute suggestions. Conditions, negations and arbitrary key
+names are outside its vocabulary. See the [offline comparison](../../tests/reflex-tick/COMPARISON.ja.md).
+
 ### Reference generated from the code (v1.7)
 
 `desktop-agent capabilities` prints all of this as JSON, offline; `capabilities --task "<words>"` narrows it to what a
@@ -78,6 +87,7 @@ task needs. The tables below are generated from the same data (`check-docs.ps1` 
 |---|---|---|---|
 | `version` | check client version and paths (works offline) |  | 1.0 |
 | `capabilities [--task "words"] [--command name] [--code CODE] [--markdown commands\|errors]` | find the commands and recipes for a task; look up an error code (works offline) |  | 1.7 |
+| `suggest-key "phrase"` | suggest a Japanese or English shortcut offline without sending input |  | dev |
 | `status` | server version, elevation, lock state, paths |  | 1.0 |
 | `monitors` | screen layout and DPI |  | 1.0 |
 | `windows [--process name] [--title text]` | list windows with hwnd, process, window rect and client rect |  | 1.0 |
@@ -103,6 +113,7 @@ task needs. The tables below are generated from the same data (`check-docs.ps1` 
 | `sequence <json> \| sequence --file f [--dry-run] [--quiet] [--inline]` | a timed batch of steps with checks, executed server-side | lease hwnd | 1.0 |
 | `step ['<json steps>' \| --file f] [--client w \| --window w \| --rect x,y,w,h] [--settle-ms n \| --stable ms --timeout ms \| --no-settle] [--scale s] [--image-out p]` | act, settle, capture in ONE request: the low-latency loop for remote/game control (inline JPEG) | lease hwnd | 1.7.1 |
 | `plan '<json steps>' [--cancel]` | asynchronous timed keys (returns at once); a newer plan or a firing watch supersedes it | lease hwnd | 1.6 |
+| `guarded-plan '<json steps>' --hwnd n [--takeover-px 12]` | timed keys with pointer takeover and continued guard checks | lease hwnd | dev |
 | `release-all [--clear-watches]` | release every key a plan holds (and disarm watches) | lease | 1.6 |
 | `watch '<json array>' \| watch --file f [--add] [--interval ms] \| watch clear` | react in milliseconds when a detector fires: press keys, shadow-trial a detector, check an expected outcome ("expect":{"det":d,"withinMs":2000,"minScore":0.5 if d is not calibrated yet}); "edge":true fires once per appearance (default for shadow) | lease | 1.6 |
 | `watch-status` | armed watches, best score so far, tick cost |  | 1.6 |
@@ -286,7 +297,7 @@ pixel arrays. Calibration, foreground checks, STOP, leases and shadow review sti
 By default `--interval 15` waits 15 ms **after** processing. To try a target period instead, set
 `$env:AHK_WATCH_PERIODIC = '1'` in PowerShell **before starting the Windows server in that environment**.
 Setting it on a CLI client does not change a running server. Remove the variable and restart the
-server to revert. The existing 10–1000 ms interval range applies in both modes.
+server to revert. The normal interval range is 10–1000 ms.
 
 For a 15 ms interval and 9.2 ms of work, periodic mode requests 6 ms of sleep. Overruns yield at
 least 1 ms and never trigger catch-up bursts. Windows scheduling may add delay. Test with shadow
@@ -297,6 +308,470 @@ a steady run. `tickMsMean` excludes sleep. Neither measurement includes the app'
 From the repository root on Windows with .NET 10, run
 `dotnet run --project tests/reflex-tick -c Release`. This offline test uses synthetic bitmaps,
 never sends input, and reports managed allocations and p50/p95/p99 for color scoring alone.
+
+#### Experimental DXGI capture for shadow watches (Windows x64)
+
+Build locally with the Visual Studio C++ x64 tools and Windows SDK including
+`fxc.exe`. The build embeds the compiled compute shader in the optional native
+library. Build the DLL separately from .NET. From the repository root in PowerShell:
+
+```powershell
+dotnet build tests/reflex-tick -c Release
+$out = 'tests\reflex-tick\bin\Release\net10.0-windows10.0.19041.0\win-x64'
+.\components\desktop-agent\dxgi\build.cmd $out
+& "$out\ReflexTickTests.exe" --live --dxgi
+```
+
+Expect `DXGI_BUILD_OK` and `REFLEX_TICK_OK`. Run in an unlocked interactive session.
+`--live` measures GDI at (0,0), 520×170, with simulated periodic waits. Zero means
+uncapped. `--dxgi` checks two overlapping crops, counts new desktop images for five
+seconds, then times the shadow capture and scoring loop for five seconds. Neither
+benchmark saves pixels or sends input. Copy timings begin after acquisition. Loop
+rates include waits and can include repeated screen contents. They do not measure
+input latency. Use a moving desktop for meaningful update counts.
+
+To try the backend, place only the locally built `ahk_dxgi.dll` beside the matching
+server executable and set `AHK_WATCH_DXGI_SHADOW=1` in the server environment before
+startup. With `AHK_WATCH_PERIODIC=1` also set, an all-shadow list accepts intervals
+down to 4 ms. Adding any non-shadow watch restores GDI and the 10 ms minimum.
+Unset the DXGI variable and restart to disable. Ordinary shadow review and image
+retention still apply to real watches. Validate detector scores against GDI before
+relying on reviews, especially with HDR or overlays.
+
+One unrotated primary output is supported. Each tick waits up to 1 ms for a desktop
+update, shares the GPU texture across regions and reads crops back for CPU scoring.
+With edge watches only, a timeout, cursor-only update or masked frame skips primary
+output scoring until a new image arrives or 100 ms elapse. This can delay detection
+after a configuration change on a static desktop. Expiration still runs every tick.
+Level watches, periodic refreshes and regions outside the output use GDI when
+DXGI has no usable image. Skips count toward ticks but never count as new scores.
+Device failure or a missing DLL falls back to GDI with a five-second reopen delay.
+The device closes on idle. In `watch-status`, `dxgiShadow` indicates eligibility,
+`dxgiFrames` counts acquired desktop images, `dxgiFallbackCrops` counts GDI crops
+on that path, `dxgiSkippedScores` counts skipped detector evaluations, and
+`dxgiErrors` and `dxgiLastError` report backend failures.
+Counters are cumulative for the server lifetime.
+
+#### Frame-paced shadow monitoring
+
+Set all three variables in the server environment before starting it:
+
+```powershell
+$env:AHK_WATCH_DXGI_SHADOW = '1'
+$env:AHK_WATCH_PERIODIC = '1'
+$env:AHK_WATCH_DXGI_EVENTS = '1'
+```
+
+Select `--interval 4` with only edge-triggered shadow watches. In this combination
+4 selects frame pacing. It is no longer a minimum time between samples. The watcher
+blocks for up to 8 ms in DXGI, immediately requests the next frame after processing,
+and yields 1 ms after sub-millisecond ticks to bound cursor-only bursts. The wait
+counts toward `tickMsMean`. Other intervals, level watches and acting watches retain
+their usual scheduling. During device backoff the watcher uses periodic GDI.
+`watch-status.dxgiEvents` reports eligibility. Check `dxgiFrames` and `dxgiErrors`
+for actual backend activity. Unset the events variable and restart to revert.
+
+To compare the schedules, run `& "$out\ReflexTickTests.exe" --probe` using the
+build above. A 128×16 marker near the primary display's upper left changes once
+per compositor flush for about 13 seconds. Keep it unobstructed. The probe uses
+the same pacing, capture and scoring functions as the watcher without registering
+watches, saving images or sending input. It counts unique submitted marker IDs,
+gaps between observed IDs, duplicates and invalid reads. Gaps may include draws
+coalesced by the compositor. See [local results](../../tests/reflex-tick/RESULTS.md).
+
+#### Optional asynchronous GPU readback
+
+Rebuild the native DLL with the matching source before enabling this experiment.
+Set `AHK_WATCH_DXGI_ASYNC=1` alongside the three frame-pacing variables above.
+It requires one edge-triggered shadow watch at interval 4 on the primary output
+and a D3D11 device supporting fences. Other watch combinations retain their
+existing capture path. Leave the variable unset for the lower-latency synchronous
+path measured on the test PC. Restart the server after changing its environment.
+
+The watcher uses up to three staging textures. With no backlog it waits up to
+1 ms on a GPU fence. Outstanding transfers shorten the next DXGI acquisition
+timeout to 1 ms. The newest completed crop wins. Changes to the watch or region
+invalidate outstanding results. A nonblocking Map can defer a read. A crop aged
+16 ms or more is discarded, and an unsignaled fence after 250 ms of polling
+triggers device recovery with GDI fallback. These are software thresholds,
+not guaranteed wake-up deadlines.
+
+`watch-status.dxgiAsync` reports eligibility. `dxgiDelivered` counts completed
+crops used by this path, `dxgiDropped` counts superseded, invalidated or expired
+completions, `dxgiQueueFull` counts incoming frames skipped for lack of a free
+slot, and `dxgiDeferred` counts reads postponed after a busy Map. In-flight
+work abandoned on device teardown is outside these counts. Run
+`& "$out\ReflexTickTests.exe" --pipeline` for a local synchronous / asynchronous
+comparison. The benchmark includes time spent waiting across ticks.
+
+#### Automatic GPU color scoring
+
+Rebuild the native DLL and set `AHK_WATCH_DXGI_SHADOW=1` and
+`AHK_WATCH_AUTO_COLOR=1` before server startup. Use one edge-triggered shadow
+color watch on the primary output, without tracking. Leave
+`AHK_WATCH_DXGI_ASYNC` unset because asynchronous crop delivery takes priority.
+Other watch types keep their existing path. Unset the auto-color variable and
+restart to revert. CPU scoring remains the default.
+
+On eligible DXGI frames the server alternates nine CPU and nine GPU samples.
+The timed work includes crop transfer for CPU and reading one 32-bit count for
+GPU. GPU wins only if its median is more than 10% lower. Selection repeats
+after 300 decisions or three consecutive scoring times over 5 ms. A GPU score
+still waits for GPU completion. The first GPU observation in each sampling
+round and potential rising edges are checked on CPU against the same frame.
+Review crops are preserved. A count mismatch or unsupported backend disables
+GPU scoring for the watch. Re-register the watch to retry.
+
+`watch-status.autoColor` shows mode, error, CPU and GPU evaluation counts,
+cross-checks and avoided crop transfers. These counters are per watch. A
+cross-check increments both evaluation counts. Run
+`& "$out\ReflexTickTests.exe" --gpu-color` to compare exact scores, timings
+and automatic selection with a small moving marker. The harness reads desktop
+regions up to 1920×1080 without saving images or sending input.
+
+#### Automatic GPU point extraction
+
+For a single edge-triggered shadow color watch with `trackMs`, rebuild the DLL
+and set `AHK_WATCH_DXGI_SHADOW=1` and `AHK_WATCH_AUTO_TRACK=1` before starting
+the server. Leave asynchronous crop delivery off. This switch is independent
+of `AHK_WATCH_AUTO_COLOR`, which controls watches without tracking. Unset
+the tracking switch and restart to return to CPU tracking.
+
+The shader emits a count and up to 4,096 packed pixel coordinates in a
+16,388-byte buffer. The CPU labels connected regions within their bounding
+box and runs the same ambiguity, prediction and follow rules as CPU tracking.
+If the count exceeds capacity, the CPU processes the complete crop from the
+same frame. The selector includes that fallback cost in GPU sampling.
+`watch-status.autoColor.pointOverflows` counts these cases. The normal
+cross-checks compare area and centroid as well as the color fraction.
+Any mismatch switches the watch to CPU.
+
+Run `& "$out\ReflexTickTests.exe" --gpu-track` for a moving marker,
+occlusions, similar-color distractions, capacity checks and automatic
+selection with follow output. The comparison reads regions up to 1920×1080
+without saving images or sending input.
+
+Run `& "$out\ReflexTickTests.exe" --resources` with a freshly built native DLL
+to compare process CPU time per frame, working set, private bytes, managed
+allocations and DXGI local/non-local memory. It checks a synthetic 1080p
+marker, then reuses one primary desktop frame for GPU scoring and tracking.
+It sends no input and saves no images. Expect `RESOURCE_PROBE_OK`.
+Compare repeated runs on the same hardware and region alongside p95 latency
+and matching accuracy. The idle line covers only the sleeping test process.
+See [local results](../../tests/reflex-tick/RESULTS.md#resource-cost-of-color-tracking).
+
+#### Color tracking and prediction
+
+For a calibrated color detector, add `trackMs` (integer 0–100) to a shadow watch.
+Example JSON for `watch --file`:
+
+```json
+[{"id":"follow","det":"marker","shadow":true,"trackMs":10,"edge":true,"saveFrames":false}]
+```
+
+The normal color fraction still determines fires. Tracking shares that pixel scan,
+requires the score to meet the detector threshold and selects the largest
+four-connected matching region of at least four pixels. If another region is at
+least half its size the observation is ambiguous and tracking stops. Tracking
+cannot press keys. Standard shadow fire review still saves the detector crop,
+even when extra frames are disabled.
+
+Read `watch-status.tracks.follow` for the current centroid (`x`, `y`), predicted
+position (`futureX`, `futureY`), area, sample count, lead and age in milliseconds.
+Coordinates are relative to the detector rectangle. The lead starts at capture,
+so account for age when consuming a snapshot. A missing or 100 ms old position
+is null. The predictor fits a constant velocity over up to six timestamped
+observations, needs three to extrapolate and clips predictions to the crop.
+Loss, large jumps and gaps of at least 100 ms reset the fit. Reversals and
+occlusion can reduce accuracy. `events --since` reports observed visibility
+transitions as `track-found` and `track-lost` without per-frame position events.
+Snapshot expiry alone emits no event.
+
+Run `& "$out\ReflexTickTests.exe" --track` for two simultaneous feedback loops
+inside a 320×72 test window. Both read the target and their own marker from
+captured pixels. Orange follows the current position, cyan follows a 10 ms
+forecast. The probe moves only its own markers and does not inject input.
+
+#### Multiple objects in one color region
+
+Add `trackCount` (integer 2–8) to a calibrated shadow color watch with
+`trackMs`. For example, use this array with `watch --file`:
+
+```json
+[{"id":"group","det":"marker","shadow":true,"trackMs":10,"trackCount":3}]
+```
+
+`watch-status.objects.group` contains visible objects with IDs, centroids,
+areas, ages and forecasts in crop coordinates. The IDs are local to this
+watch registration. `object-found` and `object-lost` report visibility changes
+with `objectId`. A short disappearance may produce another found event with
+the same ID. Read the snapshot for motion updates.
+
+The detector threshold applies to the entire region. CPU labeling keeps the
+largest four-connected regions of at least four pixels. Matching uses a
+one-to-one assignment based on predicted position and area change. Missing
+objects disappear from the visible list immediately. Their slots stay reserved
+for up to 100 ms after the last sighting. After that interval the next observation
+gets a fresh ID. A lost anchor or capture error clears association history.
+When fewer regions are visible than there are tracks, multiple tracks that
+predict the same nearby region can leave it unassigned until separation.
+Overlaps and abrupt direction changes can still swap IDs.
+This mode retains the existing single-target
+summary and does not enable input. With automatic GPU tracking enabled,
+the same sparse point extraction can supply multiple objects. CPU verification
+compares the complete ordered candidate list, including areas and centroids.
+A disagreement returns the CPU candidates and disables the GPU path for this watch.
+
+Run `& "$out\ReflexTickTests.exe" --multi` for a 500-frame crossing test on
+a 320×72 marker window. Each live frame checks the GPU candidates against
+the CPU reference. GPU timing starts after the reference readback and includes
+association. Three markers compare no prediction, a fixed 10 ms prediction
+and adaptive prediction (two frames, 30 ms cap).
+The probe reads the markers back from the desktop and updates them locally.
+Use `--multi-60` to pace draws at 60 Hz with a one-frame adaptive horizon
+and a shorter disappearance of the third object. Both tests leave the system
+pointer alone. The default offline suite also checks eight-object
+capacity, short occlusions, expiry and reset.
+
+#### Read-only foreground benchmark
+
+Use `& "$out\ReflexTickTests.exe" --observe-window <hwnd> <pid>` with
+the numeric foreground window and process IDs from `desktop-agent windows`.
+This five-second test requires the client to be on the primary display.
+It checks foreground identity, window geometry and STOP, scores near-white
+pixels in a centered region up to 1280×720, and compares every tenth sample
+with the CPU. It saves no images and sends no input. Desktop update counts
+include compositor changes and are not a measurement of the application's FPS.
+Rebuild the native DLL before running this probe. It reports nearest-rank
+latencies from both DXGI LastPresentTime and the return of Acquire to the
+end of scoring, plus presentation intervals. The skipped count sums extra
+accumulated updates after the initial frame. None of these measures input
+delivery or physical display latency.
+
+#### Local follow program (shadow only)
+
+Add `follow` to a tracked color watch to compute a bounded correction from
+the crop center to the predicted centroid. Example for `watch --file`:
+
+```json
+[{"id":"follow","det":"marker","shadow":true,"trackMs":10,
+  "follow":{"confirmFrames":3,"maxStepPx":12,"deadbandPx":1}}]
+```
+
+An empty object selects the defaults shown. Confirmation accepts 2–6 observations,
+the Euclidean step limit accepts 1–256 pixels, and the deadband accepts 0–256
+pixels. All values are integers. This program emits no keyboard or mouse input.
+Normal shadow review and crop retention still apply.
+
+Optional `follow.leadFrames` (integer 1–3) estimates the time until a
+correction becomes visible. Choose the number of observed updates between
+a decision and its visible effect in your application. For example:
+
+```json
+[{"id":"paced","det":"marker","shadow":true,"trackMs":30,
+  "follow":{"leadFrames":1,"maxStepPx":24}}]
+```
+
+With this option, the correction uses the mean of the last two observation
+intervals times `leadFrames`, plus elapsed time from observation to decision.
+`trackMs` caps this horizon. The watch still reports the original fixed
+forecast in the tracking summary. Read `watch-status.follow.paced.effectiveLeadMs`
+for the horizon used by the controller. By default, prediction requires three
+consecutive observations after any loss. A reversal uses the most recent interval for
+velocity. The frame count is a configuration choice, not a measured game delay.
+Omit `leadFrames` to keep the fixed forecast.
+
+For low-latency shadow tracking, `"follow":{"confirmFrames":2,"leadFrames":2,"earlyLead":true}`
+allows the second fresh observation to use the single interval since the
+first. The next update returns to two intervals. This is more sensitive to
+noise immediately after a loss. Enabling it requires two-frame confirmation
+and an explicit `leadFrames`. The crop, horizon, step and deadline limits
+still apply. No command is issued during loss or confirmation.
+
+Compare `--multi` or `--multi-60` alone, with `--two-confirm`, and with
+`--early-lead` (includes two-frame confirmation). The restart report splits
+the first three following samples according to whether the first new command
+has reached the screen. Use `--association` to measure tracker setup bytes
+and 10,000 updates with three and eight separated objects. This last test
+runs entirely in memory.
+
+Set `follow.alignPx` (integer 1–256) to verify the actual displacement
+from the crop center independently of prediction. For example:
+
+```json
+[{"id":"aim","det":"marker","shadow":true,"trackMs":30,
+  "follow":{"leadFrames":1,"alignPx":2}}]
+```
+
+`watch-status.follow.aim.errorPx` is the measured Euclidean distance while
+following. `aligned` becomes true after two consecutive following samples
+within the radius and clears on the first miss, loss or expiry. Read
+`follow-alignment` events for changes only. A forecast in range is insufficient.
+An aligned moving object can still need a nonzero correction. This flag
+does not grant permission to send input or establish application success.
+
+Use `follow.maxDecisionMs` (integer 1–100) to reject observations whose
+age at controller entry reaches that many milliseconds. For example, 5
+rejects a sample that took 5 ms to arrive even at a 60 Hz cadence. The
+controller drops alignment, stops correction and requires fresh confirmation.
+Read `lateObservations` in the follow snapshot. This optional gate does
+not change the 100 ms observation-gap timeout, bound the age of a later
+status read, or include the application's response time.
+
+For the single-watch automatic DXGI tracking path, add
+`"boundedGpu":true` alongside `maxDecisionMs` to limit the GPU readback
+wait. This is opt-in. Rebuild the native DLL first. The GPU path signals a
+D3D11 fence, waits within the remaining observation budget and attempts
+nonblocking reads. A timed-out sample stops correction and produces no
+detector score. Its absence cannot rearm an edge. The next usable GPU
+result must pass CPU verification. Check `gpuTimeouts` in the automatic
+color route status separately from controller `lateObservations`.
+Two timeouts during the nine GPU samples disqualify that round's GPU
+median. In steady GPU mode, two misses in one 30-frame block trigger a
+CPU recovery period of up to 30 frames before sampling again. The existing
+latency spike rule can restart sampling earlier.
+Timeouts can miss a brief appearance. Initialization, driver submission,
+CPU fallback and validation can still run past the deadline. The controller
+age check still applies. A missing export or unsupported fence switches
+the route to CPU. This option does not accelerate other capture paths.
+
+#### Local approach and verification stages
+
+An optional array of one to eight `follow.stages` lets a shadow watch
+change its step limit and verify a series of position goals locally.
+For example, approach within 12 px, then stay within 2 px:
+
+```json
+[{"id":"approach","det":"marker","shadow":true,"trackMs":30,
+  "follow":{"maxStepPx":24,"leadFrames":1,"maxDecisionMs":5,
+    "stages":[{"withinPx":12,"holdMs":8,"stepPx":24},
+              {"withinPx":2,"holdMs":8,"stepPx":12}]}}]
+```
+
+Each stage requires three integers. The radius `withinPx` is 1–4096 and
+cannot increase. The dwell time `holdMs` is 1–10000. The correction cap
+`stepPx` is 1 through the enclosing `maxStepPx`. Dwell starts on a measured
+in-range observation and requires another in-range observation at or after
+the requested duration. Predictions do not count. Leaving a radius restarts
+that goal, and losing the target resets the whole sequence. Completion
+persists only while the last goal holds. The last step cap remains active.
+
+Read `watch-status.follow.approach` for one-based `stage`, `complete` and
+measured `errorPx`. The event stream emits `follow-stage` only when the
+stage or completion flag changes. All decisions run locally. These stages
+only compute corrections and report observed positions, never send input.
+
+When automatic GPU tracking is enabled, `AHK_WATCH_PREPARE_TRACK=1`
+also runs the tracking shader on a synthetic green pixel when opening a
+DXGI session. This moves part of the first GPU call into initialization.
+It costs startup time, so it is disabled by default. Older native libraries
+without the preparation export retain lazy initialization. A failed shader
+check makes tracking fall back to CPU. Rebuild the native DLL to run the
+current `--multi` and `--multi-60` probes, which always test preparation.
+
+With `trackCount`, specify an initial selection circle in crop coordinates
+using `seed` as [x, y, radius]. For example, in a 320×72 crop:
+
+```json
+[{"id":"pair","det":"marker","shadow":true,"trackMs":10,"trackCount":3,
+  "follow":{"seed":[280,28,54],"maxStepPx":24}}]
+```
+
+Selection waits for a complete candidate list with exactly one tracked
+centroid inside the circle. The first such observation pins the ID even
+before confirmation. Read it from `watch-status.follow.pair.objectId`.
+The circle no longer restricts motion after selection. Loss stops correction.
+The same ID can resume after confirmation. If it expires or the anchor resets,
+register a new watch to select again. Track IDs are estimates of identity.
+The program does not switch to the largest region when the selected ID is absent.
+
+`watch-status.follow.follow` (the last component is the watch ID) gives the state,
+`dx`, `dy` and completed recovery count. Use `events --since` for `follow-state`
+transitions. The program starts in `waiting`, enters `confirming` on detection
+and reaches `following` after consecutive valid observations. Only this last
+state can have a nonzero correction. Ambiguity, missing observations, a tracking
+reset or a 100 ms timeout stop the correction. After loss, fresh observations
+must pass confirmation again. The count measures returns to following after
+previously following, excluding initial acquisition. A skipped DXGI tick does
+not advance confirmation. For primary DXGI crops the age includes readback time.
+
+Run `& "$out\ReflexTickTests.exe" --recover` to compare two 6.5-second runs
+with 12 and 24 pixel step limits. The probe uses each follower's measured
+horizontal position as its origin and applies corrections inside the test window.
+It checks visibility loss, similar-color distractors and reacquisition.
+
+#### Resident plan scheduler
+
+`guarded-plan` gives a user a way to interrupt one keyboard plan by
+moving the pointer. It requires a foreground HWND and nonempty steps.
+For example, the following holds W for at most the scheduled 300 ms
+before release is due:
+
+```powershell
+desktop-agent guarded-plan '["w:300"]' --hwnd <target> --owner me --takeover-px 12
+```
+
+The MCP request action is `guarded-plan` with `steps`, `hwnd`, `owner`
+and optional integer `takeoverPx` (1–4096, default 12). Use a matching
+development server. An older server does not implement this action.
+The scheduler checks cursor displacement from the initial position and
+foreground identity about every 2 ms while active. It also checks STOP,
+lock and lease about every 8 ms and all guards before each press. Timing
+depends on scheduling. A failed check cancels remaining presses, emits
+`plan-aborted`, and immediately attempts to release held plan keys.
+Starting or replacing a guarded plan releases the previous plan's keys.
+
+This is not a global stop. Watches stay armed and can launch later plans.
+Other software moving the pointer may trigger it. A captured or recentered
+pointer, keyboard activity or movement between samples can go undetected.
+Use the existing STOP mechanism for a persistent stop. No input hook,
+keystroke recording or server-wide background polling is added.
+
+The first nonempty plan starts one worker. It sleeps when idle and wakes on a
+new plan, cancellation or a key deadline. Pending presses from an older plan are
+discarded. Already-held keys retain their release deadlines unless cancelled
+or pressed again. The latest press of the same key token owns its release.
+At equal deadlines releases run first. Before each press the worker rechecks STOP,
+the lease, desktop lock and any foreground restrictions. A failed gate aborts
+pending presses. Releases remain scheduled. A failed release gets one automatic
+retry after 100 ms. If it still fails, the key stays in `watch-status.held` for
+`release-all` and new presses are blocked until the release succeeds.
+
+`watch-status.lastWatchDispatch` reports the most recent acting watch's successful
+first key-down, identified by `plan` and `origin`. `captureToSendMs` runs from
+the return of that detector's GDI crop to successful SendInput return, including
+scoring, guards and `requestedDelayMs` (settle plus first step offset). It does
+not include game response. Blocked, release-only and shadow plans produce no
+new sample. Compare plan IDs before attributing a sample to a fire.
+
+For a desktop-safe approximation, run `& "$out\ReflexTickTests.exe" --dispatch`.
+The marker probe uses DXGI, the worker and process-local runtime gates. Instead of
+pressing keys it queues a callback on its own UI thread. This does not measure
+SendInput. Real acting watches still use GDI.
+
+#### Live F24 input probe (explicit opt-in only)
+
+This separate local test sends up to **60 real F24 presses**. It temporarily
+focuses a dedicated 320×72 window. Windows SendInput is global. Check for
+system-wide F24 shortcuts and leave the keyboard idle during the run. Obtain
+the desktop user's permission before running it. Normal unit tests, `--probe`
+and `--dispatch` never start this probe.
+
+With the resident agent running and the matching native DLL built as above,
+use `& "$out\ReflexTickTests.exe" --input-f24` as the sole argument.
+The probe requires a free desktop lease. It requests a 45-second lease and
+checks its owner before each trial. It checks STOP, lock state, foreground
+window and modifier keys before key-down. Escape, other key activity, losing
+focus, a missing release or missing screen acknowledgement aborts the run.
+Focus changes can still race the final check. It never automatically retries
+the experiment. An interrupted run may already have sent some presses.
+
+The expected final marker is `INPUT_PROBE_OK` with exit code zero. The probe
+requires matching sent, received and released counts plus a new visual
+acknowledgement after each press. It runs 30 GDI trials followed by 30 DXGI
+trials using a marker decoder and the resident scheduler implementation in
+the test process. It does not enable acting DXGI watches in the server.
+See [measurement boundaries](../../tests/reflex-tick/RESULTS.md#live-f24-input).
 
 ### v1.6 (2026-12-03) — reflexes: react while the model is still thinking
 
@@ -322,7 +797,7 @@ design, driving a game's EVA re-boarding task from a resident model loop); the p
 - **Same gates as direct input, checked at fire time.** Arming a watch or a plan is an input action (lease, `--hwnd`).
   When a watch fires it re-checks the STOP file, the lease (another owner's lease blocks it) and the lock state; a blocked
   fire is an event with `blocked`, and nothing is pressed. `requireFg` / `requireHwnd` limit it to one window.
-- **Everything is an event.** `events --since n` returns fires (score, threshold, the exact keys sent, the plan id),
+- **Everything is an event.** `events --since n` returns fires (score, threshold, requested keys, the plan id),
   blocked fires, aborted plans and saved frames. With `"saveFrames":true` the foreground window (or `frameRect`) is
   saved at the fire and 0.5 s / 1.5 s after, half-scale JPG, under `shotsires\`: in the prototype these frames showed
   why fires failed (the character was still moving or in the air), which the logs alone could not.

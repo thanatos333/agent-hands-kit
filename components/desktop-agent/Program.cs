@@ -64,7 +64,7 @@ internal static class Program
         return File.ReadAllText(p).Trim();
     }
 
-    private static async Task<string> SendAsync(JsonObject req)
+    internal static async Task<string> SendAsync(JsonObject req)
     {
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(180) };
         http.DefaultRequestHeaders.Add("X-Token", ReadToken());
@@ -169,6 +169,15 @@ internal static class Program
         if (args.Length == 0 || args[0] is "help" or "--help" or "-h")
         {
             PrintHelp();
+            return 0;
+        }
+        // Preserve the phrase before any options can be discarded.
+        if (string.Equals(args[0], "suggest-key", StringComparison.OrdinalIgnoreCase))
+        {
+            if (args.Length != 2) throw new AgentError("BAD_ARGUMENT", "suggest-key requires one quoted phrase");
+            var chord = ShortcutSuggestion.Match(args[1]);
+            var result = new JsonObject { ["matched"] = chord != null, ["chord"] = chord, ["sent"] = false };
+            Console.WriteLine(new JsonObject { ["ok"] = true, ["data"] = result }.ToJsonString(OutputOptions(true)));
             return 0;
         }
         args = HoistGlobalFlags(args);
@@ -612,9 +621,13 @@ internal static class Program
                 req["action"] = "events";
                 if (p.Flag("since") is string es) req["since"] = long.Parse(es);
                 break;
+            case "guarded-plan":
             case "plan":
             {
-                req["action"] = "plan";
+                req["action"] = cmd;
+                if (p.Switch("takeover-px") || (cmd == "plan" && p.Flag("takeover-px") != null))
+                    throw new InvalidOperationException("use guarded-plan --takeover-px <pixels>");
+                if (cmd == "guarded-plan") req["takeoverPx"] = p.FlagInt("takeover-px", 12);
                 string json = p.Flag("file") is string stepsFile ? File.ReadAllText(stepsFile) : p.Rest(0);
                 req["steps"] = JsonNode.Parse(json) ?? throw new InvalidOperationException("plan: invalid JSON steps");
                 if (p.Switch("cancel")) req["cancel"] = true;
@@ -789,6 +802,7 @@ internal static class Program
 
           version                                        client version and paths (works offline)
           capabilities [--task "words"] [--command name] [--code CODE] [--markdown commands|errors|warnings]
+          suggest-key "next tab"                         offline Japanese/English shortcut suggestion, sends nothing
                      v1.7, offline: what this agent can do, generated from the code. --task
                      returns only the commands and recipes for what you want to do.
           ping | status | idle | monitors
@@ -916,6 +930,7 @@ internal static class Program
           events [--since n]                             fires, blocked fires, frames, aborts
           plan '<json steps>' [--cancel]                 asynchronous timed keys (returns at once);
                      a newer plan or a firing watch supersedes it
+          guarded-plan '<json steps>' --hwnd n [--takeover-px 12]  release on cursor movement or guard failure
           release-all [--clear-watches]                  release every key a plan holds
           setvalue <elementId> <text...>
           scrollintoview <elementId>

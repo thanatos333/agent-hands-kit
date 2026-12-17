@@ -640,9 +640,14 @@ internal static class DesktopOps
 
     public static (int R, int G, int B) ParseHex(string hex)
     {
-        string s = hex.Trim().TrimStart('#');
+        ReadOnlySpan<char> s = hex.AsSpan().Trim().TrimStart('#');
         if (s.Length != 6) throw new InvalidOperationException($"color must be #RRGGBB, got '{hex}'");
-        return (Convert.ToInt32(s[..2], 16), Convert.ToInt32(s[2..4], 16), Convert.ToInt32(s[4..6], 16));
+        if (int.TryParse(s, System.Globalization.NumberStyles.AllowHexSpecifier,
+            System.Globalization.CultureInfo.InvariantCulture, out int rgb) && s.IndexOf('\0') < 0)
+            return (rgb >> 16, rgb >> 8 & 255, rgb & 255);
+        // Preserve the original conversion errors and uncommon input forms.
+        return (Convert.ToInt32(s[..2].ToString(), 16), Convert.ToInt32(s[2..4].ToString(), 16),
+            Convert.ToInt32(s[4..6].ToString(), 16));
     }
 
     public static bool ColorClose((int R, int G, int B) a, (int R, int G, int B) b, int tol) =>

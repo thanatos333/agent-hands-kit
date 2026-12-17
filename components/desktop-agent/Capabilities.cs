@@ -95,6 +95,7 @@ internal static class Capabilities
     {
         new("version", "version", "check client version and paths (works offline)", None, "", "1.0", "install check doctor"),
         new("capabilities", "capabilities [--task \"words\"] [--command name] [--code CODE] [--markdown commands|errors]", "find the commands and recipes for a task; look up an error code (works offline)", None, "", "1.7", "help discover what can how"),
+        new("suggest-key", "suggest-key \"phrase\"", "suggest a Japanese or English shortcut offline without sending input", None, "BAD_ARGUMENT", "dev", "offline shortcut suggestion"),
         new("status", "status", "server version, elevation, lock state, paths", None, "SERVER_UNREACHABLE", "1.0", "health locked elevated"),
         new("monitors", "monitors", "screen layout and DPI", None, "", "1.0", "screen dpi layout"),
         new("windows", "windows [--process name] [--title text]", "list windows with hwnd, process, window rect and client rect", None, "", "1.0", "window hwnd find list client"),
@@ -120,6 +121,7 @@ internal static class Capabilities
         new("sequence", "sequence <json> | sequence --file f [--dry-run] [--quiet] [--inline]", "a timed batch of steps with checks, executed server-side", Lease + " " + Hwnd, "EXPECT_FAILED PRECOND_FAILED CHECKPOINT_FAILED SETTLE_TIMEOUT STEP_FAILED", "1.0", "batch steps script timed"),
         new("step", "step ['<json steps>' | --file f] [--client w | --window w | --rect x,y,w,h] [--settle-ms n | --stable ms --timeout ms | --no-settle] [--scale s] [--image-out p]", "act, settle, capture in ONE request: the low-latency loop for remote/game control (inline JPEG)", Lease + " " + Hwnd, "BAD_ARGUMENT EXPECT_FAILED PRECOND_FAILED STEP_FAILED", "1.7.1", "loop act observe latency remote game screenshot inline one round trip"),
         new("plan", "plan '<json steps>' [--cancel]", "asynchronous timed keys (returns at once); a newer plan or a firing watch supersedes it", Lease + " " + Hwnd, "WINDOW_NOT_FOREGROUND BAD_ARGUMENT", "1.6", "move keys async game chunk walk"),
+        new("guarded-plan", "guarded-plan '<json steps>' --hwnd n [--takeover-px 12]", "timed keys with pointer takeover and continued guard checks", Lease + " " + Hwnd, "WINDOW_NOT_FOREGROUND BAD_ARGUMENT", "dev", "move keys async game takeover"),
         new("release-all", "release-all [--clear-watches]", "release every key a plan holds (and disarm watches)", Lease, "", "1.6", "stop release keys"),
         new("watch", "watch '<json array>' | watch --file f [--add] [--interval ms] | watch clear", "react in milliseconds when a detector fires: press keys, shadow-trial a detector, check an expected outcome (\"expect\":{\"det\":d,\"withinMs\":2000,\"minScore\":0.5 if d is not calibrated yet}); \"edge\":true fires once per appearance (default for shadow)", Lease, "DETECTOR_NOT_FOUND DETECTOR_UNCALIBRATED DETECTOR_NO_FIRE_RIGHTS DETECTOR_NOT_ARMED DETECTOR_STALE", "1.6", "react reflex fast prompt game timing press when appears"),
         new("watch-status", "watch-status", "armed watches, best score so far, tick cost", None, "", "1.6", "watch status"),
