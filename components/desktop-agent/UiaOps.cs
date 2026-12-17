@@ -1,4 +1,6 @@
 using System.Windows.Automation;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace DesktopAgent;
 
@@ -10,6 +12,7 @@ namespace DesktopAgent;
 internal static class UiaOps
 {
     private static readonly object Gate = new();
+    private static readonly SnapshotDelta Deltas = new();
     private static Dictionary<string, AutomationElement> _cache = new();
     private static long _cacheHwnd;
     // Per-window last snapshot for diff: pathKey -> (id, signature)
@@ -54,7 +57,10 @@ internal static class UiaOps
         public bool Enabled = true, Offscreen, Focused, Focusable;
         public List<string> Patterns = new();
         public string Value = "";
+        public string? LongValue;
         public string Toggle = "";
+        public string? Expansion;
+        public double? Range;
         public bool Selected;
         public bool Interesting;
     }
@@ -102,9 +108,29 @@ internal static class UiaOps
         return false;
     }
 
-    public static SnapshotResult Snapshot(IntPtr hwnd, int maxDepth = 10, int maxElements = 300,
-                                          int[]? region = null, bool diff = false)
+    // Fetch one element per navigation call. A subtree request would bypass
+    // the traversal limits. Keep live references for subsequent element actions.
+    private static CacheRequest DeltaCache()
     {
+        var cache = new CacheRequest { TreeScope = TreeScope.Element };
+        foreach (var property in new[] {
+            AutomationElement.ControlTypeProperty, AutomationElement.NameProperty,
+            AutomationElement.AutomationIdProperty, AutomationElement.BoundingRectangleProperty,
+            AutomationElement.IsEnabledProperty, AutomationElement.IsOffscreenProperty,
+            AutomationElement.HasKeyboardFocusProperty, AutomationElement.IsKeyboardFocusableProperty,
+            AutomationElement.IsPasswordProperty, TogglePattern.ToggleStateProperty,
+            SelectionItemPattern.IsSelectedProperty, ExpandCollapsePattern.ExpandCollapseStateProperty,
+            RangeValuePattern.ValueProperty })
+            cache.Add(property);
+        foreach (var (pattern, _) in ActionPatterns) cache.Add(pattern);
+        cache.Add(TextPattern.Pattern);
+        return cache;
+    }
+
+    private static (Node Root, int Count, bool Truncated) Collect(IntPtr hwnd, int maxDepth, int[]? region, bool delta)
+    {
+        var cache = delta ? DeltaCache() : null;
+        using var activation = cache?.Activate();
         var rootEl = AutomationElement.FromHandle(hwnd)
             ?? throw new InvalidOperationException("UI Automation could not attach to the window");
         int rawCount = 0;
@@ -116,7 +142,7 @@ internal static class UiaOps
             var node = new Node { El = el };
             AutomationElement.AutomationElementInformation cur = default;
             bool hasCur;
-            try { cur = el.Current; hasCur = true; } catch { hasCur = false; }
+            try { cur = delta ? el.Cached : el.Current; hasCur = true; } catch { hasCur = false; }
             if (hasCur)
             {
                 node.Type = Safe(() => cur.ControlType.ProgrammaticName.Replace("ControlType.", ""), "?");
@@ -128,18 +154,41 @@ internal static class UiaOps
                 node.Focused = Safe(() => cur.HasKeyboardFocus, false);
                 node.Focusable = Safe(() => cur.IsKeyboardFocusable, false);
             }
+            object? valuePattern = null;
             foreach (var (pat, code) in ActionPatterns)
-                if (el.TryGetCurrentPattern(pat, out object _)) node.Patterns.Add(code);
-            if (el.TryGetCurrentPattern(TextPattern.Pattern, out object _)) node.Patterns.Add("text");
-            if (el.TryGetCurrentPattern(ValuePattern.Pattern, out object vp))
             {
-                string v = Safe(() => ((ValuePattern)vp).Current.Value, "") ?? "";
-                node.Value = v.Length > 120 ? v[..120] + "…" : v;
+                if (!delta)
+                {
+                    if (el.TryGetCurrentPattern(pat, out _)) node.Patterns.Add(code);
+                    continue;
+                }
+                if (!el.TryGetCachedPattern(pat, out var pattern)) continue;
+                node.Patterns.Add(code);
+                switch (pattern)
+                {
+                    case ValuePattern vp when !Safe(() => cur.IsPassword, true): valuePattern = vp; break;
+                    case TogglePattern tp: node.Toggle = tp.Cached.ToggleState.ToString(); break;
+                    case SelectionItemPattern sp: node.Selected = sp.Cached.IsSelected; break;
+                    case ExpandCollapsePattern ep: node.Expansion = ep.Cached.ExpandCollapseState.ToString(); break;
+                    case RangeValuePattern rp: node.Range = rp.Cached.Value; break;
+                }
             }
-            if (el.TryGetCurrentPattern(TogglePattern.Pattern, out object tp))
-                node.Toggle = Safe(() => ((TogglePattern)tp).Current.ToggleState.ToString(), "");
-            if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out object sp))
-                node.Selected = Safe(() => ((SelectionItemPattern)sp).Current.IsSelected, false);
+            if (delta ? el.TryGetCachedPattern(TextPattern.Pattern, out _) :
+                el.TryGetCurrentPattern(TextPattern.Pattern, out _)) node.Patterns.Add("text");
+            // Value is deliberately absent from the cache to skip password fields.
+            if (!delta) el.TryGetCurrentPattern(ValuePattern.Pattern, out valuePattern);
+            if (valuePattern is ValuePattern value)
+            {
+                string v = Safe(() => value.Current.Value, "") ?? "";
+                node.Value = v.Length > 120 ? v[..120] + "…" : v;
+                if (delta && v.Length > 120)
+                    node.LongValue = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                        System.Text.Encoding.UTF8.GetBytes(v)));
+            }
+            if (!delta && el.TryGetCurrentPattern(TogglePattern.Pattern, out object toggle))
+                node.Toggle = Safe(() => ((TogglePattern)toggle).Current.ToggleState.ToString(), "");
+            if (!delta && el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out object selection))
+                node.Selected = Safe(() => ((SelectionItemPattern)selection).Current.IsSelected, false);
 
             node.Interesting =
                 node.Patterns.Count > 0 ||
@@ -156,13 +205,16 @@ internal static class UiaOps
                 return node;
             }
             AutomationElement? child = null;
-            try { child = TreeWalker.ControlViewWalker.GetFirstChild(el); } catch (ElementNotAvailableException) { }
+            var walker = TreeWalker.ControlViewWalker;
+            try { child = cache == null ? walker.GetFirstChild(el) : walker.GetFirstChild(el, cache); }
+            catch (ElementNotAvailableException) { if (delta) truncated = true; }
             while (child != null)
             {
                 node.Children.Add(Build(child, depth + 1));
                 if (rawCount >= 1500) { truncated = true; break; }
                 AutomationElement? next = null;
-                try { next = TreeWalker.ControlViewWalker.GetNextSibling(child); } catch (ElementNotAvailableException) { }
+                try { next = cache == null ? walker.GetNextSibling(child) : walker.GetNextSibling(child, cache); }
+                catch (ElementNotAvailableException) { if (delta) truncated = true; }
                 child = next;
             }
             return node;
@@ -187,6 +239,62 @@ internal static class UiaOps
             return n.Interesting;
         }
         Keep(root, true);
+        return (root, rawCount, truncated);
+    }
+
+    internal static JsonObject Delta(IntPtr hwnd, int depth, int max, int[]? region, string session, bool reset,
+        long? since, SnapshotWait? wait)
+    {
+        var (root, _, truncated) = Collect(hwnd, depth, region, true);
+        var items = new List<SnapshotDelta.Item>();
+        var controls = new List<AutomationElement>();
+        void Visit(Node n, int parent, int level)
+        {
+            if (items.Count >= max) { truncated = true; return; }
+            int index = items.Count;
+            var fields = DescribeKept(n, "", "", level);
+            fields.Remove("id");
+            if (n.LongValue != null) fields["valTruncated"] = true;
+            if (n.Focusable) fields["focusable"] = 1;
+            if (n.Expansion != null) fields["expand"] = n.Expansion;
+            if (n.Range is double value && double.IsFinite(value)) fields["range"] = value;
+            string runtime = Safe(() => string.Join(".", n.El.GetRuntimeId()), "");
+            items.Add(new(parent, runtime, JsonSerializer.SerializeToNode(fields)!.AsObject(), n.LongValue));
+            controls.Add(n.El);
+            foreach (var child in n.Children)
+                if (child.Interesting) Visit(child, index, level+1);
+        }
+        Visit(root, -1, 0);
+        var scope = new SnapshotDelta.Scope(session, hwnd.ToInt64().ToString(), depth, max,
+            region == null ? "" : string.Join(",", region));
+        int pid = root.El.Current.ProcessId;
+        long started = Safe(() =>
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            return process.StartTime.ToFileTimeUtc();
+        }, 0L);
+        string instance = $"{pid}/{started}/{items[0].Runtime}";
+        lock (Gate)
+        {
+            var response = Deltas.Apply(scope, instance, items, truncated, reset, out var ids,
+                wait?.Base ?? since, wait != null);
+            if (wait != null)
+            {
+                wait.Observe(response, wait.ElapsedMs);
+                if (wait.DelayMs != 0) return response;
+            }
+            _cache = new(ids.Length);
+            for (int i = 0; i < ids.Length; i++) _cache.Add(ids[i], controls[i]);
+            _cacheHwnd = hwnd.ToInt64();
+            return response;
+        }
+    }
+
+    public static SnapshotResult Snapshot(IntPtr hwnd, int maxDepth = 10, int maxElements = 300,
+                                          int[]? region = null, bool diff = false)
+    {
+        var (root, rawCount, truncated) = Collect(hwnd, maxDepth, region, false);
+        var rootEl = root.El;
 
         // Previous snapshot map for this window (IDs are kept stable per path key,
         // so unchanged elements keep their IDs across snapshots).

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Text.Json;
@@ -70,6 +71,17 @@ internal static class WatchOps
         [System.Text.Json.Serialization.JsonIgnore] public float[]? TplCache, LookCache;
         [System.Text.Json.Serialization.JsonIgnore] public int TplW, TplH, LookW, LookH;
         [System.Text.Json.Serialization.JsonIgnore] public bool AnchorLost;
+        // Set when `detector add` replaces this definition (or `detector remove` drops it). A watch keeps
+        // the object it was armed with; input gates follow this link so a redefined detector's rights apply.
+        [System.Text.Json.Serialization.JsonIgnore] public volatile Detector? ReplacedBy;
+        [System.Text.Json.Serialization.JsonIgnore] public volatile bool Removed;
+        /// <summary>The definition that is current now (the end of the replacement chain).</summary>
+        internal Detector Current()
+        {
+            var d = this;
+            for (int i = 0; i < 64 && d.ReplacedBy is { } next; i++) d = next;
+            return d;
+        }
     }
 
     internal static readonly object DetLock = new();
@@ -285,7 +297,8 @@ internal static class WatchOps
         }
         lock (DetLock)
         {
-            bool existed = Dets.ContainsKey(id);
+            bool existed = Dets.TryGetValue(id, out var replaced);
+            if (replaced != null && !ReferenceEquals(replaced, d)) replaced.ReplacedBy = d;
             Dets[id] = d;
             SaveDets();
             var card = Card(d, false);
@@ -320,11 +333,11 @@ internal static class WatchOps
     {
         lock (DetLock)
         {
-            Get(id);
+            Get(id).Removed = true;
             Dets.Remove(id);
             SaveDets();
         }
-        lock (WatchLock) _watches.RemoveAll(w => w.Det == id);
+        lock (WatchLock) Unregister(w => w.Det == id);
         return new JsonObject { ["removed"] = id, ["note"] = $"samples and templates stay in {FolderOf(id)}" };
     }
 
@@ -571,7 +584,7 @@ internal static class WatchOps
                 ["heldOut"] = held, ["fire"] = d.Fire, ["reason"] = why,
             };
             SaveDets();
-            if (!d.Fire) lock (WatchLock) _watches.RemoveAll(w => w.Det == id && w.Acts);
+            if (!d.Fire) lock (WatchLock) Unregister(w => w.Det == id && w.Acts);
             var card = Card(d, false);
             card["calibration"] = d.Calibration.DeepClone();
             var warns = card["warnings"] as JsonArray ?? new JsonArray();
@@ -666,20 +679,50 @@ internal static class WatchOps
     }
 
     // ---------------------------------------------------------------- scoring
-    public static double Score(Detector d, Bitmap img)
+    public static double Score(Detector d, Bitmap img) => Score(d, img, false, out _);
+
+    internal static unsafe double Score(Detector d, Bitmap img, bool track, out ColorTrack.Blob? blob, BlobSet? objects = null)
     {
-        var (buf, stride) = Bytes(img);
+        blob = null;
         int w = img.Width, h = img.Height;
+        int stride = checked(w * 4);
+        int size = checked(stride * h);
+        byte[]? buf = null;
+        try
+        {
+            var data = img.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                // Consume tightly packed colors directly while the bitmap is locked.
+                // Keep the copy path for unusual layouts and longer template work.
+                if (d.Kind == "color" && data.Stride == stride)
+                {
+                    var pixels = new ReadOnlySpan<byte>(data.Scan0.ToPointer(), size);
+                    return track
+                        ? ColorTrack.Measure(pixels, stride, w, h, DesktopOps.ParseHex(d.Color!), d.Tol, out blob, objects)
+                        : ScorePixels(d, pixels, stride, w, h);
+                }
+                buf = ArrayPool<byte>.Shared.Rent(size);
+                if (data.Stride == stride)
+                    System.Runtime.InteropServices.Marshal.Copy(data.Scan0, buf, 0, size);
+                else
+                    for (int y = 0; y < h; y++)
+                        System.Runtime.InteropServices.Marshal.Copy(data.Scan0 + y * data.Stride, buf, y * stride, stride);
+            }
+            finally { img.UnlockBits(data); }
+            if (track && d.Kind == "color")
+                return ColorTrack.Measure(buf, stride, w, h, DesktopOps.ParseHex(d.Color!), d.Tol, out blob, objects);
+            return ScorePixels(d, buf, stride, w, h);
+        }
+        finally { if (buf != null) ArrayPool<byte>.Shared.Return(buf); }
+    }
+
+    private static double ScorePixels(Detector d, ReadOnlySpan<byte> buf, int stride, int w, int h)
+    {
         if (d.Kind == "color")
         {
             var c = DesktopOps.ParseHex(d.Color!);
-            long hit = 0;
-            for (int y = 0; y < h; y++)
-                for (int x = 0; x < w; x++)
-                {
-                    int i = y * stride + x * 4;
-                    if (Math.Abs(buf[i] - c.B) <= d.Tol && Math.Abs(buf[i + 1] - c.G) <= d.Tol && Math.Abs(buf[i + 2] - c.R) <= d.Tol) hit++;
-                }
+            int hit = ColorTrack.Count(buf, stride, w, h, c, d.Tol);
             return hit / ((double)w * h);
         }
         if (d.TplCache == null)
@@ -688,10 +731,16 @@ internal static class WatchOps
             if (d.Lookalike != null)
                 using (var l = new Bitmap(Path.Combine(FolderOf(d.Id), d.Lookalike))) { d.LookCache = Channel(d, l); d.LookW = l.Width; d.LookH = l.Height; }
         }
-        var img2 = Channel(d, buf, stride, w, h);
-        double s = Ncc.Max(img2, w, h, d.TplCache, d.TplW, d.TplH);
-        if (d.LookCache != null && d.LookW <= w && d.LookH <= h) s -= Ncc.Max(img2, w, h, d.LookCache, d.LookW, d.LookH);
-        return s;
+        // Only transient image channels are pooled. Cached templates need exact-length arrays for Prep.
+        var img2 = ArrayPool<float>.Shared.Rent(w * h);
+        try
+        {
+            FillChannel(d, buf, stride, w, h, img2);
+            double s = Ncc.Max(img2, w, h, d.TplCache, d.TplW, d.TplH);
+            if (d.LookCache != null && d.LookW <= w && d.LookH <= h) s -= Ncc.Max(img2, w, h, d.LookCache, d.LookW, d.LookH);
+            return s;
+        }
+        finally { ArrayPool<float>.Shared.Return(img2); }
     }
 
     internal static (byte[] buf, int stride) Bytes(Bitmap b)
@@ -713,6 +762,12 @@ internal static class WatchOps
     private static float[] Channel(Detector d, byte[] buf, int stride, int w, int h)
     {
         var o = new float[w * h];
+        FillChannel(d, buf, stride, w, h, o);
+        return o;
+    }
+
+    private static void FillChannel(Detector d, ReadOnlySpan<byte> buf, int stride, int w, int h, float[] o)
+    {
         (int R, int G, int B)? key = d.KeyColor != null ? DesktopOps.ParseHex(d.KeyColor) : null;
         float scale = 255f / d.KeyTol;
         for (int y = 0; y < h; y++)
@@ -726,13 +781,14 @@ internal static class WatchOps
                 }
                 else o[y * w + x] = 0.114f * buf[i] + 0.587f * buf[i + 1] + 0.299f * buf[i + 2];
             }
-        return o;
     }
 
     // ================================================================ plans (async timed keys)
-    private static readonly object PlanLock = new();
-    private static long _planGen;
-    private static readonly HashSet<string> Held = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly PlanScheduler Plans = new(DesktopOps.KeyDown, DesktopOps.KeyUp,
+        (gen, origin, reason) => AddEvent(reason == null
+            ? new JsonObject { ["type"] = "plan-superseded", ["gen"] = gen, ["origin"] = origin, ["pressedAny"] = false }
+            : new JsonObject { ["type"] = "plan-aborted", ["gen"] = gen, ["origin"] = origin, ["reason"] = reason }),
+        DesktopOps.MoveRelative);
     internal sealed record Step(string Key, int Ms, int At);
 
     public static List<Step> ParseSteps(JsonNode? node, int maxAt = 10000)
@@ -765,70 +821,62 @@ internal static class WatchOps
         return list;
     }
 
-    /// <summary>Start a plan. cancel=true first supersedes the running plan and releases every held key.
-    /// guardHwnd != 0: each key press is skipped (and the plan stops) if that window is no longer in front.</summary>
-    public static long StartPlan(List<Step> steps, int delayMs, bool cancel, long guardHwnd, string origin)
+    internal static string? PlanBlocked(string owner, long guardHwnd, string? title)
     {
-        long gen;
-        lock (PlanLock)
-        {
-            if (cancel) ReleaseHeldLocked();
-            gen = ++_planGen;
-        }
-        if (steps.Count == 0) return gen;
-        var evs = new List<(double At, string Key, bool Down)>();
-        foreach (var s in steps) { evs.Add((delayMs + s.At, s.Key, true)); evs.Add((delayMs + s.At + s.Ms, s.Key, false)); }
-        evs.Sort((a, b) => a.At != b.At ? a.At.CompareTo(b.At) : a.Down.CompareTo(b.Down));   // ups before downs at the same time
-        var t = new Thread(() =>
-        {
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            bool aborted = false, pressedAny = false, reported = false;
-            foreach (var (at, key, down) in evs)
-            {
-                double wait = at - sw.Elapsed.TotalMilliseconds;
-                if (wait > 0) DesktopOps.PreciseWait(wait);
-                lock (PlanLock)
-                {
-                    if (down)
-                    {
-                        if (_planGen != gen || aborted)
-                        {
-                            if (!aborted && !pressedAny && !reported)
-                            {   // v1.7: a plan that never pressed anything is worth knowing about
-                                reported = true;
-                                AddEvent(new JsonObject { ["type"] = "plan-superseded", ["gen"] = gen, ["origin"] = origin, ["pressedAny"] = false });
-                            }
-                            continue;   // superseded: start nothing new
-                        }
-                        if (guardHwnd != 0 && NativeMethods.GetForegroundWindow().ToInt64() != guardHwnd)
-                        {
-                            aborted = true;
-                            AddEvent(new JsonObject { ["type"] = "plan-aborted", ["gen"] = gen, ["origin"] = origin, ["reason"] = "guard window not in front" });
-                            continue;
-                        }
-                        DesktopOps.KeyDown(key); Held.Add(key); pressedAny = true;
-                    }
-                    else if (Held.Remove(key)) DesktopOps.KeyUp(key);   // always release what this or an older plan pressed
-                }
-            }
-        }) { IsBackground = true, Name = "plan-" + gen, Priority = ThreadPriority.AboveNormal };
-        t.Start();
-        return gen;
+        if (RuntimeBlocked(owner) is string reason) return reason;
+        if (title != null && !DesktopOps.ForegroundInfo().Title.StartsWith(title, StringComparison.Ordinal))
+            return "guard title not in front";
+        if (guardHwnd != 0 && NativeMethods.GetForegroundWindow().ToInt64() != guardHwnd)
+            return "guard window not in front";
+        return null;
     }
 
-    private static void ReleaseHeldLocked()
+    internal static Func<string?> CursorGuard(int pixels, Func<System.Drawing.Point?> read)
     {
-        _planGen++;
-        foreach (var k in Held.ToList()) { try { DesktopOps.KeyUp(k); } catch { } }
-        Held.Clear();
+        if (pixels is < 1 or > 4096)
+            throw new AgentError("BAD_ARGUMENT", "takeoverPx must be 1..4096");
+        var start = read() ?? throw new InvalidOperationException("cursor unavailable");
+        return () =>
+        {
+            if (read() is not { } point) return "cursor unavailable";
+            double x = (double)point.X - start.X, y = (double)point.Y - start.Y;
+            return x*x + y*y >= pixels*pixels ? "pointer takeover" : null;
+        };
     }
+
+    internal static long StartGuardedPlan(List<Step> steps, long hwnd, string owner, int pixels)
+    {
+        if (hwnd == 0 || steps.Count == 0)
+            throw new AgentError("BAD_ARGUMENT", "guarded-plan requires hwnd and nonempty steps");
+        var pointer = CursorGuard(pixels, () => NativeMethods.GetCursorPos(out var point) ? point : null);
+        long nextFullCheck = 0;
+        string? MonitorPlan()
+        {
+            if (pointer() is string reason) return reason;
+            if (NativeMethods.GetForegroundWindow().ToInt64() != hwnd) return "guard window not in front";
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (now < nextFullCheck) return null;
+            nextFullCheck = now + System.Diagnostics.Stopwatch.Frequency / 125;
+            return RuntimeBlocked(owner);
+        }
+        return Plans.Start(steps, 0, true, "guarded-plan",
+            () => PlanBlocked(owner, hwnd, null) ?? pointer(), monitor: MonitorPlan);
+    }
+
+    public static long StartPlan(List<Step> steps, int delayMs, bool cancel, long guardHwnd,
+        string origin, string owner, string? title = null, long captured = 0) =>
+        Plans.Start(steps, delayMs, cancel, origin, () => PlanBlocked(owner, guardHwnd, title), captured);
 
     public static JsonNode ReleaseAll(bool clearWatches)
     {
-        int n;
-        lock (PlanLock) { n = Held.Count; ReleaseHeldLocked(); }
-        int cleared = 0;
-        if (clearWatches) lock (WatchLock) { cleared = _watches.Count; _watches.Clear(); }
+        int n, cleared = 0;
+        lock (WatchLock)
+        {
+            // Mark the watches first: a follow correction queued by a tick that copied them before
+            // this clear is refused at dispatch, after Plans.ReleaseAll has dropped what was pending.
+            if (clearWatches) cleared = Unregister(_ => true);
+            n = Plans.ReleaseAll();
+        }
         return new JsonObject { ["released"] = n, ["watchesCleared"] = cleared };
     }
 
@@ -848,16 +896,105 @@ internal static class WatchOps
         public double? ExpectMin;          // v1.7: provisional threshold for a success detector not calibrated yet
         public bool Edge;                  // v1.7: fire once per appearance (score must fall below the threshold first)
         public bool WasOver;
+        public ColorTrack? Track;
+        public MultiTrack? Multi;
+        public AutoColor? ColorRoute;
+        public FollowProgram? Follow;
+        public PlanScheduler? Input;          // set only for a non-shadow follow (follow.input)
+        public Func<string?>? InputBlocked;   // the same gates as a fire, checked before every move
+        // Set (under WatchLock) when the watch leaves the armed list: cleared, replaced, expired, fired once.
+        public volatile bool Removed;
+        /// <summary>Gate of the watch itself, checked right before each correction is sent: a cleared or
+        /// expired watch sends nothing even if a tick that copied it queued a move.</summary>
+        internal string? LiveBlock()
+        {
+            if (Removed) return "WATCH_REMOVED";
+            if (Expires is DateTime e && DateTime.Now > e) return "WATCH_EXPIRED";
+            return null;
+        }
+        /// <summary>A fire of this watch starts a key plan. A follow-only watch (no then, releaseHeld false)
+        /// acts through mouse corrections alone and must not supersede a plan that is running.</summary>
+        internal bool StartsPlan => Then.Count > 0 || ReleaseHeld;
+        internal void ConfigureFollow(JsonNode config, int[]? rect = null)
+        {
+            if (Track == null)
+                throw new AgentError("BAD_ARGUMENT", "follow requires a color watch with trackMs");
+            if (!Shadow && RequireHwnd == 0)
+                throw new AgentError("BAD_ARGUMENT", "follow on a non-shadow watch sends mouse input: set requireHwnd to the window that receives it");
+            Follow = FollowProgram.Parse(config, Multi != null, rect, !Shadow);
+            if (Follow.Stages != null)
+                Follow.Stages.Changed = (stage, complete) => AddEvent(new JsonObject
+                {
+                    ["type"] = "follow-stage", ["id"] = Id, ["det"] = Det, ["stage"] = stage, ["complete"] = complete
+                });
+            Follow.AlignmentChanged = aligned => AddEvent(new JsonObject
+            {
+                ["type"] = "follow-alignment", ["id"] = Id, ["det"] = Det, ["aligned"] = aligned
+            });
+            Follow.Changed = state => AddEvent(new JsonObject
+            {
+                ["type"] = "follow-state", ["id"] = Id, ["det"] = Det, ["state"] = state
+            });
+        }
+        private bool _visible;
+        internal void Observe(ColorTrack.Blob? blob, long captured = 0, int width = 0, int height = 0)
+        {
+            if (Track == null) return;
+            var position = Track.Update(blob, captured, width, height);
+            if (Follow != null)
+            {
+                long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                double x = (width - 1) / 2.0, y = (height - 1) / 2.0;
+                var output = Multi != null && captured != 0
+                    ? Follow.UpdateGroup(Multi, captured, now, x, y)
+                    : Follow.Update(position, captured, now, x, y);
+                // A shadow watch never reaches here with Input set; check anyway.
+                if (!Shadow && Input != null && Follow.Input is { } mouse && mouse.Next(output) is { } counts)
+                    {
+                        var gate = InputBlocked;
+                        Input.Move(counts.Dx, counts.Dy, () => LiveBlock() ?? (gate == null ? "NO_INPUT_GATE" : gate()), mouse.Done);
+                    }
+            }
+            if (_visible == position.HasValue) return;
+            _visible = position.HasValue;
+            var ev = new JsonObject
+            {
+                ["type"] = _visible ? "track-found" : "track-lost", ["id"] = Id, ["det"] = Det
+            };
+            if (position is { } p)
+            {
+                ev["x"] = Math.Round(p.X, 2);
+                ev["y"] = Math.Round(p.Y, 2);
+            }
+            AddEvent(ev);
+        }
         public DateTime Last = DateTime.MinValue;
         public double MaxScore = double.NaN;
         public int FireCount;
-        public bool Acts => !Shadow && (Then.Count > 0 || ReleaseHeld);
+        public bool Acts => !Shadow && (Then.Count > 0 || ReleaseHeld || Follow?.Input != null);
     }
 
     internal static readonly object WatchLock = new();
     private static readonly List<Watch> _watches = new();
     private static Thread? _watcher;
-    private static int _intervalMs = 15;
+    private static readonly bool Adaptive = Environment.GetEnvironmentVariable("AHK_WATCH_ADAPTIVE") == "1";
+    private static readonly ShadowPacing Pacing = new();
+    private static volatile int _intervalMs = 15;
+    private static readonly bool PeriodicWatch = Environment.GetEnvironmentVariable("AHK_WATCH_PERIODIC") == "1";
+    private static readonly bool DxgiShadow = Environment.GetEnvironmentVariable("AHK_WATCH_DXGI_SHADOW") == "1";
+    private static readonly bool DxgiEvents = Environment.GetEnvironmentVariable("AHK_WATCH_DXGI_EVENTS") == "1";
+    private static readonly bool DxgiAsync = Environment.GetEnvironmentVariable("AHK_WATCH_DXGI_ASYNC") == "1";
+    private static readonly bool AutoGpuColor = Environment.GetEnvironmentVariable("AHK_WATCH_AUTO_COLOR") == "1";
+    private static readonly bool AutoGpuTrack = Environment.GetEnvironmentVariable("AHK_WATCH_AUTO_TRACK") == "1";
+    internal static bool UseEvents(bool enabled, int interval, List<Watch> watches) =>
+        interval == 4 && UseDxgi(enabled, watches) && watches.All(w => w.Edge);
+    private static bool EventMode(List<Watch> watches) =>
+        UseEvents(DxgiEvents && DxgiShadow && PeriodicWatch, _intervalMs, watches);
+    private static readonly bool PrepareGpuTrack = AutoGpuTrack &&
+        Environment.GetEnvironmentVariable("AHK_WATCH_PREPARE_TRACK") == "1";
+    private static readonly ShadowCapture ShadowScreen = new(() => new DxgiCapture(PrepareGpuTrack), DesktopOps.CaptureBitmap);
+    internal static bool UseDxgi(bool enabled, List<Watch> watches) =>
+        enabled && watches.Count > 0 && watches.All(w => w.Shadow);
     private static long _ticks; private static double _tickMsSum, _tickMsMax;
     private static readonly Dictionary<string, double> _lastScores = new();
 
@@ -876,7 +1013,7 @@ internal static class WatchOps
             {
                 Id = o["id"]?.GetValue<string>() ?? $"w{i}:{det}", Det = det, Owner = owner, Shadow = shadow,
                 Then = shadow ? new() : ParseSteps(o["then"], 3000),
-                Once = o["once"]?.GetValue<bool>() ?? !shadow,
+                Once = o["once"]?.GetValue<bool>() ?? (!shadow && o["follow"] == null),
                 RefireMs = Math.Clamp(o["refireMs"]?.GetValue<int>() ?? (shadow ? 1500 : 500), 50, 60000),
                 SettleMs = Math.Clamp(o["settleMs"]?.GetValue<int>() ?? 0, 0, 3000),
                 ReleaseHeld = !shadow && (o["releaseHeld"]?.GetValue<bool>() ?? true),
@@ -900,6 +1037,30 @@ internal static class WatchOps
             lock (DetLock)
             {
                 var d = Get(det);
+                if (o["trackMs"] is JsonNode lead)
+                {
+                    if ((!shadow && o["follow"] == null) || d.Kind != "color" || lead is not JsonValue value ||
+                        !value.TryGetValue<int>(out int ms) || ms is < 0 or > 100)
+                        throw new AgentError("BAD_ARGUMENT", "trackMs requires a color watch that is shadow or has follow, and an integer 0..100");
+                    w.Track = new ColorTrack(ms);
+                    if (o["trackCount"] is JsonNode count)
+                    {
+                        if (count is not JsonValue v || !v.TryGetValue<int>(out int nObjects) ||
+                            nObjects is < 2 or > 8)
+                            throw new AgentError("BAD_ARGUMENT", "trackCount requires 2..8");
+                        w.Multi = new MultiTrack(nObjects, ms);
+                        w.Multi.VisibilityChanged = (objectId, visible) => AddEvent(new JsonObject
+                        {
+                            ["type"] = visible ? "object-found" : "object-lost",
+                            ["id"] = w.Id, ["det"] = w.Det, ["objectId"] = objectId
+                        });
+                    }
+                }
+                else if (o["trackCount"] != null) throw new AgentError("BAD_ARGUMENT", "trackCount requires trackMs");
+                if (o["follow"] is JsonNode follow) w.ConfigureFollow(follow, d.Rect);
+                if (DxgiShadow && w.Shadow && w.Edge && d.Kind == "color" &&
+                    (w.Track == null ? AutoGpuColor : AutoGpuTrack))
+                    w.ColorRoute = new AutoColor();
                 if (d.Threshold == null)
                     throw new AgentError("DETECTOR_UNCALIBRATED", $"detector '{det}' has no threshold yet", StateOf(d, false).Next, new JsonObject { ["det"] = det, ["state"] = StateOf(d, false).State });
                 var st = StateOf(d);
@@ -922,6 +1083,11 @@ internal static class WatchOps
                         ["code"] = "ACTING_ON_CALIBRATED", ["message"] = $"'{det}' acts without a shadow trial (allowCalibrated)",
                         ["next"] = w.ExpectDet == null ? "add \"expect\":{\"det\":\"<success detector>\",\"withinMs\":2000} so the fire is checked" : "check the outcome events after it fires",
                     });
+                }
+                if (w.Follow?.Input != null)
+                {
+                    w.Input = Plans;
+                    w.InputBlocked = InputGate(w, d);
                 }
                 if (d.Anchor == null)
                     warnings.Add(new JsonObject { ["code"] = "UNANCHORED", ["message"] = $"'{det}' uses absolute screen pixels; it breaks if the window moves", ["next"] = $"detector show {det}" });
@@ -954,11 +1120,14 @@ internal static class WatchOps
             }
             parsed.Add(w); i++;
         }
-        if (req["intervalMs"]?.GetValue<int>() is int iv) _intervalMs = Math.Clamp(iv, 10, 1000);
+        int? requestedInterval = req["intervalMs"]?.GetValue<int>();
         lock (WatchLock)
         {
-            if (!(req["add"]?.GetValue<bool>() ?? false)) _watches.Clear();
-            foreach (var w in parsed) { _watches.RemoveAll(x => x.Id == w.Id); _watches.Add(w); }
+            if (!(req["add"]?.GetValue<bool>() ?? false)) Unregister(_ => true);
+            foreach (var w in parsed) { Unregister(x => x.Id == w.Id); _watches.Add(w); }
+            int minimum = PeriodicWatch && UseDxgi(DxgiShadow, _watches) ? 4 : 10;
+            _intervalMs = Math.Clamp(requestedInterval ?? _intervalMs, minimum, 1000);
+            if (_watches.Count > 0) Monitor.PulseAll(WatchLock);
             if (_watches.Count > 0 && _watcher == null)
             {
                 _watcher = new Thread(WatchLoop) { IsBackground = true, Name = "watcher", Priority = ThreadPriority.AboveNormal };
@@ -990,16 +1159,40 @@ internal static class WatchOps
                     ["fires"] = w.FireCount, ["maxScore"] = double.IsNaN(w.MaxScore) ? null : Math.Round(w.MaxScore, 4),
                     ["expiresInMs"] = w.Expires is DateTime e ? (int)(e - now).TotalMilliseconds : null,
                 }).ToArray()),
-                ["intervalMs"] = _intervalMs, ["ticks"] = _ticks,
+                ["adaptive"] = Adaptive, ["backoffMs"] = Pacing.ExtraMs, ["intervalMs"] = _intervalMs, ["ticks"] = _ticks,
+                ["dxgiShadow"] = UseDxgi(DxgiShadow, _watches),
+                ["autoColor"] = _watches.Count == 1 && !(DxgiAsync && EventMode(_watches))
+                    ? _watches[0].ColorRoute?.Status() : null,
+                ["tracks"] = new JsonObject(_watches.Where(w => w.Track != null)
+                    .Select(w => KeyValuePair.Create(w.Id, (JsonNode?)w.Track!.Snapshot(System.Diagnostics.Stopwatch.GetTimestamp())))),
+                ["objects"] = new JsonObject(_watches.Where(w => w.Multi != null)
+                    .Select(w => KeyValuePair.Create(w.Id, (JsonNode?)w.Multi!.Snapshot(System.Diagnostics.Stopwatch.GetTimestamp())))),
+                ["follow"] = new JsonObject(_watches.Where(w => w.Follow != null)
+                    .Select(w => KeyValuePair.Create(w.Id, (JsonNode?)w.Follow!.Snapshot()))),
+                ["dxgiEvents"] = EventMode(_watches),
+                ["dxgiAsync"] = DxgiAsync && EventMode(_watches) && _watches.Count == 1,
+                ["dxgiDelivered"] = Interlocked.Read(ref ShadowScreen.Queue.Delivered),
+                ["dxgiDropped"] = Interlocked.Read(ref ShadowScreen.Queue.Dropped),
+                ["dxgiQueueFull"] = Interlocked.Read(ref ShadowScreen.Queue.Full),
+                ["dxgiDeferred"] = Interlocked.Read(ref ShadowScreen.Queue.Deferred),
+                ["dxgiFrames"] = Interlocked.Read(ref ShadowScreen.Frames),
+                ["dxgiFallbackCrops"] = Interlocked.Read(ref ShadowScreen.Fallbacks),
+                ["dxgiSkippedScores"] = Interlocked.Read(ref ShadowScreen.Skipped),
+                ["dxgiErrors"] = Interlocked.Read(ref ShadowScreen.Errors),
+                ["dxgiLastError"] = ShadowScreen.LastError,
+                ["lastWatchDispatch"] = Plans.LastWatchDispatch is { } dispatch ? new JsonObject
+                {
+                    ["plan"] = dispatch.Generation, ["origin"] = dispatch.Origin,
+                    ["requestedDelayMs"] = dispatch.RequestedDelayMs,
+                    ["captureToSendMs"] = Math.Round(dispatch.CaptureToSendMs, 3),
+                } : null,
                 ["tickMsMean"] = _ticks > 0 ? Math.Round(_tickMsSum / _ticks, 2) : null, ["tickMsMax"] = Math.Round(_tickMsMax, 2),
                 ["lastScores"] = new JsonObject(_lastScores.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)Math.Round(kv.Value, 4)))),
-                ["held"] = new JsonArray(HeldSnapshot().Select(k => (JsonNode)k).ToArray()),
+                ["held"] = new JsonArray(Plans.Held().Select(k => (JsonNode)k).ToArray()),
                 ["nextEvent"] = NextSeq,
             };
         }
     }
-
-    private static List<string> HeldSnapshot() { lock (PlanLock) return Held.ToList(); }
 
     private static JsonArray StepsJson(List<Step> s) =>
         new(s.Select(x => (JsonNode)new JsonObject { ["key"] = x.Key, ["ms"] = x.Ms, ["at"] = x.At }).ToArray());
@@ -1017,48 +1210,170 @@ internal static class WatchOps
         return (s, null);
     }
 
+    // Owned by one watcher thread. Keep capacity across iterations but
+    // release all registrations, scores and images before sleeping.
+    internal sealed class WatchBuffers : IDisposable
+    {
+        internal readonly List<Watch> Watches = new();
+        internal readonly Dictionary<string, double> Scores = new();
+        internal readonly Dictionary<string, (Bitmap Image, long Captured)> Crops = new();
+        private readonly HashSet<string> _visited = new();
+        internal bool First(string detector) => _visited.Add(detector);
+
+        public void Dispose()
+        {
+            Watches.Clear();
+            Scores.Clear();
+            Crops.Clear();
+            _visited.Clear();
+        }
+    }
+
     private static void WatchLoop()
     {
+        var objects = new BlobSet();
+        var storage = new WatchBuffers();
+        var desktopFrame = new ReflexTick(DesktopOps.CaptureBitmap);
+        var shadowFrame = new ReflexTick(ShadowScreen.Capture);
+        double previousMs = 0;
+        LatencyMode.EnterReflexThread();   // opt-in MMCSS "Games" (AHK_REFLEX_MMCSS=1); otherwise stays AboveNormal
+        bool lowLatency = false;
         while (true)
         {
-            Thread.Sleep(_intervalMs);
-            List<Watch> ws;
-            lock (WatchLock) ws = _watches.ToList();
+            int delay;
+            lock (WatchLock)
+            {
+                while (_watches.Count == 0)
+                {
+                    if (lowLatency) { LatencyMode.Arm(false); lowLatency = false; }
+                    Pacing.Update(_intervalMs, 0, false);
+                    ShadowScreen.Dispose();
+                    previousMs = 0;
+                    Monitor.Wait(WatchLock);
+                }
+                if (!lowLatency && LatencyMode.MmcssEnabled) { LatencyMode.Arm(true); lowLatency = true; }
+                bool paced = Adaptive && _watches.TrueForAll(w => w.Shadow);
+                if (!paced) Pacing.Update(_intervalMs, 0, false);
+                delay = ShadowScreen.Delay(_intervalMs, previousMs, PeriodicWatch, EventMode(_watches)) + Pacing.ExtraMs;
+            }
+            if (delay > 0) Thread.Sleep(delay);
+            previousMs = 0;
+            using var buffers = storage;
+            var ws = buffers.Watches;
+            bool events;
+            lock (WatchLock)
+            {
+                ws.AddRange(_watches);
+                events = EventMode(ws);
+            }
             if (ws.Count == 0) continue;
-            var sw = System.Diagnostics.Stopwatch.StartNew();
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
+            bool dxgi = UseDxgi(DxgiShadow, ws);
+            bool asyncRead = DxgiAsync && events && ws.Count == 1;
+            if (dxgi) ShadowScreen.Begin(ws.All(w => w.Edge), events, asyncRead ? ws[0] : null);
+            else ShadowScreen.Dispose();
+            long processing = dxgi && Adaptive ? System.Diagnostics.Stopwatch.GetTimestamp() : started;
+            using var frame = dxgi ? shadowFrame : desktopFrame;
             var now = DateTime.Now;
-            var scores = new Dictionary<string, double>();
-            var crops = new Dictionary<string, Bitmap>();
+            var scores = buffers.Scores;
+            var crops = buffers.Crops;
+            bool tracking = ws.Exists(w => w.Track != null);
             try
             {
-                foreach (var det in ws.Select(w => w.Det).Distinct())
+                foreach (var registration in ws)
                 {
+                    var det = registration.Det;
+                    if (!buffers.First(det)) continue;
                     Detector d;
-                    lock (DetLock) { if (!Dets.TryGetValue(det, out d!)) continue; }
+                    lock (DetLock) { if (!Dets.TryGetValue(det, out d!)) { ResetTrack(det); continue; } }
                     int[]? r = Anchor.ScreenRect(d.Rect, d.Anchor);
                     if (r == null)
                     {   // anchored and the window is gone/minimized: idle, never score whatever is there now
+                        ResetTrack(det);
                         if (!d.AnchorLost) { d.AnchorLost = true; AddEvent(new JsonObject { ["type"] = "anchor-lost", ["det"] = det, ["anchor"] = d.Anchor }); }
                         continue;
                     }
                     if (d.AnchorLost) { d.AnchorLost = false; AddEvent(new JsonObject { ["type"] = "anchor-found", ["det"] = det, ["anchor"] = d.Anchor }); }
-                    var b = DesktopOps.CaptureBitmap(r[0], r[1], r[2], r[3]);
-                    lock (DetLock) scores[det] = Score(d, b);
-                    crops[det] = b;
+                    if (dxgi && !ShadowScreen.ShouldScore(r))
+                    {
+                        if (tracking)
+                            foreach (var w in ws)
+                                if (w.Det == det) w.Follow?.Expire(System.Diagnostics.Stopwatch.GetTimestamp());
+                        continue;
+                    }
+                    if (dxgi && !asyncRead && ws.Count == 1 && ws[0].ColorRoute is { } route &&
+                        d.Kind == "color" && ShadowScreen.Owns(r) && ShadowScreen.Counter is { } counter)
+                    {
+                        long deadline = ws[0].Follow?.GpuDeadline(ShadowScreen.AcquiredAt) ?? 0;
+                        var result = route.ScoreUntil(counter, d, r, frame, ws[0].WasOver, tracking,
+                            out var review, out var position, ws[0].Multi == null ? null : objects, deadline);
+                        if (result is not double value)
+                        {
+                            // Missing data must stop correction without manufacturing a detector edge.
+                            ws[0].Multi?.Update(null, ShadowScreen.AcquiredAt, r[2], r[3]);
+                            ws[0].Observe(null);
+                            continue;
+                        }
+                        scores[det] = value;
+                        if (tracking)
+                        {
+                            bool detected = d.Threshold is double threshold && value >= threshold;
+                            ws[0].Multi?.Update(detected ? objects : null, ShadowScreen.AcquiredAt, r[2], r[3]);
+                            ws[0].Observe(detected ? position : null, ShadowScreen.AcquiredAt, r[2], r[3]);
+                        }
+                        if (review != null) crops[det] = (review, ShadowScreen.AcquiredAt);
+                        continue;
+                    }
+                    var b = frame.Get(r, out long captured);
+                    bool measure = false, multi = false;
+                    if (tracking)
+                        foreach (var w in ws)
+                            if (w.Det == det && w.Track != null) { measure = true; multi |= w.Multi != null; }
+                    ColorTrack.Blob? blob;
+                    lock (DetLock)
+                    {
+                        if (multi) objects.Clear();
+                        double score = Score(d, b, measure, out blob, multi ? objects : null);
+                        scores[det] = score;
+                        if (measure && (d.Threshold == null || score < d.Threshold)) { blob = null; objects.Clear(); }
+                    }
+                    if (measure)
+                    {
+                        // GPU readback can stall. Age the prediction from acquisition.
+                        long observed = dxgi && ShadowScreen.Owns(r) ? ShadowScreen.AcquiredAt : captured;
+                        foreach (var w in ws)
+                            if (w.Det == det)
+                            {
+                                w.Multi?.Update(objects, observed, r[2], r[3]);
+                                w.Observe(blob, observed, r[2], r[3]);
+                            }
+                    }
+                    crops[det] = (b, captured);
+                }
+
+                void ResetTrack(string det)
+                {
+                    if (asyncRead) ShadowScreen.Queue.Invalidate();
+                    if (tracking)
+                        foreach (var w in ws)
+                            if (w.Det == det) { w.Multi?.Reset(); w.Observe(null); }
                 }
             }
             catch (Exception ex)
             {
-                foreach (var c in crops.Values) c.Dispose();
+                frame.Dispose(); // release before error backoff
+                foreach (var w in ws) { w.Multi?.Reset(); w.Observe(null); }
                 AddEvent(new JsonObject { ["type"] = "error", ["error"] = ex.Message });
+                if (dxgi) ShadowScreen.Dispose();
                 Thread.Sleep(500);
                 continue;
             }
+            finally { if (dxgi) ShadowScreen.End(); }
             foreach (var w in ws)
             {
                 if (w.Expires is DateTime e && now > e)
                 {   // v1.7: a watch that ran out without firing says so (field: the target stopped short; nobody noticed)
-                    lock (WatchLock) _watches.Remove(w);
+                    lock (WatchLock) Unregister(x => ReferenceEquals(x, w));
                     double? thr0; lock (DetLock) thr0 = Dets.TryGetValue(w.Det, out var d0) ? d0.Threshold : null;
                     var ev0 = new JsonObject
                     {
@@ -1079,6 +1394,8 @@ internal static class WatchOps
                 w.WasOver = over;
                 if (!over) continue;
                 if (w.Edge && wasOver) continue;   // still the same appearance
+                // A concurrent threshold edit cannot turn a score-only sample into a fire.
+                if (!crops.ContainsKey(w.Det)) { w.WasOver = false; continue; }
                 if ((now - w.Last).TotalMilliseconds < w.RefireMs) continue;
                 if (w.RequireHwnd != 0 && NativeMethods.GetForegroundWindow().ToInt64() != w.RequireHwnd) continue;
                 if (w.RequireFg != null && !DesktopOps.ForegroundInfo().Title.StartsWith(w.RequireFg, StringComparison.Ordinal)) continue;
@@ -1089,11 +1406,22 @@ internal static class WatchOps
                 if (blocked != null) ev["blocked"] = blocked;
                 else if (w.Acts)
                 {
-                    long gen = StartPlan(w.Then, w.SettleMs, w.ReleaseHeld, w.RequireHwnd, "watch:" + w.Id);
-                    ev["then"] = StepsJson(w.Then); ev["settleMs"] = w.SettleMs; ev["releasedHeld"] = w.ReleaseHeld; ev["plan"] = gen;
+                    long gen;
+                    lock (WatchLock)
+                    {
+                        // A clear or replacement may have raced this tick's capture.
+                        if (!_watches.Contains(w)) continue;
+                        // A follow-only watch must not cut a running plan (review high 3): no plan, no "plan" field.
+                        gen = w.StartsPlan
+                        ? StartPlan(w.Then, w.SettleMs, w.ReleaseHeld, w.RequireHwnd, "watch:" + w.Id,
+                        w.Owner, w.RequireFg, crops[w.Det].Captured)
+                        : -1;
+                        }
+                        ev["then"] = StepsJson(w.Then); ev["settleMs"] = w.SettleMs; ev["releasedHeld"] = w.ReleaseHeld;
+                        if (gen >= 0) ev["plan"] = gen;
                 }
                 long seq = AddEvent(ev);
-                string? cropPath = SaveCrop(seq, w, crops.GetValueOrDefault(w.Det));
+                string? cropPath = SaveCrop(seq, w, crops[w.Det].Image);
                 string? framePath = w.SaveFrames ? SaveFrames(seq, w) : null;
                 lock (DetLock)
                 {
@@ -1109,13 +1437,15 @@ internal static class WatchOps
                 }
                 if (w.ExpectDet != null && blocked == null && w.Acts) StartOutcome(seq, w);
                 Server.Log("watch-fire", $"id={w.Id} det={w.Det} score={v:0.####}{(w.Shadow ? " shadow" : "")}", blocked == null, blocked);
-                if (w.Once) lock (WatchLock) _watches.Remove(w);
+                if (w.Once) lock (WatchLock) Unregister(x => ReferenceEquals(x, w));
             }
-            foreach (var c in crops.Values) c.Dispose();
-            sw.Stop();
+            frame.Dispose();
+            previousMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             lock (WatchLock)
             {
-                _ticks++; double ms = sw.Elapsed.TotalMilliseconds; _tickMsSum += ms; _tickMsMax = Math.Max(_tickMsMax, ms);
+                if (Adaptive) Pacing.Update(_intervalMs, System.Diagnostics.Stopwatch.GetElapsedTime(processing).TotalMilliseconds,
+                    ws.TrueForAll(w => w.Shadow) && _watches.TrueForAll(w => w.Shadow));
+                _ticks++; _tickMsSum += previousMs; _tickMsMax = Math.Max(_tickMsMax, previousMs);
                 foreach (var kv in scores) _lastScores[kv.Key] = kv.Value;
             }
         }
@@ -1192,11 +1522,39 @@ internal static class WatchOps
         t.Start();
     }
 
+    /// <summary>Take watches off the armed list and mark them, so a correction they queued earlier is refused. Caller holds WatchLock.</summary>
+    private static int Unregister(Predicate<Watch> match)
+    {
+        int n = 0;
+        for (int i = _watches.Count - 1; i >= 0; i--)
+            if (match(_watches[i])) { _watches[i].Removed = true; _watches.RemoveAt(i); n++; }
+        return n;
+    }
+
+    /// <summary>Input gate of a non-shadow follow, checked under the scheduler lock right before each move.
+    /// It reads the detector that is current now (a redefinition replaces the object the watch was armed
+    /// with), so rights match the fire path, which looks the detector up on every tick.</summary>
+    internal static Func<string?> InputGate(Watch watch, Detector armedWith) => () =>
+    {
+        // No DetLock here: this runs under the scheduler lock.
+        if (NativeMethods.GetForegroundWindow().ToInt64() != watch.RequireHwnd) return "WINDOW_NOT_FOREGROUND";
+        if (watch.RequireFg != null && !DesktopOps.ForegroundInfo().Title.StartsWith(watch.RequireFg, StringComparison.Ordinal))
+            return "WINDOW_NOT_FOREGROUND";
+        var detector = armedWith.Current();
+        if (detector.Removed) return "DETECTOR_REMOVED";
+        return Blocked(watch.Owner, detector.Fire, detector.Schema == 1 || detector.Armed || watch.AllowCalibrated);
+    };
+
     /// <summary>The same gates as direct input, checked at fire time (a watch may outlive the situation it was armed in).</summary>
     private static string? Blocked(string owner, bool fireRights, bool armedOrAllowed)
     {
         if (!fireRights) return "DETECTOR_NO_FIRE_RIGHTS";
         if (!armedOrAllowed) return "DETECTOR_NOT_ARMED";
+        return RuntimeBlocked(owner);
+    }
+
+    private static string? RuntimeBlocked(string owner)
+    {
         if (File.Exists(Server.StopPath)) return "AGENT_STOPPED";
         if (Server.LeaseHolderOtherThan(owner) is string holder) return "DESKTOP_LEASED:" + holder;
         if (DesktopOps.GetLockState().locked) return "DESKTOP_LOCKED";
@@ -1273,35 +1631,10 @@ internal static class WatchOps
     }
 
     // ================================================================ events
-    private static readonly object EvLock = new();
-    private static readonly List<JsonObject> _events = new();
-    private static long _evBase;   // seq of _events[0]
-    private const int MaxEvents = 5000;
-    internal static long NextSeq { get { lock (EvLock) return _evBase + _events.Count; } }
-
-    public static long AddEvent(JsonObject ev)
-    {
-        lock (EvLock)
-        {
-            long seq = _evBase + _events.Count;
-            ev["seq"] = seq;
-            ev["t"] = Math.Round(DateTimeOffset.Now.ToUnixTimeMilliseconds() / 1000.0, 3);
-            _events.Add(ev);
-            if (_events.Count > MaxEvents) { _events.RemoveRange(0, 1000); _evBase += 1000; }
-            return seq;
-        }
-    }
-
-    public static JsonNode Events(long since)
-    {
-        lock (EvLock)
-        {
-            long from = Math.Max(since, _evBase);
-            var arr = new JsonArray();
-            for (long s = from; s < _evBase + _events.Count; s++) arr.Add(_events[(int)(s - _evBase)].DeepClone());
-            return new JsonObject { ["events"] = arr, ["next"] = _evBase + _events.Count, ["dropped"] = since < _evBase ? _evBase - since : 0 };
-        }
-    }
+    internal static readonly ReflexEvents EventLog = new();
+    internal static long NextSeq => EventLog.Next;
+    public static long AddEvent(JsonObject ev) => EventLog.Publish(ev);
+    public static JsonNode Events(long since) => EventLog.Read(new JsonObject { ["since"] = since }, false);
 
     // ================================================================ helpers
     internal static int[]? IntArr(JsonNode? n, int len)

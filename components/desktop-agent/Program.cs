@@ -7,6 +7,16 @@ namespace DesktopAgent;
 
 internal static class Program
 {
+    /// <summary>A delta snapshot request (deltaSession, since, waitChangeMs) answered without the delta
+    /// protocol (v:1 and a revision): the server ignored the options. Returns the reason, or null.</summary>
+    internal static string? DeltaUnsupported(JsonObject req, JsonNode? response)
+    {
+        if ((string?)req["action"] != "snapshot") return null;
+        if (!req.ContainsKey("deltaSession") && !req.ContainsKey("since") && !req.ContainsKey("waitChangeMs")) return null;
+        var data = response?["data"] as JsonObject;
+        if (data?["v"] is JsonValue v && v.TryGetValue<int>(out int version) && version == 1 && data["revision"] != null) return null;
+        return "the server ignored the delta snapshot options (it answered without v:1 and revision)";
+    }
     /// <summary>Product version (from the csproj &lt;Version&gt;), reported by `version` and `status`.</summary>
     public static readonly string Version =
         typeof(Program).Assembly.GetName().Version is { } v ? $"{v.Major}.{v.Minor}.{v.Build}" : "unknown";
@@ -64,7 +74,7 @@ internal static class Program
         return File.ReadAllText(p).Trim();
     }
 
-    private static async Task<string> SendAsync(JsonObject req)
+    internal static async Task<string> SendAsync(JsonObject req)
     {
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(180) };
         http.DefaultRequestHeaders.Add("X-Token", ReadToken());
@@ -171,6 +181,15 @@ internal static class Program
             PrintHelp();
             return 0;
         }
+        // Preserve the phrase before any options can be discarded.
+        if (string.Equals(args[0], "suggest-key", StringComparison.OrdinalIgnoreCase))
+        {
+            if (args.Length != 2) throw new AgentError("BAD_ARGUMENT", "suggest-key requires one quoted phrase");
+            var chord = ShortcutSuggestion.Match(args[1]);
+            var result = new JsonObject { ["matched"] = chord != null, ["chord"] = chord, ["sent"] = false };
+            Console.WriteLine(new JsonObject { ["ok"] = true, ["data"] = result }.ToJsonString(OutputOptions(true)));
+            return 0;
+        }
         args = HoistGlobalFlags(args);
         if (args.Length == 0) { PrintHelp(); return 0; }
         string cmd = args[0].ToLowerInvariant();
@@ -249,6 +268,19 @@ internal static class Program
                 req["depth"] = p.FlagInt("depth", p.Switch("full") ? 14 : 10);
                 req["max"] = p.FlagInt("max", p.Switch("full") ? 1000 : 300);
                 req["diff"] = p.Switch("diff");
+                string? delta = p.Flag("delta"), baseline = p.Flag("baseline");
+                if (p.Switch("delta") || p.Switch("baseline") || (delta != null && baseline != null))
+                    throw new AgentError("BAD_ARGUMENT", "use --delta SESSION or --baseline SESSION");
+                if ((delta ?? baseline) is string session)
+                {
+                    req["deltaSession"] = session;
+                    if (baseline != null) req["resetDelta"] = true;
+                }
+                if (p.Switch("since") || p.Switch("wait-change") ||
+                    (delta == null && (p.Flag("since") != null || p.Flag("wait-change") != null)))
+                    throw new AgentError("BAD_ARGUMENT", "use --delta SESSION [--since REVISION] [--wait-change MS]");
+                if (p.Flag("since") is string revision) req["since"] = long.Parse(revision);
+                if (p.Flag("wait-change") is string waitMs) req["waitChangeMs"] = int.Parse(waitMs);
                 if (p.Flag("region") is string rg)
                 {
                     var parts = rg.Split(',').Select(int.Parse).ToArray();
@@ -306,6 +338,9 @@ internal static class Program
                 req["action"] = "find-image";
                 string tplPath = p.Flag("file") ?? throw new InvalidOperationException("find-image needs --file <template.png>");
                 req["templateBase64"] = Convert.ToBase64String(File.ReadAllBytes(tplPath));
+                if (p.Flag("scales") is string factors)
+                    req["scales"] = JsonSerializer.SerializeToNode(factors.Split(',').Select(x =>
+                        double.Parse(x, System.Globalization.CultureInfo.InvariantCulture)).ToArray());
                 if (p.Flag("region") is string fr)
                 {
                     var parts = fr.Split(',').Select(int.Parse).ToArray();
@@ -610,11 +645,19 @@ internal static class Program
             case "watch-status": req["action"] = "watch-status"; break;
             case "events":
                 req["action"] = "events";
+                if (p.Switch("since") || p.Switch("wait-ms") || p.Switch("limit"))
+                    throw new AgentError("BAD_ARGUMENT", "--since, --wait-ms and --limit need values");
                 if (p.Flag("since") is string es) req["since"] = long.Parse(es);
+                if (p.Flag("wait-ms") is string duration) req["waitMs"] = int.Parse(duration);
+                if (p.Flag("limit") is string pageSize) req["limit"] = int.Parse(pageSize);
                 break;
+            case "guarded-plan":
             case "plan":
             {
-                req["action"] = "plan";
+                req["action"] = cmd;
+                if (p.Switch("takeover-px") || (cmd == "plan" && p.Flag("takeover-px") != null))
+                    throw new InvalidOperationException("use guarded-plan --takeover-px <pixels>");
+                if (cmd == "guarded-plan") req["takeoverPx"] = p.FlagInt("takeover-px", 12);
                 string json = p.Flag("file") is string stepsFile ? File.ReadAllText(stepsFile) : p.Rest(0);
                 req["steps"] = JsonNode.Parse(json) ?? throw new InvalidOperationException("plan: invalid JSON steps");
                 if (p.Switch("cancel")) req["cancel"] = true;
@@ -623,6 +666,12 @@ internal static class Program
             case "release-all":
                 req["action"] = "release-all";
                 if (p.Switch("clear-watches")) req["clearWatches"] = true;
+                break;
+            case "program":
+                if (p.Flag("dry-run") != null) throw new InvalidOperationException("use --dry-run without a value");
+                req["action"] = "program";
+                req["program"] = JsonNode.Parse(p.Flag("file") is string graphFile ? File.ReadAllText(graphFile) : p.Rest(0));
+                if (p.Switch("dry-run")) req["dryRun"] = true;
                 break;
             case "sequence":
             {
@@ -692,7 +741,24 @@ internal static class Program
                     cond["pixel"] = arr;
                 }
                 if (p.Switch("not")) cond = new JsonObject { ["not"] = cond };
-                req["cond"] = cond;
+                if (p.Switch("since") || (p.Flag("since") != null && p.Flag("any") == null))
+                    throw new AgentError("BAD_ARGUMENT", "use --since N with event alternatives");
+                if (p.Flag("since") is string cursor) req["since"] = long.Parse(cursor);
+                if (p.Switch("any") || p.Switch("stable-ms"))
+                    throw new AgentError("BAD_ARGUMENT", "--any and --stable-ms require values");
+                if (p.Flag("any") is string alternatives)
+                {
+                    if (cond.Count != 0 || p.Flag("cond") != null)
+                        throw new AgentError("BAD_ARGUMENT", "use --any alone with a JSON array of conditions");
+                    req["any"] = JsonNode.Parse(alternatives) as JsonArray ??
+                        throw new AgentError("BAD_ARGUMENT", "--any requires a JSON array");
+                    req["stableMs"] = p.FlagInt("stable-ms", 0);
+                }
+                else
+                {
+                    if (p.Flag("stable-ms") != null) throw new AgentError("BAD_ARGUMENT", "--stable-ms requires --any");
+                    req["cond"] = cond;
+                }
                 req["timeoutMs"] = p.FlagInt("timeout", 5000);
                 if (p.Switch("no-fail-shot")) req["failShot"] = false;
                 break;
@@ -756,6 +822,17 @@ internal static class Program
         {
             var node = JsonNode.Parse(raw);
             bool ok = node?["ok"]?.GetValue<bool>() ?? false;
+            // An older Windows agent or the macOS agent may answer a delta request with a plain
+            // snapshot; never report that as a completed (waited) delta.
+            if (ok && DeltaUnsupported(req, node) is string why)
+            {
+                Console.WriteLine(new JsonObject
+                {
+                    ["ok"] = false, ["error"] = "AgentError: " + why, ["code"] = "DELTA_NOT_SUPPORTED",
+                    ["next"] = "update the desktop-agent server, or take a snapshot without --delta/--since/--wait-change",
+                }.ToJsonString(OutputOptions(p.Switch("compact"))));
+                return 1;
+            }
             // 1.7.1: --image-out p decodes the inline image client-side into a file
             // and replaces the Base64 text with the path (keeps stdout small).
             if (p.Flag("image-out") is string imgOut && node?["data"] is JsonObject dobj)
@@ -789,6 +866,7 @@ internal static class Program
 
           version                                        client version and paths (works offline)
           capabilities [--task "words"] [--command name] [--code CODE] [--markdown commands|errors|warnings]
+          suggest-key "next tab"                         offline Japanese/English shortcut suggestion, sends nothing
                      v1.7, offline: what this agent can do, generated from the code. --task
                      returns only the commands and recipes for what you want to do.
           ping | status | idle | monitors
@@ -799,7 +877,7 @@ internal static class Program
           pixel x y                                      color of one screen point (#RRGGBB)
           histogram [--rect x,y,w,h | --window w] [--top n]
                      dominant colors of a region (cheap fill/state verification)
-          find-image --file <template.png> [--region x,y,w,h | --window w] [--threshold 0.85]
+          find-image --file <template.png> [--region x,y,w,h | --window w] [--threshold 0.85] [--scales 1,1.25,1.5]
                      locate a UI element by its picture (for apps with shallow UIA)
           find-text <text> [--region x,y,w,h | --window w] [--lang ja-JP]
                      locate visible text via Windows OCR
@@ -811,6 +889,10 @@ internal static class Program
                      focused element, named controls (clickable ids), and with --ocr
                      the OCR'd lines of the window/rect. Try this before any screenshot.
           wait-for <condition> [--timeout ms] [--not] [--no-fail-shot]
+          wait-for --any '[{"windowExists":"Save"},{"windowExists":"Error"}]' [--stable-ms n] [--timeout ms]
+                     Returns the first matching zero-based index in matched.
+          wait-for --any '[{"event":{"type":"track-lost","id":"marker"}}]' [--since n] [--timeout ms]
+                     Wait for an event without polling the screen. Use next as the next cursor.
                      wait until it holds (v1.5). condition flags (combine = all must hold):
                      --window-exists t | --window-gone t | --fg-title t | --process p |
                      --uia-text t | --text t [--rect x,y,w,h] [--lang ja] |
@@ -831,9 +913,12 @@ internal static class Program
                      (not an error: settle.stable=false). Default shot: whole screen,
                      JPEG q80 at scale 0.5, inline Base64 in data.shot.image. For games
                      (always moving) use --settle-ms n or a static HUD --settle-rect.
-          snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff] [--full]
+          snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff | --delta SESSION | --baseline SESSION] [--full]
                      UIA tree pruned to interactive elements, compact fields, stable IDs.
                      --diff returns only added/changed/removed vs the previous snapshot.
+                     --delta SESSION starts full, then returns changes for this session and scope.
+                     --baseline SESSION forces a new full result for that scope.
+                     --delta supports --since REVISION (full on mismatch) and --wait-change MS (1..30000).
           focus <hwnd|title> [--strict]                  --strict: error FOCUS_FAILED unless it is in front
           close <hwnd|title> [--expect-process name] [--expect-title text] [--timeout ms]
                      close that window by WM_CLOSE (no keyboard, so no focus needed and
@@ -867,7 +952,9 @@ internal static class Program
           hold <key> <ms>                                precise key hold (server-side timer)
           raw <json events> | raw --file f.json          raw SendInput events;
                      mouse events accept pixel "x"/"y" as well as normalized "dx"/"dy"
+          program --file graph.json [--dry-run] [--hwnd n --owner name]
           sequence <json steps> | sequence --file f.json [--dry-run] [--no-receipt] [--inline]
+                     A choose step executes only the first matching case. Bind input with --hwnd.
                      timed batch executed server-side;
                      step = {"do":"hold","key":"w","ms":800,"delay":100}
                      conditions (precond/expect) accept pixel / regionDominant keys;
@@ -877,8 +964,8 @@ internal static class Program
                      attached to the result. --dry-run traces geometry, presses nothing.
                      v1.5: conditions also accept windowExists / windowGone / text
                      (OCR, textRect) / not; a step may carry "settle": ms (wait until
-                     the screen is still); --quiet returns only {ok,executed,totalMs}
-                     on success; a failure returns code + failShot (small image path).
+                     the screen is still). --quiet keeps totals and any choices.
+                     A failure returns code + failShot (small image path).
                      --inline (1.7.1): receipt.image (JPEG) and failShotImage come back Base64.
           --- reflexes (v1.6/1.7): react in milliseconds while the model is still thinking ---
           Start with: capabilities --task "<what to react to>"; every detector response
@@ -913,9 +1000,10 @@ internal static class Program
                      notify-only trial; "expect":{"det":id2,"withinMs":2000} turns each
                      fire into an outcome event (confirmed / unconfirmed).
           watch-status                                   armed watches, tick cost, last scores
-          events [--since n]                             fires, blocked fires, frames, aborts
+          events [--since n] [--limit n] [--wait-ms n]    read a page, optionally waiting for new events
           plan '<json steps>' [--cancel]                 asynchronous timed keys (returns at once);
                      a newer plan or a firing watch supersedes it
+          guarded-plan '<json steps>' --hwnd n [--takeover-px 12]  release on cursor movement or guard failure
           release-all [--clear-watches]                  release every key a plan holds
           setvalue <elementId> <text...>
           scrollintoview <elementId>

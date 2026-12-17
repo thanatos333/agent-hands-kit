@@ -47,9 +47,9 @@ internal static class Server
     private static readonly HashSet<string> InputActions = new(StringComparer.Ordinal)
     {
         "click", "drag", "scroll", "move", "path", "key", "keydown", "keyup", "hold",
-        "raw", "sequence", "step", "type", "setvalue", "scrollintoview", "paste", "focus", "launch",
+        "raw", "program", "sequence", "step", "type", "setvalue", "scrollintoview", "paste", "focus", "launch",
         "pen-down", "pen-move", "pen-up", "pen-stroke", "close", "mouse-stream",
-        "plan", "watch", "release-all",   // v1.6: watches press keys later, so arming one is input too
+        "plan", "guarded-plan", "watch", "release-all",   // watches press keys later, so arming one is input too
     };
     /// <summary>Actions where a --hwnd binding is enforced (focus/launch are
     /// exempt: changing the foreground is their job; close is exempt because it
@@ -57,8 +57,8 @@ internal static class Server
     private static readonly HashSet<string> HwndBindActions = new(StringComparer.Ordinal)
     {
         "click", "drag", "scroll", "move", "path", "key", "keydown", "keyup", "hold",
-        "raw", "sequence", "step", "type", "setvalue", "scrollintoview", "paste",
-        "pen-down", "pen-move", "pen-up", "pen-stroke", "plan", "mouse-stream",
+        "raw", "program", "sequence", "step", "type", "setvalue", "scrollintoview", "paste",
+        "pen-down", "pen-move", "pen-up", "pen-stroke", "plan", "guarded-plan", "mouse-stream",
     };
 
     private static string CallerOwner(JsonObject req) => Opt(req, "owner") ?? "default";
@@ -144,6 +144,7 @@ internal static class Server
     public static int Run()
     {
         NativeMethods.timeBeginPeriod(1); // 1ms timer granularity for hold/sequence precision
+        LatencyMode.DisableThrottling();  // opt-in (AHK_REFLEX_THROTTLE=0): keep full clock and the 1 ms timer under EcoQoS
         using var mutex = new Mutex(true, Port == DefaultPort ? "DesktopAgentServeMutex" : $"DesktopAgentServeMutex-{Port}", out bool createdNew);
         if (!createdNew)
         {
@@ -302,14 +303,53 @@ internal static class Server
             {
                 data = DispatchMeta(action);
             }
+            else if (action == "program") data = RunProgram(req);
+            else if (action == "events" && (req.ContainsKey("waitMs") || req.ContainsKey("limit")))
+            {
+                data = ReadEvents(req, select:false);
+            }
+            else if (action == "wait-for" && req.ContainsKey("any"))
+            {
+                // Standalone observation releases the desktop between polls.
+                data = WaitAny(req, standalone:true);
+            }
             else
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
-                DesktopGate.Wait();
-                try { data = DispatchDesktop(action, req); }
-                finally { DesktopGate.Release(); }
+                SnapshotWait? pending = null;
+                if (action == "snapshot" && req.ContainsKey("waitChangeMs"))
+                {
+                    if (req["waitChangeMs"] is not JsonValue duration ||
+                        !duration.TryGetValue<int>(out int ms) || ms is < 1 or > 30000)
+                        throw new AgentError("BAD_ARGUMENT", "waitChangeMs must be 1..30000");
+                    pending = new SnapshotWait(ms);
+                }
+                using var signal = pending != null && Environment.GetEnvironmentVariable("AHK_UIA_EVENTS") == "1"
+                    ? new SnapshotSignal() : null;
+                bool listening = false;
+                while (true)
+                {
+                    DesktopGate.Wait();
+                    try
+                    {
+                        if (pending != null && (!_running || File.Exists(StopPath)))
+                            throw new InvalidOperationException("snapshot wait stopped");
+                        data = DispatchDesktop(action, req, pending);
+                    }
+                    finally { DesktopGate.Release(); }
+                    // Do not block other desktop commands between observations.
+                    if (pending == null || pending.DelayMs == 0) break;
+                    if (signal == null) Thread.Sleep(pending.DelayMs);
+                    else
+                    {
+                        long before = pending.ElapsedMs;
+                        if (!listening) { signal.Listen(pending.Window); listening = true; }
+                        int remaining = pending.DelayMs - (int)(pending.ElapsedMs - before);
+                        if (remaining > 0) signal.Wait(remaining);
+                    }
+                }
                 sw.Stop();
-                if (data is JsonObject dobj)
+                if (data is JsonObject dobj && !(action == "snapshot" && req.ContainsKey("deltaSession")))
                 {
                     if (!dobj.ContainsKey("elapsedMs")) dobj["elapsedMs"] = sw.ElapsedMilliseconds;
                     // Observation digest: every response says what is in front now,
@@ -518,7 +558,7 @@ internal static class Server
         InlineImage.AddTo(o, data, shot.Format);
     }
 
-    private static JsonNode DispatchDesktop(string action, JsonObject req)
+    private static JsonNode DispatchDesktop(string action, JsonObject req, SnapshotWait? snapshotWait = null)
     {
         switch (action)
         {
@@ -591,14 +631,22 @@ internal static class Server
             case "detector-probe": EnsureUnlocked(action); return WatchOps.Probe(req);
             case "watch": return WatchOps.SetWatches(req, CallerOwner(req));
             case "watch-status": return WatchOps.Status();
-            case "events": return WatchOps.Events(req["since"]?.GetValue<long>() ?? 0);
+            case "events":
+                if (req.ContainsKey("waitMs"))
+                    throw new AgentError("BAD_ARGUMENT", "waiting for events requires a standalone request");
+                return ReadEvents(req, select:false);
             case "release-all": return WatchOps.ReleaseAll(OptBool(req, "clearWatches", false));
+            case "guarded-plan":
             case "plan":
             {
                 EnsureUnlocked(action);
                 var steps = WatchOps.ParseSteps(req["steps"]);
                 long guard = req["hwnd"] != null ? req["hwnd"]!.GetValue<long>() : 0;
-                long gen = WatchOps.StartPlan(steps, 0, OptBool(req, "cancel", false), guard, "plan");
+                if (action == "plan" && req.ContainsKey("takeoverPx"))
+                    throw new AgentError("BAD_ARGUMENT", "use guarded-plan for takeoverPx");
+                long gen = action == "guarded-plan"
+                    ? WatchOps.StartGuardedPlan(steps, guard, CallerOwner(req), OptInt(req, "takeoverPx", 12))
+                    : WatchOps.StartPlan(steps, 0, OptBool(req, "cancel", false), guard, "plan", CallerOwner(req));
                 return new JsonObject { ["plan"] = gen, ["steps"] = steps.Count, ["endsInMs"] = steps.Count == 0 ? 0 : steps.Max(x => x.At + x.Ms) };
             }
             case "pixel":
@@ -632,7 +680,15 @@ internal static class Server
                 {
                     var (fx, fy, fw, fh) = ResolveRegion(req);
                     double threshold = req["threshold"] != null ? req["threshold"]!.GetValue<double>() : 0.85;
-                    var m = DesktopOps.FindTemplate(tpl, fx, fy, fw, fh, threshold);
+                    double[]? scales = null;
+                    if (req.ContainsKey("scales"))
+                    {
+                        if (req["scales"] is not JsonArray { Count: >= 1 and <= 8 } list ||
+                            list.Any(s => s is not JsonValue n || !n.TryGetValue<double>(out _)))
+                            throw new AgentError("BAD_ARGUMENT", "scales must be an array of 1..8 numbers");
+                        scales = list.Select(s => s!.GetValue<double>()).ToArray();
+                    }
+                    var m = DesktopOps.FindTemplate(tpl, fx, fy, fw, fh, threshold, scales);
                     if (m == null) return new JsonObject { ["found"] = false, ["threshold"] = threshold };
                     return new JsonObject
                     {
@@ -677,6 +733,7 @@ internal static class Server
             }
             case "wait-for":
             {
+                if (req.ContainsKey("any")) return WaitAny(req, standalone:false);
                 // v1.5: wait until a condition holds (a dialog opened/closed, a text
                 // appeared, a pixel turned a color...) instead of looking again and
                 // again with screenshots. Same condition language as sequence expect.
@@ -846,7 +903,8 @@ internal static class Server
             {
                 EnsureUnlocked(action);
                 IntPtr hwnd;
-                if (Opt(req, "window") is string sel) hwnd = new IntPtr(DesktopOps.ResolveWindow(sel).Hwnd);
+                if (snapshotWait != null && snapshotWait.Window != 0) hwnd = snapshotWait.Window;
+                else if (Opt(req, "window") is string sel) hwnd = new IntPtr(DesktopOps.ResolveWindow(sel).Hwnd);
                 else
                 {
                     hwnd = NativeMethods.GetForegroundWindow();
@@ -861,6 +919,29 @@ internal static class Server
                     region = regArr.Select(v => v!.GetValue<int>()).ToArray();
                 }
                 bool wantDiff = OptBool(req, "diff", false);
+                if (req.ContainsKey("deltaSession") || req.ContainsKey("resetDelta") ||
+                    req.ContainsKey("since") || req.ContainsKey("waitChangeMs"))
+                {
+                    if (req["deltaSession"] is not JsonValue key || !key.TryGetValue<string>(out var session) ||
+                        string.IsNullOrWhiteSpace(session) || session.Length > 128 || wantDiff ||
+                        depth < 0 || max < 1 || (req.ContainsKey("region") && region == null) ||
+                        (req.ContainsKey("resetDelta") && (req["resetDelta"] is not JsonValue reset || !reset.TryGetValue<bool>(out _))))
+                        throw new AgentError("BAD_ARGUMENT", "deltaSession requires a nonblank string up to 128 characters, depth >= 0, max >= 1, optional boolean resetDelta and no diff");
+                    bool force = OptBool(req, "resetDelta", false);
+                    long? since = null;
+                    if (req.ContainsKey("since"))
+                    {
+                        if (req["since"] is not JsonValue number || !number.TryGetValue<long>(out var revision) || revision < 1)
+                            throw new AgentError("BAD_ARGUMENT", "since must be a positive snapshot revision");
+                        since = revision;
+                    }
+                    if (req.ContainsKey("waitChangeMs") && snapshotWait == null)
+                        throw new AgentError("BAD_ARGUMENT", "waitChangeMs requires a standalone snapshot");
+                    if (force && (since.HasValue || snapshotWait != null))
+                        throw new AgentError("BAD_ARGUMENT", "resetDelta cannot be combined with since or waitChangeMs");
+                    if (snapshotWait != null) snapshotWait.Window = hwnd;
+                    return UiaOps.Delta(hwnd, depth, max, region, session, force, since, snapshotWait);
+                }
                 var snap = UiaOps.Snapshot(hwnd, depth, max, region, wantDiff);
                 var data = new JsonObject
                 {
@@ -1161,7 +1242,7 @@ internal static class Server
             }
             case "hold":
             {
-                EnsureUnlocked(action);
+            EnsureUnlocked(action);
                 int ms = OptInt(req, "ms", 0);
                 if (ms <= 0 || ms > 60000) throw new InvalidOperationException("hold 'ms' must be 1..60000");
                 long actual = DesktopOps.HoldKey(Req(req, "key"), ms);
@@ -1182,12 +1263,13 @@ internal static class Server
                 long guardHwnd = req["guardHwnd"] != null ? req["guardHwnd"]!.GetValue<long>()
                     : req["hwnd"] != null ? req["hwnd"]!.GetValue<long>() : 0;
                 bool receipt = OptBool(req, "receipt", true);
-                var seqRes = RunSequence(steps, dryRun, guardHwnd, receipt, OptBool(req, "inline", false));
+                var seqRes = RunSequence(steps, dryRun, guardHwnd, receipt, OptBool(req, "inline", false), req);
                 // v1.5: "quiet" = on success return only the totals (no per-step
                 // report, no receipt image path): the cheapest possible "it worked".
                 if (OptBool(req, "quiet", false) && seqRes["error"] == null)
                 {
                     var lean = new JsonObject { ["ok"] = true, ["executed"] = seqRes["executed"]!.DeepClone(), ["totalMs"] = seqRes["totalMs"]!.DeepClone() };
+                    if (seqRes["choices"] != null) lean["choices"] = seqRes["choices"]!.DeepClone();
                     return lean;
                 }
                 return seqRes;
@@ -1211,7 +1293,7 @@ internal static class Server
                     {
                         long guardHwnd = req["guardHwnd"] != null ? req["guardHwnd"]!.GetValue<long>()
                             : req["hwnd"] != null ? req["hwnd"]!.GetValue<long>() : 0;
-                        var seqRes = RunSequence(steps, false, guardHwnd, false, false);
+                        var seqRes = RunSequence(steps, false, guardHwnd, false, false, req);
                         if (seqRes["error"] != null)
                         {
                             failed = true;
@@ -1222,6 +1304,8 @@ internal static class Server
                         }
                         else if (OptBool(req, "verbose", false)) res["sequence"] = seqRes;
                         else res["sequence"] = new JsonObject { ["executed"] = seqRes["executed"]!.DeepClone(), ["totalMs"] = seqRes["totalMs"]!.DeepClone() };
+                        if (seqRes["choices"] != null && !failed && !OptBool(req, "verbose", false))
+                            res["sequence"]!["choices"] = seqRes["choices"]!.DeepClone();
                     }
                 }
                 // The shot region (resolved now: the steps may have moved the window).
@@ -1530,9 +1614,11 @@ internal static class Server
     /// Keys (all specified keys must hold): "process" = foreground process name
     /// equals, "window" = foreground title contains, "uiaText" = some element
     /// name in the foreground window contains the text.</summary>
-    private static bool ConditionMet(JsonObject cond, out string observed)
+    private static bool ConditionMet(JsonObject cond, out string observed, ChoiceObservation? sample = null)
     {
-        var (hwnd, _, proc, title) = DesktopOps.ForegroundInfo();
+        if (cond.ContainsKey("event") || cond.ContainsKey("any"))
+            throw new AgentError("BAD_ARGUMENT", "event alternatives require standalone wait-for --any");
+        var (hwnd, _, proc, title) = sample?.Foreground ?? DesktopOps.ForegroundInfo();
         observed = $"process={proc} title=\"{title}\"";
         if (cond["process"] is JsonNode pn && !string.Equals(proc, pn.GetValue<string>(), StringComparison.OrdinalIgnoreCase)) return false;
         if (cond["window"] is JsonNode wn && !title.Contains(wn.GetValue<string>(), StringComparison.OrdinalIgnoreCase)) return false;
@@ -1568,7 +1654,7 @@ internal static class Server
         if (cond["windowExists"] is JsonNode we)
         {
             string want = we.GetValue<string>();
-            var hit = DesktopOps.GetWindows(includeCloaked: false).FirstOrDefault(w => w.Title.Contains(want, StringComparison.OrdinalIgnoreCase));
+            var hit = (sample?.Windows ?? DesktopOps.GetWindows(includeCloaked: false)).FirstOrDefault(w => w.Title.Contains(want, StringComparison.OrdinalIgnoreCase));
             observed += hit != null ? $" windowExists(\"{want}\")=[{hit.Hwnd}] \"{hit.Title}\"" : $" windowExists(\"{want}\")=none";
             if (hit == null) return false;
         }
@@ -1576,7 +1662,7 @@ internal static class Server
         if (cond["windowGone"] is JsonNode wg)
         {
             string want = wg.GetValue<string>();
-            var hit = DesktopOps.GetWindows(includeCloaked: false).FirstOrDefault(w => w.Title.Contains(want, StringComparison.OrdinalIgnoreCase));
+            var hit = (sample?.Windows ?? DesktopOps.GetWindows(includeCloaked: false)).FirstOrDefault(w => w.Title.Contains(want, StringComparison.OrdinalIgnoreCase));
             observed += hit != null ? $" windowGone(\"{want}\") still open: [{hit.Hwnd}] \"{hit.Title}\"" : $" windowGone(\"{want}\")=yes";
             if (hit != null) return false;
         }
@@ -1599,7 +1685,7 @@ internal static class Server
         // "not": a nested condition that must NOT hold (e.g. {"not":{"pixel":[..]}}).
         if (cond["not"] is JsonObject neg)
         {
-            bool inner = ConditionMet(neg, out string negObs);
+            bool inner = ConditionMet(neg, out string negObs, sample);
             observed += $" not({negObs.Trim()})={(inner ? "held -> fail" : "ok")}";
             if (inner) return false;
         }
@@ -1625,6 +1711,136 @@ internal static class Server
     /// checkpoint step and to validate wait-for).</summary>
     private static readonly string[] ConditionKeys =
         { "process", "window", "uiaText", "pixel", "regionDominant", "windowExists", "windowGone", "text", "textRect", "textLang", "not" };
+
+    private sealed class ChoiceObservation
+    {
+        internal readonly (long, int, string, string) Foreground = DesktopOps.ForegroundInfo();
+        private List<DesktopOps.WinInfo>? _windows;
+        internal List<DesktopOps.WinInfo> Windows => _windows ??= DesktopOps.GetWindows(includeCloaked:false);
+    }
+
+    private static LocalChoice ParseChoice(JsonObject spec, bool acting)
+    {
+        try { return new LocalChoice(spec, acting); }
+        catch (ArgumentException e) { throw new AgentError("BAD_ARGUMENT", e.Message); }
+    }
+
+    private static void CheckChoiceTarget(long guard)
+    {
+        if (!_running || File.Exists(StopPath)) throw new InvalidOperationException("choice stopped");
+        EnsureUnlocked("choice");
+        if (guard != 0 && NativeMethods.GetForegroundWindow().ToInt64() != guard)
+            throw new AgentError("WINDOW_NOT_FOREGROUND", "choice target is no longer in front");
+    }
+
+    private static readonly SemaphoreSlim ProgramSlot = new(1, 1);
+
+    /// <summary>Check every key a program can send with the resolver its step will use at run time:
+    /// a hold goes through HoldKey (names, vk:, scan:), a key chord through the name resolver.</summary>
+    internal static void CheckProgramKeys(IEnumerable<JsonObject> actions)
+    {
+        try
+        {
+            foreach (var step in actions)
+            {
+                if (step["chord"] is JsonNode chord)
+                    foreach (var part in ((string)chord!).Split('+')) DesktopOps.ResolveKey(part);
+                if (step["key"] is JsonNode key) DesktopOps.ResolveKeyToken((string)key!);
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or FormatException or OverflowException)
+        {
+            throw new AgentError("BAD_ARGUMENT", ex.Message);
+        }
+    }
+
+    private static JsonObject RunProgram(JsonObject request)
+    {
+        if (request["program"] is not JsonObject graph)
+            throw new AgentError("BAD_ARGUMENT", "program requires a state graph");
+        LocalProgram program;
+        try { program = new LocalProgram(graph); }
+        catch (ArgumentException ex) { throw new AgentError("BAD_ARGUMENT", ex.Message); }
+        bool dry = OptBool(request, "dryRun", false);
+        long hwnd = request["hwnd"]?.GetValue<long>() ?? 0;
+        if (!dry && program.Acting && (hwnd <= 0 || string.IsNullOrWhiteSpace(Opt(request, "owner"))))
+            throw new AgentError("BAD_ARGUMENT", "acting programs require --hwnd and --owner");
+        CheckProgramKeys(program.Actions);
+        if (!ProgramSlot.Wait(0)) throw new AgentError("BAD_ARGUMENT", "another program is running");
+        try
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            NativeMethods.GetWindowThreadProcessId((IntPtr)hwnd, out uint pid);
+            void Guard()
+            {
+                CheckChoiceTarget(hwnd);
+                if (hwnd != 0 && (pid == 0 || NativeMethods.GetWindowThreadProcessId((IntPtr)hwnd, out uint now) == 0 || now != pid))
+                    throw new AgentError("WINDOW_MISMATCH", "program target process changed");
+                if (!dry && program.Acting) LeaseGate(request, "program");
+            }
+            ChoiceObservation? observation = null;
+            return program.Run(() => clock.ElapsedMilliseconds, Thread.Sleep, poll =>
+            {
+                DesktopGate.Wait();
+                try { Guard(); observation = new ChoiceObservation(); poll(); }
+                finally { DesktopGate.Release(); }
+            }, condition => ConditionMet(condition, out _, observation), step =>
+            {
+                Guard();
+                DispatchDesktop((string)step["do"]!, SubRequest(step));
+            }, dry);
+        }
+        finally { ProgramSlot.Release(); }
+    }
+
+    private static int SelectCase(LocalChoice choice, long guard, bool standalone, out long waited)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        int result = choice.Select(() =>
+        {
+            if (standalone) DesktopGate.Wait();
+            try
+            {
+                CheckChoiceTarget(guard);
+                var sample = new ChoiceObservation();
+                return choice.FirstMatch(condition => ConditionMet(condition, out _, sample));
+            }
+            finally { if (standalone) DesktopGate.Release(); }
+        }, () => clock.ElapsedMilliseconds, Thread.Sleep);
+        waited = clock.ElapsedMilliseconds;
+        if (result < 0)
+            throw new AgentError("WAIT_TIMEOUT", "no alternative held for the requested duration",
+                null, new JsonObject { ["waitedMs"] = waited });
+        return result;
+    }
+
+    private static JsonObject ReadEvents(JsonObject req, bool select)
+    {
+        void Check()
+        {
+            if (!_running || File.Exists(StopPath)) throw new InvalidOperationException("event wait stopped");
+            if (select) EnsureUnlocked("wait-for");
+        }
+        JsonObject result;
+        try { result = WatchOps.EventLog.Read(req, select, Check); }
+        catch (ArgumentException ex) { throw new AgentError("BAD_ARGUMENT", ex.Message); }
+        if (select && !result["met"]!.GetValue<bool>())
+            throw new AgentError("WAIT_TIMEOUT", "no matching event before timeout", null, result);
+        return result;
+    }
+
+    private static JsonObject WaitAny(JsonObject req, bool standalone)
+    {
+        if (req.ContainsKey("cond")) throw new AgentError("BAD_ARGUMENT", "choose either cond or any");
+        if (req["any"] is JsonArray alternatives && alternatives.Any(c => c is JsonObject o && o.ContainsKey("event")))
+        {
+            if (!standalone) throw new AgentError("BAD_ARGUMENT", "event alternatives require a standalone wait-for");
+            return ReadEvents(req, select:true);
+        }
+        if (req.ContainsKey("since")) throw new AgentError("BAD_ARGUMENT", "since requires event alternatives");
+        int matched = SelectCase(ParseChoice(req, false), 0, standalone, out long waited);
+        return new JsonObject { ["met"] = true, ["matched"] = matched, ["waitedMs"] = waited };
+    }
 
     private static bool WaitForCondition(JsonObject cond, int timeoutMs, out string observed)
     {
@@ -1662,6 +1878,8 @@ internal static class Server
     /// "regionChanged": [x, y, w, h, minFrac?].</summary>
     private static void EvaluateCheckpoint(JsonObject step, System.Drawing.Bitmap? baseline, int vx, int vy)
     {
+        if (step.ContainsKey("event") || step.ContainsKey("any"))
+            throw new AgentError("BAD_ARGUMENT", "event alternatives require standalone wait-for --any");
         var cond = new JsonObject();
         foreach (string k in ConditionKeys)
             if (step[k] != null) cond[k] = step[k]!.DeepClone();
@@ -1802,8 +2020,19 @@ internal static class Server
     /// Options on the sequence request: "dryRun" (trace geometry, press
     /// nothing), "guardHwnd" (abort if that window loses the foreground),
     /// "receipt" (default true: attach a cropped screenshot of the drawn area).</summary>
-    private static JsonObject RunSequence(JsonArray steps, bool dryRun, long guardHwnd, bool wantReceipt, bool inline)
+    private static JsonObject RunSequence(JsonArray steps, bool dryRun, long guardHwnd, bool wantReceipt, bool inline, JsonObject request)
     {
+        Dictionary<int, LocalChoice>? programs = null;
+        JsonArray? decisions = null;
+        for (int i = 0; i < steps.Count; i++)
+        {
+            if (steps[i] is not JsonObject obj || obj["do"]?.GetValue<string>() != "choose") continue;
+            var program = ParseChoice(obj, true);
+            if (!dryRun && program.NeedsTarget && (guardHwnd == 0 ||
+                request["hwnd"] is JsonNode bound && bound.GetValue<long>() != guardHwnd))
+                throw new AgentError("BAD_ARGUMENT", "input choices require one bound foreground hwnd");
+            (programs ??= new()).Add(i, program);
+        }
         var report = new JsonArray();
         var total = System.Diagnostics.Stopwatch.StartNew();
         int executed = 0;
@@ -1834,9 +2063,22 @@ internal static class Server
                 {
                     if (guardHwnd != 0 && NativeMethods.GetForegroundWindow().ToInt64() != guardHwnd)
                         throw new InvalidOperationException($"foreground stolen: bound hwnd {guardHwnd} is no longer in front; sequence aborted before step {i} ('{doAction}')");
+                    bool choosing = doAction == "choose";
+                    if (choosing)
+                    {
+                        var program = programs![i];
+                        int match = SelectCase(program, guardHwnd, false, out _);
+                        stepObj = program.Cases[match].Step!;
+                        doAction = stepObj["do"]!.GetValue<string>();
+                        (decisions ??= new()).Add(new JsonObject { ["i"] = i, ["matched"] = match });
+                    }
                     if (doAction is "sequence" or "step" or "stop-server" or "ping" or "status")
                         throw new InvalidOperationException($"action '{doAction}' is not allowed inside a sequence");
-                    if (doAction == "checkpoint")
+                    if (choosing && (dryRun || doAction == "noop"))
+                    {
+                        note = dryRun ? "choice preview only" : "no action requested";
+                    }
+                    else if (doAction == "checkpoint")
                     {
                         EvaluateCheckpoint(stepObj, baseline, vx, vy);
                         note = "checkpoint passed";
@@ -1854,6 +2096,13 @@ internal static class Server
                             int preTmo = stepObj["precondTimeoutMs"]?.GetValue<int>() ?? 3000;
                             if (!WaitForCondition(pre, preTmo, out string preObs))
                                 throw new SequenceStepError("PRECOND_FAILED", $"precondition not met within {preTmo}ms: {pre.ToJsonString()} (observed: {preObs})", CondRect(pre));
+                        }
+                        if (choosing)
+                        {
+                            LeaseGate(request, doAction);
+                            CheckChoiceTarget(guardHwnd);
+                            if (stepObj.ContainsKey("element") && UiaOps.CacheHwnd != guardHwnd)
+                                throw new AgentError("WINDOW_MISMATCH", "choice element belongs to another snapshot window");
                         }
                         DispatchDesktop(doAction, SubRequest(stepObj));
                         // v1.5 "settle": wait until the screen stops changing after the
@@ -1931,6 +2180,7 @@ internal static class Server
             ["totalMs"] = Math.Round(total.Elapsed.TotalMilliseconds, 2),
         };
         if (dryRun) result["dryRun"] = true;
+        if (decisions != null) result["choices"] = decisions;
         if (failedError != null)
         {
             result["failedAt"] = failedAt; result["error"] = failedError; result["code"] = failedCode;

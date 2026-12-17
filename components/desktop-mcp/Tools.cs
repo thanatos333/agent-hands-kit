@@ -201,6 +201,12 @@ internal sealed class Tools
     {
         var a = new JsonArray
         {
+            Tool("snapshot_delta", "Read UI changes as compact JSON. First call returns full data. Reuse session and revision. Invalidates numbered items, observe before acting.",
+                Props(("session", "string", "unique baseline name, 1..96 characters"), ("window", "string", "W-number or title, default foreground"),
+                    ("since", "integer", "previous revision"), ("wait_ms", "integer", "wait for change 1..30000"),
+                    ("reset", "boolean", "force full baseline without since or wait_ms"), ("max", "integer", "1..1000 elements, default 300")), "session"),
+            Tool("watch_events", "Read a bounded page of watch events. Pass next as since. With a positive wait and no cursor, wait for new events only.",
+                Props(("since", "integer", "nonnegative cursor"), ("limit", "integer", "1..100, default 20"), ("wait_ms", "integer", "0..30000"))),
             Tool("observe", "Look at the screen as text: the front window, other windows (W1, W2 ...), and numbered items [1], [2] ... (buttons, fields, text) that click/type_text accept. Call it first and whenever you are unsure what is on screen.",
                 Props(("window", "string", "optional: W-number or part of a title to observe another window (does not focus it)"),
                       ("ocr", "boolean", "optional: also read the window's text with OCR (automatic when the window has few controls)"))),
@@ -253,6 +259,8 @@ internal sealed class Tools
         {
             switch (name)
             {
+                case "snapshot_delta":
+                case "watch_events": content.Add(Text(ReadChanges(name, args))); break;
                 case "observe": content.Add(Text(Observe(Str(args, "window"), Bool(args, "ocr")))); break;
                 case "click": content.Add(Text(ClickTool(Int(args, "item") ?? throw new ToolError("item is required"), Bool(args, "double"), Bool(args, "right")))); break;
                 case "type_text": content.Add(Text(TypeTool(Str(args, "text") ?? throw new ToolError("text is required"), Int(args, "item"), args["clear"]?.GetValue<bool>(), Bool(args, "enter")))); break;
@@ -280,6 +288,42 @@ internal sealed class Tools
         var res = new JsonObject { ["content"] = content };
         if (isError) res["isError"] = true;
         return res;
+    }
+
+    private readonly string deltaPrefix = Guid.NewGuid().ToString("N");
+    private string ReadChanges(string name, JsonObject args)
+    {
+        bool ui = name == "snapshot_delta";
+        var request = new JsonObject { ["action"] = ui ? "snapshot" : "events" };
+        void Number(string arg, string key, long min, long max)
+        {
+            if (!args.ContainsKey(arg)) return;
+            if (args[arg] is not JsonValue v || !v.TryGetValue<long>(out long n) || n < min || n > max)
+                throw new ToolError($"{arg} must be {min}..{max}");
+            request[key] = n;
+        }
+        Number("since", "since", ui ? 1 : 0, long.MaxValue);
+        Number("wait_ms", ui ? "waitChangeMs" : "waitMs", ui ? 1 : 0, 30000);
+        if (ui)
+        {
+            var session = args["session"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(session) || session.Length > 96) throw new ToolError("invalid session");
+            request["deltaSession"] = deltaPrefix + session;
+            if (args["window"] != null) request["window"] = ResolveWindow(args["window"]!.GetValue<string>()).ToString();
+            if (args["reset"] != null) request["resetDelta"] = args["reset"]!.GetValue<bool>();
+            Number("max", "max", 1, 1000);
+            _items.Clear();
+        }
+        else
+        {
+            request["limit"] = 20;
+            Number("limit", "limit", 1, 100);
+        }
+        var result = _agent.Call(request);
+        if (ui ? (int?)result["v"] != 1 || result["revision"] == null : result["dropped"] == null)
+            throw new ToolError("desktop-agent does not support this protocol");
+        return result.ToJsonString(new System.Text.Json.JsonSerializerOptions
+            { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
     }
 
     private sealed class ToolError(string m) : Exception(m);
