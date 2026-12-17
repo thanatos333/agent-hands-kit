@@ -160,7 +160,9 @@ string Show((int dx, int dy)[] p) => string.Join(" ", p.Select(q => $"{q.dx},{q.
 }
 
 SnapshotDeltaTests.Run((name, ok) => Check(name, ok));
+LocalProgramTests.Run((name, ok) => Check(name, ok));
 LocalChoiceTests.Run((name, ok) => Check(name, ok));
+ReflexEventTests.Run((name, ok) => Check(name, ok));
 Console.WriteLine($"{passed} passed, {failed} failed");
 Console.WriteLine(failed == 0 ? "UNITTESTS_OK" : $"UNITTESTS_FAILED {failed}");
 return failed == 0 ? 0 : 1;

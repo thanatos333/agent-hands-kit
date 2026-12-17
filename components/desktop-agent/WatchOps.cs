@@ -938,6 +938,8 @@ internal static class WatchOps
     internal static readonly object WatchLock = new();
     private static readonly List<Watch> _watches = new();
     private static Thread? _watcher;
+    private static readonly bool Adaptive = Environment.GetEnvironmentVariable("AHK_WATCH_ADAPTIVE") == "1";
+    private static readonly ShadowPacing Pacing = new();
     private static volatile int _intervalMs = 15;
     private static readonly bool PeriodicWatch = Environment.GetEnvironmentVariable("AHK_WATCH_PERIODIC") == "1";
     private static readonly bool DxgiShadow = Environment.GetEnvironmentVariable("AHK_WATCH_DXGI_SHADOW") == "1";
@@ -1113,7 +1115,7 @@ internal static class WatchOps
                     ["fires"] = w.FireCount, ["maxScore"] = double.IsNaN(w.MaxScore) ? null : Math.Round(w.MaxScore, 4),
                     ["expiresInMs"] = w.Expires is DateTime e ? (int)(e - now).TotalMilliseconds : null,
                 }).ToArray()),
-                ["intervalMs"] = _intervalMs, ["ticks"] = _ticks,
+                ["adaptive"] = Adaptive, ["backoffMs"] = Pacing.ExtraMs, ["intervalMs"] = _intervalMs, ["ticks"] = _ticks,
                 ["dxgiShadow"] = UseDxgi(DxgiShadow, _watches),
                 ["autoColor"] = _watches.Count == 1 && !(DxgiAsync && EventMode(_watches))
                     ? _watches[0].ColorRoute?.Status() : null,
@@ -1197,11 +1199,14 @@ internal static class WatchOps
             {
                 while (_watches.Count == 0)
                 {
+                    Pacing.Update(_intervalMs, 0, false);
                     ShadowScreen.Dispose();
                     previousMs = 0;
                     Monitor.Wait(WatchLock);
                 }
-                delay = ShadowScreen.Delay(_intervalMs, previousMs, PeriodicWatch, EventMode(_watches));
+                bool paced = Adaptive && _watches.TrueForAll(w => w.Shadow);
+                if (!paced) Pacing.Update(_intervalMs, 0, false);
+                delay = ShadowScreen.Delay(_intervalMs, previousMs, PeriodicWatch, EventMode(_watches)) + Pacing.ExtraMs;
             }
             if (delay > 0) Thread.Sleep(delay);
             previousMs = 0;
@@ -1219,6 +1224,7 @@ internal static class WatchOps
             bool asyncRead = DxgiAsync && events && ws.Count == 1;
             if (dxgi) ShadowScreen.Begin(ws.All(w => w.Edge), events, asyncRead ? ws[0] : null);
             else ShadowScreen.Dispose();
+            long processing = dxgi && Adaptive ? System.Diagnostics.Stopwatch.GetTimestamp() : started;
             using var frame = dxgi ? shadowFrame : desktopFrame;
             var now = DateTime.Now;
             var scores = buffers.Scores;
@@ -1385,6 +1391,8 @@ internal static class WatchOps
             previousMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             lock (WatchLock)
             {
+                if (Adaptive) Pacing.Update(_intervalMs, System.Diagnostics.Stopwatch.GetElapsedTime(processing).TotalMilliseconds,
+                    ws.TrueForAll(w => w.Shadow) && _watches.TrueForAll(w => w.Shadow));
                 _ticks++; _tickMsSum += previousMs; _tickMsMax = Math.Max(_tickMsMax, previousMs);
                 foreach (var kv in scores) _lastScores[kv.Key] = kv.Value;
             }
@@ -1548,35 +1556,10 @@ internal static class WatchOps
     }
 
     // ================================================================ events
-    private static readonly object EvLock = new();
-    private static readonly List<JsonObject> _events = new();
-    private static long _evBase;   // seq of _events[0]
-    private const int MaxEvents = 5000;
-    internal static long NextSeq { get { lock (EvLock) return _evBase + _events.Count; } }
-
-    public static long AddEvent(JsonObject ev)
-    {
-        lock (EvLock)
-        {
-            long seq = _evBase + _events.Count;
-            ev["seq"] = seq;
-            ev["t"] = Math.Round(DateTimeOffset.Now.ToUnixTimeMilliseconds() / 1000.0, 3);
-            _events.Add(ev);
-            if (_events.Count > MaxEvents) { _events.RemoveRange(0, 1000); _evBase += 1000; }
-            return seq;
-        }
-    }
-
-    public static JsonNode Events(long since)
-    {
-        lock (EvLock)
-        {
-            long from = Math.Max(since, _evBase);
-            var arr = new JsonArray();
-            for (long s = from; s < _evBase + _events.Count; s++) arr.Add(_events[(int)(s - _evBase)].DeepClone());
-            return new JsonObject { ["events"] = arr, ["next"] = _evBase + _events.Count, ["dropped"] = since < _evBase ? _evBase - since : 0 };
-        }
-    }
+    internal static readonly ReflexEvents EventLog = new();
+    internal static long NextSeq => EventLog.Next;
+    public static long AddEvent(JsonObject ev) => EventLog.Publish(ev);
+    public static JsonNode Events(long since) => EventLog.Read(new JsonObject { ["since"] = since }, false);
 
     // ================================================================ helpers
     internal static int[]? IntArr(JsonNode? n, int len)

@@ -96,7 +96,7 @@ task needs. The tables below are generated from the same data (`check-docs.ps1` 
 | `snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff] [--delta SESSION [--since REV] [--wait-change MS]] [--baseline SESSION]` | UIA controls with clickable IDs. Use --delta for session changes or --baseline to reset. |  | 1.0 |
 | `pixel x y` | color of one screen point |  | 1.0 |
 | `histogram [--rect x,y,w,h \| --window w] [--top n]` | dominant colors of a region (state check, key color for a detector) |  | 1.4 |
-| `find-image --file t.png [--region r \| --window w] [--threshold 0.85]` | locate an element by its picture (one-off; for repeated fast checks use a detector) |  | 1.0 |
+| `find-image --file t.png [--region r \| --window w] [--threshold 0.85] [--scales 1,1.25,1.5]` | locate an element by its picture (one-off; for repeated fast checks use a detector) |  | 1.0 |
 | `find-text <text> [--region r \| --window w] [--lang ja-JP]` | locate visible text by OCR |  | 1.0 |
 | `wait-stable [--rect r \| --window w] [--stable ms] [--timeout ms]` | wait until a region stops changing (instead of sleeps) |  | 1.4 |
 | `wait-for --window-exists t \| --window-gone t \| --fg-title t \| --text t \| --pixel x,y,#RRGGBB \| --any json [--stable-ms n] [--timeout ms]` | wait for a condition or the first matching alternative |  | 1.5 |
@@ -110,6 +110,7 @@ task needs. The tables below are generated from the same data (`check-docs.ps1` 
 | `move x y \| move dx dy --rel [--steps n] [--interval-ms ms]` | move the cursor to a screen point; --rel sends a raw relative delta (game camera look, works with a hidden cursor); --steps n (1.7.1) splits it into n parts sent --interval-ms apart (default 10; n<=1000, total<=10 s) for smooth, even turns | lease hwnd | 1.0 |
 | `raw '<json events>' \| raw --file f.json` | low-level SendInput events when no command fits, e.g. holding a mouse button: {"kind":"mouse","flags":f,"dx":n,"dy":n,"data":n} with MOUSEEVENTF bits (1 move relative, 2/4 left down/up, 8/16 right down/up, 0x800 wheel by data, 0x8000 absolute: pixel "x"/"y" are converted); {"kind":"key","vk":n\|"scan":n,"flags":n,"down":true\|false} | lease hwnd | 1.0 |
 | `mouse-stream dx dy [--step n] [--interval-ms ms] [--button none\|left\|right\|middle] [--pre-ms ms] [--post-ms ms] [--no-coalesce]` | 1.7.2: press a button (optional), stream relative mouse deltas of at most --step counts (default 4) every --interval-ms (default 8), release the button, all in one action (sequence/step can use it as {"do":"mouse-stream","dx":n,"dy":n,...}); for apps that read the mouse's movement itself (raw input / DirectInput, e.g. an orbit camera dragged with a held button) where move/drag do nothing. --pre-ms/--post-ms (default 50) hold the button before/after the motion; <=5000 events, <=15 s | lease hwnd | 1.7.2 |
+| `program --file graph.json [--dry-run] [--hwnd n --owner name]` | bounded state machine with guarded inputs and timeout recovery | lease hwnd | 1.8 |
 | `sequence <json> \| sequence --file f [--dry-run] [--quiet] [--inline]` | timed steps with checks and local choose branches | lease hwnd | 1.0 |
 | `step ['<json steps>' \| --file f] [--client w \| --window w \| --rect x,y,w,h] [--settle-ms n \| --stable ms --timeout ms \| --no-settle] [--scale s] [--image-out p]` | act, settle, capture in ONE request: the low-latency loop for remote/game control (inline JPEG) | lease hwnd | 1.7.1 |
 | `plan '<json steps>' [--cancel]` | asynchronous timed keys (returns at once); a newer plan or a firing watch supersedes it | lease hwnd | 1.6 |
@@ -117,7 +118,7 @@ task needs. The tables below are generated from the same data (`check-docs.ps1` 
 | `release-all [--clear-watches]` | release every key a plan holds (and disarm watches) | lease | 1.6 |
 | `watch '<json array>' \| watch --file f [--add] [--interval ms] \| watch clear` | react in milliseconds when a detector fires: press keys, shadow-trial a detector, check an expected outcome ("expect":{"det":d,"withinMs":2000,"minScore":0.5 if d is not calibrated yet}); "edge":true fires once per appearance (default for shadow) | lease | 1.6 |
 | `watch-status` | armed watches, best score so far, tick cost |  | 1.6 |
-| `events [--since n]` | what watches did: fire, outcome, watch-expired, frames, anchor-lost, plan-aborted |  | 1.6 |
+| `events [--since n] [--limit n] [--wait-ms n]` | read a page of watch events or wait for new ones |  | 1.6 |
 | `detector add <id> --meaning "..." [--not-meaning "..."] [--anchor process] --rect x,y,w,h [--recipe r] [--kind template\|color] [--template-rect r] [--key-color #RRGGBB] [--color #RRGGBB]` | define a screen test (rect client-relative with --anchor) |  | 1.6 |
 | `detector sample <id> pos\|neg [--file png --origin x,y] [--undo]` | store a labelled sample (live capture by default); --undo moves the newest one aside |  | 1.6 |
 | `detector calibrate <id> [--min-margin m] [--min-samples n]` | set the threshold; checks the margin and a held-out third of the samples |  | 1.6 |
@@ -841,6 +842,33 @@ Measured on the author's PC (2026-12-03, 2560×1440, test instance on its own po
 Detectors live in `<baseDir>\detectors\` (`detectors.json`, one folder per detector with its template and samples), so
 they survive restarts. Screen capture is GDI (`CopyFromScreen`), as for screenshots; keep detector rects small.
 Watches and plans do not take the desktop lock that `sequence` holds: do not run a long `sequence` while reflexes are armed.
+
+### Waiting for watch events
+
+Use the `nextEvent` cursor from `watch-status` before the action you want
+to observe. Pass it as `--since` to include notifications already queued.
+Each response supplies the next unread cursor. Readers are independent.
+
+```powershell
+desktop-agent events --since 42 --limit 10 --wait-ms 3000 --compact
+desktop-agent wait-for --any '[{"event":{"type":"track-found","id":"marker"}},{"event":{"type":"track-lost","id":"marker"}}]' --since 42 --timeout 3000 --compact
+```
+
+- `events` accepts `limit` (1–5000) and `waitMs` (0–60000). An empty wait
+  returns `timedOut:true`. Without a cursor a positive wait starts at the
+  current tail. A plain read still starts at the oldest available event.
+- An event-only `wait-for` returns the earliest matching `event`, zero-based
+  `matched` case, `next`, `dropped` and `waitedMs`. Use a mandatory `type`
+  and optional exact fields such as `id`, `det`, `objectId`, `state`, `result`
+  or `of` (fire sequence). Earlier cases win ties on one event. By default
+  it waits for future events. `--timeout 0` checks only queued events.
+  On `WAIT_TIMEOUT`, resume from `detail.next`.
+- A nonzero `dropped` means history was lost. Recheck the current state.
+  A fire may be blocked or shadow-only. Inspect the returned fields and
+  use a confirmed outcome to verify success.
+- Event waits use notifications, with no screen capture by the waiter.
+  They are standalone reads. Event cases cannot be mixed with sampled
+  conditions, stability windows or input branches.
 
 ### Local alternatives
 

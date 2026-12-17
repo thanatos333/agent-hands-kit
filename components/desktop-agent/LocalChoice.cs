@@ -39,20 +39,20 @@ internal sealed class LocalChoice
         }
     }
 
-    private static void Keys(JsonObject obj, params string[] keys)
+    internal static void Keys(JsonObject obj, params string[] keys)
     {
         foreach (var pair in obj)
             if (!keys.Contains(pair.Key)) throw new ArgumentException($"unknown choice field '{pair.Key}'");
     }
 
-    private static int Number(JsonObject obj, string key, int fallback, int max)
+    internal static int Number(JsonObject obj, string key, int fallback, int max)
     {
         if (!obj.ContainsKey(key)) return fallback;
         if (obj[key] is JsonValue v && v.TryGetValue<int>(out var n) && n >= 0 && n <= max) return n;
         throw new ArgumentException($"{key} must be 0..{max}");
     }
 
-    private static string Text(JsonNode? node)
+    internal static string Text(JsonNode? node)
     {
         if (node is JsonValue v && v.TryGetValue<string>(out var s) && !string.IsNullOrWhiteSpace(s)) return s;
         throw new ArgumentException("expected nonblank text");
@@ -92,7 +92,7 @@ internal sealed class LocalChoice
 
     // The legacy evaluator ignores unknown or malformed keys. A branch must
     // reject those even inside negation or an otherwise unreachable arm.
-    private static void ValidateCondition(JsonObject cond, int depth)
+    internal static void ValidateCondition(JsonObject cond, int depth)
     {
         if (depth > 8 || cond.Count == 0) throw new ArgumentException("empty or deeply nested choice condition");
         foreach (var (key, node) in cond)
@@ -135,7 +135,7 @@ internal sealed class LocalChoice
         return -1;
     }
 
-    internal int Select(Func<int> poll, Func<long> elapsed, Action<int> sleep)
+    internal int Select(Func<int> poll, Func<long> elapsed, Action<int> sleep, int pollMs = 100)
     {
         int last = -1;
         long since = 0;
@@ -147,7 +147,7 @@ internal sealed class LocalChoice
             if (found != last) { last = found; since = now; }
             if (found >= 0 && now - since >= _stable) return found;
             if (now >= _timeout) return -1;
-            long delay = Math.Min(100, _timeout-now);
+            long delay = Math.Min(pollMs, _timeout-now);
             if (found >= 0) delay = Math.Min(delay, _stable-(now-since));
             sleep((int)delay);
         }

@@ -741,21 +741,19 @@ internal static class DesktopOps
 
     public sealed record TemplateMatch(int X, int Y, int W, int H, double Score);
 
-    private static float[] ToGray(Bitmap bmp)
+    private static unsafe float[] ToGray(Bitmap bmp)
     {
         int w = bmp.Width, h = bmp.Height;
         var gray = new float[w * h];
         var data = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
         try
         {
-            var buf = new byte[data.Stride * h];
-            System.Runtime.InteropServices.Marshal.Copy(data.Scan0, buf, 0, buf.Length);
             for (int y = 0; y < h; y++)
             {
-                int rowOff = y * data.Stride;
+                var buf = (byte*)data.Scan0 + y * data.Stride;
                 for (int x = 0; x < w; x++)
                 {
-                    int i = rowOff + x * 4;
+                    int i = x * 4;
                     gray[y * w + x] = 0.114f * buf[i] + 0.587f * buf[i + 1] + 0.299f * buf[i + 2];
                 }
             }
@@ -766,15 +764,45 @@ internal static class DesktopOps
 
     /// <summary>Find a template image inside a screen region (grayscale SAD,
     /// coarse-to-fine). Score is 1 - mean abs difference / 255.</summary>
-    public static TemplateMatch? FindTemplate(Bitmap template, int rx, int ry, int rw, int rh, double threshold)
+    public static TemplateMatch? FindTemplate(Bitmap template, int rx, int ry, int rw, int rh, double threshold,
+        double[]? scales = null)
     {
         using var region = CaptureBitmap(rx, ry, rw, rh);
+        return MatchRegion(template, region, rx, ry, threshold, scales);
+    }
+
+    internal static TemplateMatch? MatchRegion(Bitmap template, Bitmap region, int rx, int ry,
+        double threshold, double[]? scales)
+    {
+        if (scales != null && (scales.Length is < 1 or > 8 ||
+            scales.Any(v => !double.IsFinite(v) || v < 0.25 || v > 4)))
+            throw new AgentError("BAD_ARGUMENT", "scales requires 1..8 multipliers from 0.25 to 4");
         var rg = ToGray(region);
-        var tg = ToGray(template);
+        if (scales == null) return MatchGray(template, rg, rx, ry, region.Width, region.Height, threshold);
+        var sizes = new HashSet<(int, int)>();
+        TemplateMatch? best = null;
+        foreach (double factor in scales)
+        {
+            int w = Math.Max(1, (int)Math.Round(template.Width * factor));
+            int h = Math.Max(1, (int)Math.Round(template.Height * factor));
+            if (w > region.Width || h > region.Height || !sizes.Add((w, h))) continue;
+            if ((long)w * h > 1024 * 1024)
+                throw new AgentError("BAD_ARGUMENT", "scaled template exceeds 1 megapixel");
+            using var scaled = w == template.Width && h == template.Height ? null : new Bitmap(template, w, h);
+            var hit = MatchGray(scaled ?? template, rg, rx, ry, region.Width, region.Height, threshold);
+            if (hit != null && (best == null || hit.Score > best.Score)) best = hit;
+            if (best?.Score == 1) break;
+        }
+        return best;
+    }
+
+    private static TemplateMatch? MatchGray(Bitmap template, float[] rg, int rx, int ry, int rw, int rh, double threshold)
+    {
         int tw = template.Width, th = template.Height;
         if (tw > rw || th > rh) return null;
+        var tg = ToGray(template);
 
-        double SadAt(int ox, int oy, int step)
+        double SadAt(int ox, int oy, int step, double cutoff = double.MaxValue)
         {
             double sad = 0; long n = 0;
             for (int y = 0; y < th; y += step)
@@ -783,6 +811,7 @@ internal static class DesktopOps
                 for (int x = 0; x < tw; x += step)
                 {
                     sad += Math.Abs(rg[rRow + ox + x] - tg[tRow + x]);
+                    if (sad >= cutoff) return double.MaxValue;
                     n++;
                 }
             }
@@ -805,7 +834,7 @@ internal static class DesktopOps
         for (int oy = y0; oy <= y1; oy++)
             for (int ox = x0; ox <= x1; ox++)
             {
-                double s = SadAt(ox, oy, 1);
+                double s = SadAt(ox, oy, 1, best * tw * th);
                 if (s < best) { best = s; bx = ox; by = oy; }
             }
         double score = 1.0 - best / 255.0;

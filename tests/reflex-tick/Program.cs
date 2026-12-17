@@ -283,6 +283,43 @@ using (var marker = new Bitmap(128, 16))
 }
 PlanTests.Run();
 WatchBufferTests.Run(false);
+{
+    var pace = new ShadowPacing();
+    for (int i = 0; i < 3; i++) Check(pace.Update(4, 10, true) == 0, "ignore short spikes");
+    Check(pace.Update(4, 10, true) == 2, "sustained pressure");
+    for (int i = 0; i < 100; i++) pace.Update(4, 50, true);
+    Check(pace.ExtraMs == 8, "bounded backoff");
+    for (int i = 0; i < 16; i++) pace.Update(4, 1, true);
+    Check(pace.ExtraMs == 7, "gradual recovery");
+    Check(pace.Update(4, 10, false) == 0, "acting watch resets backoff");
+}
+{
+    using var tplBmp = new Bitmap(8, 8);
+    using (var g = Graphics.FromImage(tplBmp))
+    {
+        g.Clear(Color.Lime);
+        g.FillRectangle(Brushes.Red, 0, 0, 4, 5);
+    }
+    using var scaled = new Bitmap(tplBmp, 12, 12);
+    using var region = new Bitmap(36, 24);
+    // A screen capture is opaque: record the resized pixels as solid colors instead of
+    // alpha-blending their semi-transparent resampling edges onto the background.
+    using (var g = Graphics.FromImage(region)) g.Clear(Color.Black);
+    for (int y = 0; y < scaled.Height; y++)
+        for (int x = 0; x < scaled.Width; x++)
+        {
+            var c = scaled.GetPixel(x, y);
+            region.SetPixel(8 + x, 4 + y, Color.FromArgb(255, c.R, c.G, c.B));
+        }
+    var hit = DesktopOps.MatchRegion(tplBmp, region, -100, 30, 0.99, [1, 1.5, 2]);
+    Check(hit is { X: -92, Y: 34, W: 12, H: 12 }, "single frame scale search and virtual origin");
+    Check(DesktopOps.MatchRegion(tplBmp, region, 0, 0, 0.99, null) == null, "original size only by default");
+    Check(DesktopOps.MatchRegion(tplBmp, region, 0, 0, 0.99, [4]) == null, "skip oversized templates");
+    bool invalid = false;
+    try { DesktopOps.MatchRegion(tplBmp, region, 0, 0, 0.99, [1, double.NaN]); }
+    catch (AgentError) { invalid = true; }
+    Check(invalid, "validate all scales");
+}
 TrackTests.Run();
 FollowTests.Run();
 ReadbackTests.Run();

@@ -328,6 +328,9 @@ internal static class Program
                 req["action"] = "find-image";
                 string tplPath = p.Flag("file") ?? throw new InvalidOperationException("find-image needs --file <template.png>");
                 req["templateBase64"] = Convert.ToBase64String(File.ReadAllBytes(tplPath));
+                if (p.Flag("scales") is string factors)
+                    req["scales"] = JsonSerializer.SerializeToNode(factors.Split(',').Select(x =>
+                        double.Parse(x, System.Globalization.CultureInfo.InvariantCulture)).ToArray());
                 if (p.Flag("region") is string fr)
                 {
                     var parts = fr.Split(',').Select(int.Parse).ToArray();
@@ -632,7 +635,11 @@ internal static class Program
             case "watch-status": req["action"] = "watch-status"; break;
             case "events":
                 req["action"] = "events";
+                if (p.Switch("since") || p.Switch("wait-ms") || p.Switch("limit"))
+                    throw new AgentError("BAD_ARGUMENT", "--since, --wait-ms and --limit need values");
                 if (p.Flag("since") is string es) req["since"] = long.Parse(es);
+                if (p.Flag("wait-ms") is string duration) req["waitMs"] = int.Parse(duration);
+                if (p.Flag("limit") is string pageSize) req["limit"] = int.Parse(pageSize);
                 break;
             case "guarded-plan":
             case "plan":
@@ -649,6 +656,12 @@ internal static class Program
             case "release-all":
                 req["action"] = "release-all";
                 if (p.Switch("clear-watches")) req["clearWatches"] = true;
+                break;
+            case "program":
+                if (p.Flag("dry-run") != null) throw new InvalidOperationException("use --dry-run without a value");
+                req["action"] = "program";
+                req["program"] = JsonNode.Parse(p.Flag("file") is string graphFile ? File.ReadAllText(graphFile) : p.Rest(0));
+                if (p.Switch("dry-run")) req["dryRun"] = true;
                 break;
             case "sequence":
             {
@@ -718,6 +731,9 @@ internal static class Program
                     cond["pixel"] = arr;
                 }
                 if (p.Switch("not")) cond = new JsonObject { ["not"] = cond };
+                if (p.Switch("since") || (p.Flag("since") != null && p.Flag("any") == null))
+                    throw new AgentError("BAD_ARGUMENT", "use --since N with event alternatives");
+                if (p.Flag("since") is string cursor) req["since"] = long.Parse(cursor);
                 if (p.Switch("any") || p.Switch("stable-ms"))
                     throw new AgentError("BAD_ARGUMENT", "--any and --stable-ms require values");
                 if (p.Flag("any") is string alternatives)
@@ -840,7 +856,7 @@ internal static class Program
           pixel x y                                      color of one screen point (#RRGGBB)
           histogram [--rect x,y,w,h | --window w] [--top n]
                      dominant colors of a region (cheap fill/state verification)
-          find-image --file <template.png> [--region x,y,w,h | --window w] [--threshold 0.85]
+          find-image --file <template.png> [--region x,y,w,h | --window w] [--threshold 0.85] [--scales 1,1.25,1.5]
                      locate a UI element by its picture (for apps with shallow UIA)
           find-text <text> [--region x,y,w,h | --window w] [--lang ja-JP]
                      locate visible text via Windows OCR
@@ -854,6 +870,8 @@ internal static class Program
           wait-for <condition> [--timeout ms] [--not] [--no-fail-shot]
           wait-for --any '[{"windowExists":"Save"},{"windowExists":"Error"}]' [--stable-ms n] [--timeout ms]
                      Returns the first matching zero-based index in matched.
+          wait-for --any '[{"event":{"type":"track-lost","id":"marker"}}]' [--since n] [--timeout ms]
+                     Wait for an event without polling the screen. Use next as the next cursor.
                      wait until it holds (v1.5). condition flags (combine = all must hold):
                      --window-exists t | --window-gone t | --fg-title t | --process p |
                      --uia-text t | --text t [--rect x,y,w,h] [--lang ja] |
@@ -913,6 +931,7 @@ internal static class Program
           hold <key> <ms>                                precise key hold (server-side timer)
           raw <json events> | raw --file f.json          raw SendInput events;
                      mouse events accept pixel "x"/"y" as well as normalized "dx"/"dy"
+          program --file graph.json [--dry-run] [--hwnd n --owner name]
           sequence <json steps> | sequence --file f.json [--dry-run] [--no-receipt] [--inline]
                      A choose step executes only the first matching case. Bind input with --hwnd.
                      timed batch executed server-side;
@@ -960,7 +979,7 @@ internal static class Program
                      notify-only trial; "expect":{"det":id2,"withinMs":2000} turns each
                      fire into an outcome event (confirmed / unconfirmed).
           watch-status                                   armed watches, tick cost, last scores
-          events [--since n]                             fires, blocked fires, frames, aborts
+          events [--since n] [--limit n] [--wait-ms n]    read a page, optionally waiting for new events
           plan '<json steps>' [--cancel]                 asynchronous timed keys (returns at once);
                      a newer plan or a firing watch supersedes it
           guarded-plan '<json steps>' --hwnd n [--takeover-px 12]  release on cursor movement or guard failure

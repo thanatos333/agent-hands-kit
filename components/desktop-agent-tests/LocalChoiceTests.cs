@@ -38,6 +38,7 @@ internal static class LocalChoiceTests
         check("choice observation failure aborts", aborted);
         foreach (var invalid in new[] {
             """{}""", """{"windwo":"X"}""", """{"not":{"wrong":1}}""", """{"window":""}""",
+            """{"event":{"type":"fire"}}""",
             """{"pixel":[1,2]}""", """{"pixel":[1,2,"#GGGGGG"]}""", """{"pixel":[1,2,"ff1234",256]}""",
             """{"textRect":[1,2,3,4]}""", """{"regionDominant":[1,2,3,4,"ff0000",0,1.1]}"""
         })

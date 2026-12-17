@@ -82,6 +82,18 @@ internal static class TrackTests
         Check(events.Count == 3 && events[0]!["type"]!.GetValue<string>() == "track-found"
             && events[1]!["type"]!.GetValue<string>() == "track-lost"
             && events[2]!["id"]!.GetValue<string>() == "follow", "transition events only");
+        var request = System.Text.Json.Nodes.JsonNode.Parse("""
+            {"timeoutMs":0,"any":[{"event":{"type":"track-lost","id":"follow"}},
+                                 {"event":{"type":"track-found","id":"follow"}}]}
+            """)!.AsObject();
+        request["since"] = since;
+        foreach (var winner in new[] { 1, 0, 1 })
+        {
+            var notification = WatchOps.EventLog.Read(request, true);
+            Check((int?)notification["matched"] == winner, "watch event choice in publication order");
+            request["since"] = (long)notification["next"]!;
+        }
+        Check((bool?)WatchOps.EventLog.Read(request, true)["met"] == false, "watch event cursor drains once");
 
         var rng = new Random(107);
         for (int i = 0; i < 30; i++)
