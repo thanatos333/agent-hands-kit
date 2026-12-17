@@ -161,23 +161,29 @@ internal static class ReviewFixTests
             bool threw = false;
             try { FrameProbe.Tally(DxgiCapture.AcquireKind.Frame, ref to, ref po, ref pr); } catch (InvalidOperationException) { threw = true; }
             Check(threw, "a false Acquire with kind Frame is an error");
-            // the native layer: true <=> Frame, false => Timeout/PointerOnly/Protected (live desktop, 300 ms)
-            using var dx = new DxgiCapture();
-            var seen = new HashSet<DxgiCapture.AcquireKind>();
-            var clock = Stopwatch.StartNew();
-            while (clock.ElapsedMilliseconds < 300)
+            // the native layer: true <=> Frame, false => Timeout/PointerOnly/Protected (live desktop, 300 ms).
+            // ahk_dxgi.dll is built locally (dxgi\build.cmd), not by CI: without it only the tally is checked.
+            if (!System.IO.File.Exists(System.IO.Path.Combine(AppContext.BaseDirectory, "ahk_dxgi.dll")))
+                Console.WriteLine("REVIEW_FIX_ACQUIRE_KINDS skipped (no ahk_dxgi.dll)");
+            else
             {
-                try
+                using var dx = new DxgiCapture();
+                var seen = new HashSet<DxgiCapture.AcquireKind>();
+                var clock = Stopwatch.StartNew();
+                while (clock.ElapsedMilliseconds < 300)
                 {
-                    bool got = dx.Acquire(5);
-                    var kind = dx.LastAcquire();
-                    seen.Add(kind);
-                    Check(got == (kind == DxgiCapture.AcquireKind.Frame), $"Acquire {got} with kind {kind}");
-                    Check(kind is >= DxgiCapture.AcquireKind.Frame and <= DxgiCapture.AcquireKind.Protected, "kind range " + kind);
+                    try
+                    {
+                        bool got = dx.Acquire(5);
+                        var kind = dx.LastAcquire();
+                        seen.Add(kind);
+                        Check(got == (kind == DxgiCapture.AcquireKind.Frame), $"Acquire {got} with kind {kind}");
+                        Check(kind is >= DxgiCapture.AcquireKind.Frame and <= DxgiCapture.AcquireKind.Protected, "kind range " + kind);
+                    }
+                    finally { dx.Release(); }
                 }
-                finally { dx.Release(); }
+                Console.WriteLine("REVIEW_FIX_ACQUIRE_KINDS " + string.Join(",", seen));
             }
-            Console.WriteLine("REVIEW_FIX_ACQUIRE_KINDS " + string.Join(",", seen));
         }
 
         Console.WriteLine("REVIEW_FIX_WATCH_OK");
