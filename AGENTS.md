@@ -144,41 +144,225 @@ Start with `desktop-agent capabilities --task "<what you want to react to>"`; it
    if it never fired (with the best score it saw). Success is the app's own state (a second detector, a log), never
    your assumption. If fires do not succeed, open the saved frames before changing anything.
 
-### 3c. Spend your turns on decisions, not on watching (v1.8)
+### 3c. The full toolbox: every feature, and when to use it
 
-Sections 3a-3b cover the mechanics. This section is about economy: a model that only takes screenshots
-and sends one action per round trip spends most of its turns on work the server can do continuously.
-Three habits fix that.
+The sections above teach the basic flow and the reflex flow. This section is the complete map, so a
+feature you do not know about is never the reason a task went slowly. Two meta-rules first:
 
-- **Batch with `step`.** Over HTTP/MCP, send a whole sequence in one `step` call: the server runs the
-  actions, waits for the screen to settle, and returns one inline screenshot. Waiting is not an action:
-  put `delay` on the following step (a key hold is a `keydown` whose `keyup` carries the delay).
-  Keys go as `{"do":"key","chord":"ctrl+l"}`.
-- **Read state as deltas.** The first `snapshot` in a delta session returns the full UI tree; later calls
-  return only what changed since the revision you pass. On a real desktop app this cut the payload from
-  16,731 to 1,047 bytes (about 94%). Take a full snapshot again only when you have lost the revision.
-  (The macOS agent refuses delta parameters with an explicit `NOT_SUPPORTED_ON_MACOS` error instead of
-  silently ignoring them.)
-- **Delegate continuous work to the server.**
-  - A target that moves (a game camera subject, a moving control): arm `follow` on its detector instead
-    of correcting the aim from a screenshot every turn. Follow tracks with prediction (median error
-    about 1 px in the kit's own measurements) while you think. A shadow watch never sends input;
-    registering the watch as non-shadow is the switch that lets follow and programs move the mouse.
-  - A fixed reaction ("when X appears, press Y"): a watch with `then`, or a local program, fires inside
-    the server without spending one of your turns.
-  - Waiting for a change: a watch event, not a screenshot polling loop.
-- **Match the mouse to the app.** Apps read the mouse in one of two ways, and the wrong tool silently
-  does nothing. Cursor-position apps (most game cameras, e.g. Genshin) read where the cursor is: use
-  `{"do":"move","relative":true,"x":...,"y":...}` - `dx`/`dy` keys are ignored. Split large moves into steps
-  of 300 or less (games damp large single moves) and verify the heading after moving; sensitivity is
-  not constant. Raw-delta apps (e.g. Cold Waters' external camera) read the movement amounts
-  themselves: coordinate moves, relative moves and drags do nothing there; use
-  `{"do":"mouse-stream", ...}`, which streams small relative deltas with a button held. Run a small test
-  first to learn which type the app is.
-- **Anti-patterns.** Polling screenshots to detect change; one round trip per click; steering a follow
-  target by hand every turn; estimating coordinates from a downscaled screenshot for a consequential
-  click (use `snapshot` elements or visual grounding); declaring success from the same screen you
-  acted on, without a fresh look.
+- **You can always ask the kit itself.** `capabilities` lists every command with usage and gates;
+  `capabilities --task "<words>"` narrows it to a task, `--command <name>` gives one command,
+  `--code <CODE>` explains an error. Every error and detector response carries a literal `next`
+  command. Follow it before improvising.
+- **Spend turns on decisions, not on watching.** Batch with `step`/`sequence`, read state as
+  deltas, delegate continuous work (watch, follow, program) to the server. The anti-patterns are
+  at the end of this section.
+
+#### Observing (cheap first, pixels last)
+
+- `status` / `idle`: server version, elevation, lock state; seconds since the user's last input
+  (is a human on this PC right now?).
+- `monitors`: layout, DPI, scaling. Coordinates are physical pixels of the virtual screen; never
+  carry coordinates from another PC.
+- `windows [--process p] [--title t]`: hwnd, window rect and client rect per window. Open menus
+  appear as separate top-level windows.
+- `look`: one text-first call — front window, other windows, the focused element, named controls
+  with the ids `click` accepts, and with `--ocr` the OCR lines with positions. When UIA sees no
+  named control (custom-drawn UIs, painting apps, games), it says so: switch to pixels.
+- `snapshot`: the UIA tree with clickable element ids. `--diff` compares with the previous call;
+  a `--delta SESSION` returns only what changed since `--since REV` (a real app tree went from
+  16,731 to 1,047 bytes, about 94% less), and `--wait-change MS` waits for the next change instead
+  of polling. `--baseline SESSION` resets. Prefer element ids over coordinates whenever they exist.
+- `pixel x y` / `histogram`: one point's color as numbers (about 5 ms), or a region's dominant
+  colors and area ratios. Verify an eyedropper result, a fill, a status lamp — without an image.
+- `find-image --file t.png [--scales ...]`: template matching for elements UIA cannot see.
+  One-off searches only; for repeated fast checks build a detector instead.
+- `find-text <text> [--lang ja-JP]`: built-in OCR. Small regions are enlarged automatically.
+- `screenshot`: pixels, scoped by `--window`, `--client <process>`, `--rect` or `--element`.
+  `--format jpg --scale 0.5` keeps it cheap; `--inline` returns Base64 in the response;
+  `--changed` returns only the box that changed since your last `--changed` shot of that scope
+  (no change, no image). Capture the client area (`--client`) when you will use its pixels as
+  detector/anchor coordinates.
+
+#### Pointing and clicking
+
+- `click`: by element id (uses the Invoke/Toggle pattern first), by `--xy x,y`, by
+  `--anchor <window> --rel dx,dy` (relative to the window; negative counts from the right/bottom
+  edge — stays on target when panels move), or by `--ixy x,y --img WxH` (coordinates read off a
+  downscaled screenshot; the server converts). `--button` and `--count` cover right/middle and
+  double clicks.
+- `move x y` / `move dx dy --rel`: absolute, or a raw relative delta (game camera look, works
+  with a hidden cursor). `--steps n --interval-ms ms` splits a relative move into n parts for
+  smooth, even turns; games damp large single moves, so split at about 300 counts and verify the
+  heading afterwards — sensitivity is not constant.
+- `drag x1 y1 x2 y2 [ms]`, `mousepath` (timed interpolated move), `scroll dx dy [x y]`: in a
+  `step`, scroll needs its `x`/`y` or it is silently ignored.
+- `mouse-stream dx dy [--button left|right|middle] [--step n] [--interval-ms ms]`: for apps that
+  read the mouse's movement itself (raw input / DirectInput — an orbit camera dragged with a held
+  button, Cold Waters' external camera). It holds the button, streams deltas of at most `--step`
+  counts, then releases, in one action. Coordinate moves, relative moves and drags do nothing in
+  such apps. **Apps come in these two types — cursor-position and raw-delta. Run a small test to
+  learn which type the app is before driving it.**
+- `raw '<json events>'`: single SendInput events (any VK/scan code, any MOUSEEVENTF bit, pixel
+  `x`/`y` accepted). The escape hatch: hold a mouse button for a charged attack
+  (LEFTDOWN, wait, LEFTUP), send a key the chord syntax cannot name, and similar.
+
+#### Keys and text
+
+- `key <chord>`: `ctrl+s`, `alt+f4`, also `vk:0x73` and `scan:0x3B`. In a step the form is
+  `{"do":"key","chord":"ctrl+l"}`.
+- `keydown` / `keyup` / `hold <key> <ms>`: separate press and release, or an exact timed hold.
+  In a step, a hold is a `keydown` whose `keyup` carries the `delay`; there is no `wait` action —
+  waiting is always the next step's `delay`.
+- `type <text>`: Unicode typing (surrogate pairs supported). Never touches the clipboard, slower
+  for long text.
+- `paste <text>` / `paste --file f`: the robust default for text entry — set the clipboard, read
+  it back and verify, then Ctrl+V, all inside the server. `--verify strict|lenient`,
+  `--fallback type` types the text instead when the clipboard cannot be trusted. It refuses,
+  with a reason code, when the clipboard was overwritten by someone else; it never pastes the
+  wrong text. Note it leaves your text on the clipboard.
+- `setvalue <id> <text>` / `scrollintoview <id>`: write a field's value directly through UIA —
+  the most reliable entry of all when the element exists.
+- `clipboard get|set`: read or write the clipboard itself (same-session only; another session's
+  clipboard does not reach the user's apps).
+- `suggest-key "phrase"`: offline shortcut suggestions (Japanese or English) without sending
+  input.
+
+#### The pen (drawing)
+
+A virtual pen tablet (Windows Synthetic Pointer, PT_PEN; no driver). Pressure is 0–1024 and
+actually reaches painting apps: in MediBang Paint a 25 px pen brush drew 13 px at pressure 512
+and 25 px at 1024.
+
+- Step actions: `pen-down`, `pen-move`, `pen-up` (pen and mouse are exclusive; a second
+  `pen-down` is an error; a failed sequence force-releases the pen).
+- `pen-stroke` and `path`: draw a whole stroke in one go inside a sequence — the reliable way.
+  Sparse separate pen calls can lose or thin the start of a stroke, and leaving the pen down can
+  open a long-press color picker that steals the foreground.
+- Pressure per point, or a preset shape: `taper` (sin^0.7), `taper-in`, `taper-out`, `constant`.
+  Point values win over the preset.
+
+#### Bundling and flow control
+
+- `sequence`: timed steps inside the server. Each step may carry `delay`, `settle` (wait until
+  still, instead of a fixed wait), `precond` / `expect` (condition objects: `process`, `window`,
+  `uiaText`, `pixel`, `regionDominant`, `pixelChanged`, `regionChanged` against the sequence
+  start, `windowExists`, `windowGone`, `text` (OCR), `not`), and `checkpoint` steps that verify
+  on the spot. A failed check stops the sequence and returns a `code` plus a small `failShot` of
+  the checked area. `--dry-run` replays only the cursor path and presses nothing; `--quiet`
+  shrinks a success answer to `{ok,executed,totalMs}`; receipts (crops of the areas touched) are
+  included unless `--no-receipt`.
+- `choose` (a step): runs the first matching branch once (1–16 cases) — "if the dialog says
+  Saved, do nothing; if it is still a draft, press Ctrl+S". Test with `--dry-run`.
+- `step`: sequence → settle → capture in ONE request, returning an inline JPEG — the low-latency
+  loop for remote and game control. Games never hold still: give a fixed settle `{"ms":n}` or a
+  stillness rect on a static HUD part, or the default settle burns a second timing out (a timeout
+  is not an error; the shot is taken anyway).
+- `plan '<json steps>'`: asynchronous timed keys (`["w:300", {"key":"b","ms":80,"at":400}]`);
+  returns at once. A newer plan, or a firing watch with `then`/`releaseHeld`, supersedes it;
+  held keys are always released. `plan --cancel` stops it.
+- `guarded-plan ... --hwnd n`: timed keys with pointer-takeover detection and continued guard
+  checks.
+- `wait-stable` / `wait-for`: wait until a region stops changing, or until a condition holds
+  (`--window-exists`, `--window-gone`, `--fg-title`, `--process`, `--uia-text`, `--text`,
+  `--pixel`, `--cond`, `--any` for the first of several outcomes). Always prefer these over
+  fixed sleeps.
+
+#### Reflexes: detectors, watches, follow, programs
+
+- **Detectors** are named screen tests (`template` with optional `--key-color` and a subtracted
+  `--lookalike`, or `color` fraction). Lifecycle: `detector add` (with `--meaning` — what you
+  see — and `--not-meaning` — what it does not prove; the costliest errors are wrong meanings)
+  → `detector sample pos|neg` (through the live path; include every look-alike among the
+  negatives, 3+ each; file samples carry `--file png --origin x,y`) → `detector calibrate`
+  (fire rights only when every positive beats every negative by the margin) → shadow trial →
+  `detector review` (mark fires real/false; no false fire and 2+ real → armed). Helpers:
+  `detector suggest` (propose rect/template/key color from one positive frame), `record` +
+  `label` (collect frames during real work and label the hardest first), `probe` (scores now),
+  `show`/`status`/`list` (state and the literal next command), `verify` (re-check a stale
+  detector), `arm --force --reason` (a human's recorded decision), `export`/`import` (move a
+  detector to another PC; fire rights never travel), `report` (an HTML page of the registry).
+  Recipes (`capabilities` lists them): `dialog-appeared`, `hud-indicator`, `region-changed`,
+  `text-prompt`.
+- **Anchors**: `--anchor <process>` makes a rect client-relative; the watcher follows the window
+  and idles while it is closed or minimized. A calibration stores an environment fingerprint
+  (monitors, DPI, client size, app version); a change makes the detector `stale` until verified.
+- `watch '<json array>'`: server-side reflexes checked every ~15 ms (faster with the DXGI path),
+  independent of your turns. Fields: `det`, `shadow` (never sends input), `then` (keys to press),
+  `settleMs` (release held keys, wait for the target to stop, then press — this ordering is the
+  difference between boarding 8/23 and 8/10 in the prototype), `requireHwnd`, `expect`
+  (a success detector and `withinMs`; every fire gets an `outcome` event, confirmed or
+  unconfirmed), `edge` (fire once per appearance). Registering a watch as non-shadow is the
+  switch that lets it send real input.
+- `follow`: put it on a watch to track a moving target with prediction (median error about 1 px
+  in the kit's measurements) and, on a non-shadow watch, correct the real cursor
+  (`input: {gain, maxCounts}`). Read the current centroid and prediction from
+  `watch-status.tracks`. Do not steer a follow target by hand from screenshots.
+- `program --file graph.json`: a bounded local state machine with guarded inputs and timeout
+  recovery — a fixed procedure that runs server-side without your turns. `--dry-run` first.
+- `events [--since n] [--wait-ms n]`: what fired, was blocked, or expired (`watch-expired`
+  carries the best score seen; `plan-superseded` tells you a plan was replaced). `watch-status`:
+  armed watches, tick cost, last scores, held keys. `release-all [--clear-watches]`: let go of
+  everything, now.
+
+#### Windows, apps, and the desktop itself
+
+- `focus <hwnd|title> --strict`: bring to front or fail loudly (`FOCUS_FAILED`); sends nothing
+  when the window is already in front. Pass `--hwnd <target>` on input: it is refused before
+  sending (`WINDOW_NOT_FOREGROUND`) instead of landing in the wrong window.
+- `close <hwnd|title>`: the window's own close request — no keystrokes, no focus needed, cannot
+  hit another window. Never use `key alt+f4` for this. An unsaved-changes dialog comes back as
+  `CLOSE_BLOCKED` with the dialog in `detail.dialogs`; decide it explicitly, never discard the
+  user's work unasked.
+- `launch <app> [--args ...]`: start a program in the interactive session.
+- `lease acquire [--ttl s] | release | status`: hold the desktop exclusively (`--owner <name>`).
+  Input takes an automatic 20 s provisional lease; while another owner holds the lease, input is
+  refused with `DESKTOP_LEASED` — wait for it, never fight it.
+- The four gates (from `capabilities`): the lease, the `--hwnd` foreground binding, elevation
+  (a non-elevated server cannot send input to elevated windows), and the STOP file (refuses
+  everything but `status`; a human put it there — never remove it). A locked desktop or a secure
+  desktop (UAC) refuses all input until a human unlocks; do not retry in a loop.
+- `stop-server`: stop the resident server. `version`: client version and paths, works offline.
+  A second, isolated server for testing: `DESKTOP_AGENT_PORT` / `DESKTOP_AGENT_DIR`.
+  `--compact` (or `DESKTOP_AGENT_COMPACT=1`) makes output one line with raw UTF-8, for token
+  economy. Every action is logged as a JSON line in `logs\agent-YYYYMMDD.log`; screenshots and
+  receipt crops land in `shots\` — a supervisor can follow your progress there.
+
+#### Beyond the GUI (the rest of the kit)
+
+- **App wrappers** (`components/app-wrappers`): run the real app headlessly and judge success by
+  declared outputs, not exit codes — `blender-run.ps1` (Blender Python), `inkscape-run.ps1`
+  (Inkscape CLI), `gimp-run.ps1` (Script-Fu/Python-Fu), `freecad-run.ps1` (FreeCAD Python),
+  `kicad-run.ps1` (kicad-cli: DRC/ERC, exports), `ltspice-run.ps1` (batch simulation), and
+  `img-peek.ps1` (small previews/contact sheets so you can check an image without loading the
+  full file). **Prefer a wrapper over GUI clicking whenever the task is scriptable**; drive the
+  GUI when the task is inherently visual or interactive.
+- **PowerShell tools** (`components/powershell-tools`): `everything-search.ps1` (instant file
+  search), `read-doc.ps1`, `web-read.ps1`, `job-start.ps1` / `job-status.ps1` / `job-tail.ps1`
+  (background jobs), `run-scheduled.ps1` / `schedule-self.ps1`, `doctor.ps1`, `cap-output.ps1`,
+  `delegate.ps1`, `tool-help.ps1`, `strata-lock.ps1`.
+- **MCP surfaces**: `components/desktop-mcp` (the kit's own MCP server) and the stdio wrapper
+  expose the same actions to MCP clients (Claude, Codex, Copilot Studio bridges). The HTTP API
+  on 127.0.0.1:8791 takes the same action vocabulary as JSON.
+- `components/reflex-gym`: a practice app for detectors, watches and follow — rehearse there
+  before a real game. `components/notification-watcher` and `components/voicevox-harness` cover
+  notification monitoring and VOICEVOX operation.
+- **macOS**: the Mac agent speaks the same protocol and action vocabulary on the same port.
+  Known difference: it refuses snapshot delta parameters with an explicit
+  `NOT_SUPPORTED_ON_MACOS` error instead of silently ignoring them. Screen Recording and
+  Accessibility permissions gate it, like any Mac automation.
+
+#### Anti-patterns
+
+- Polling screenshots to detect change (that is `watch`, `wait-for`, `--changed`,
+  `--wait-change`).
+- One round trip per click (that is `step` / `sequence`).
+- Steering a moving target by hand every turn (that is `follow`).
+- Fixed sleeps (that is `wait-stable` / `wait-for` / a step's `settle`).
+- Estimating coordinates from a downscaled screenshot for a consequential click (use snapshot
+  element ids, `--ixy`, or visual grounding).
+- Declaring success from the same screen you acted on, without a fresh look — or from a
+  same-session redisplay of a settings page. A result counts when a fresh observation, ideally
+  through a different path, shows it.
 
 ## 4. Environment facts to check, not assume
 
