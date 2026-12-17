@@ -1242,7 +1242,7 @@ internal static class Server
             }
             case "hold":
             {
-                EnsureUnlocked(action);
+            EnsureUnlocked(action);
                 int ms = OptInt(req, "ms", 0);
                 if (ms <= 0 || ms > 60000) throw new InvalidOperationException("hold 'ms' must be 1..60000");
                 long actual = DesktopOps.HoldKey(Req(req, "key"), ms);
@@ -1735,6 +1735,25 @@ internal static class Server
 
     private static readonly SemaphoreSlim ProgramSlot = new(1, 1);
 
+    /// <summary>Check every key a program can send with the resolver its step will use at run time:
+    /// a hold goes through HoldKey (names, vk:, scan:), a key chord through the name resolver.</summary>
+    internal static void CheckProgramKeys(IEnumerable<JsonObject> actions)
+    {
+        try
+        {
+            foreach (var step in actions)
+            {
+                if (step["chord"] is JsonNode chord)
+                    foreach (var part in ((string)chord!).Split('+')) DesktopOps.ResolveKey(part);
+                if (step["key"] is JsonNode key) DesktopOps.ResolveKeyToken((string)key!);
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or FormatException or OverflowException)
+        {
+            throw new AgentError("BAD_ARGUMENT", ex.Message);
+        }
+    }
+
     private static JsonObject RunProgram(JsonObject request)
     {
         if (request["program"] is not JsonObject graph)
@@ -1746,16 +1765,7 @@ internal static class Server
         long hwnd = request["hwnd"]?.GetValue<long>() ?? 0;
         if (!dry && program.Acting && (hwnd <= 0 || string.IsNullOrWhiteSpace(Opt(request, "owner"))))
             throw new AgentError("BAD_ARGUMENT", "acting programs require --hwnd and --owner");
-        try
-        {
-            foreach (var step in program.Actions)
-            {
-                if (step["chord"] is JsonNode chord)
-                    foreach (var part in ((string)chord!).Split('+')) DesktopOps.ResolveKey(part);
-                if (step["key"] is JsonNode key) DesktopOps.ResolveKey((string)key!);
-            }
-        }
-        catch (InvalidOperationException ex) { throw new AgentError("BAD_ARGUMENT", ex.Message); }
+        CheckProgramKeys(program.Actions);
         if (!ProgramSlot.Wait(0)) throw new AgentError("BAD_ARGUMENT", "another program is running");
         try
         {

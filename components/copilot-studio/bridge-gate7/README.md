@@ -9,8 +9,8 @@ candidate and a watchdog. **Nothing here is active until `install-gate7.ps1 -App
 | `gateway.py` | Candidate replacement for the live gateway: the live file plus the changes below (diff is ~50 lines) |
 | `bridge_hardening.py` | `CallTimeout` middleware, `run_ps_blocking` / `run_ps` (PowerShell runner that cannot hang) |
 | `bridge_watchdog.py` | One check per run: real MCP tool calls, consecutive-failure counter, restart via `bridge_restart.ps1` |
-| `install-gate7.ps1` | Backup, copy, compile check, register task `AronaBridgeWatchdog`, optional restart. Dry run unless `-Apply` |
-| `rollback-gate7.ps1` | Remove the task, restore `gateway.py` from the newest `backup-gate7-*`, optional restart. Dry run unless `-Apply` |
+| `install-gate7.ps1` | Backup, compile check in a staging folder, swap (all three files restored on a copy error), register task `AronaBridgeWatchdog`, optional restart. With `-Restart` it fails (exit 3) when `bridge_restart.ps1` exits non-zero, the probe fails or `/stats` (gate 7 only) does not answer. Exit 2 = compile error (live files untouched), 4 = swap failed and restored. Dry run unless `-Apply` |
+| `rollback-gate7.ps1` | Remove the task, restore `gateway.py`, `bridge_hardening.py` and `bridge_watchdog.py` from the newest `backup-gate7-*` (a helper absent from the backup is removed), optional restart (non-zero exit = failure). Dry run unless `-Apply` |
 | `tests/test_gate7.py` | 20 unit and integration tests on throw-away servers (ports 8784-8786) |
 | `tests/stuck_server.py` | Stand-in bridge whose tools can be switched to hang while `/health` stays 200 |
 | `tests/smoke_gateway.py` | Starts the candidate `gateway.py` on port 8787 against the live folder (read-only) and calls it |

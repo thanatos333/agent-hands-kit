@@ -20,6 +20,7 @@ import asyncio
 import json
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -145,15 +146,56 @@ def log(path: Path, msg: str) -> None:
             pass
 
 
-def run_restart(cmd: list[str], timeout: float) -> str:
+def _kill_tree(p: subprocess.Popen) -> None:
     try:
-        p = subprocess.run(cmd, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL,
+        r = subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        out = (p.stdout or b"").decode("utf-8", "replace") + (p.stderr or b"").decode("utf-8", "replace")
-        tail = " / ".join(x.strip() for x in out.strip().splitlines()[-4:])
-        return f"exit={p.returncode} {tail[:400]}"
+        ok = r.returncode == 0
+    except Exception:  # noqa: BLE001
+        ok = False
+    if not ok:
+        try:
+            p.kill()
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        p.wait(timeout=5)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def run_restart(cmd: list[str], timeout: float) -> str:
+    """Run the restart command with a hard deadline. Output goes to a temporary file, not a
+    pipe, so a process it starts (the new gateway) cannot hold this call open."""
+    with tempfile.TemporaryFile() as f:
+        try:
+            p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except Exception as e:  # noqa: BLE001
+            return f"restart command failed: {e}"
+        try:
+            p.wait(timeout=timeout)
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            _kill_tree(p)
+            timed_out = True
+        f.seek(0)
+        out = f.read(200_000).decode("utf-8", "replace")
+    tail = " / ".join(x.strip() for x in out.strip().splitlines()[-4:])
+    if timed_out:
+        return f"restart command timed out after {timeout:.0f}s (killed) {tail[:300]}"
+    return f"exit={p.returncode} {tail[:400]}"
+
+
+def save_state(state_p: Path, log_p: Path, state: dict) -> None:
+    try:
+        state_p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = state_p.with_suffix(state_p.suffix + ".tmp")
+        tmp.write_text(json.dumps(state, indent=1), encoding="utf-8")
+        tmp.replace(state_p)
     except Exception as e:  # noqa: BLE001
-        return f"restart command failed: {e}"
+        log(log_p, f"state write failed: {e}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -200,6 +242,11 @@ def main(argv: list[str] | None = None) -> int:
             log(log_p, f"RESTART decided (dry-run, not executed): {cmd}")
             state["last_restart_result"] = "dry-run"
         else:
+            # Persist the decision first (failures reset, restart counted, cooldown started): if the
+            # restart hangs, or this process is ended by the task time limit, the next run still
+            # sees it and the cooldown and the daily cap hold.
+            state["last_restart_result"] = "started"
+            save_state(state_p, log_p, state)
             log(log_p, f"RESTART executing: {cmd}")
             res = run_restart(cmd, a.restart_timeout)
             state["last_restart_result"] = res
@@ -209,11 +256,7 @@ def main(argv: list[str] | None = None) -> int:
     elif action in ("cooldown", "limit"):
         log(log_p, f"restart suppressed ({action}); last_restart={state.get('last_restart')} "
                    f"restarts_today={state.get('restarts_today')}")
-    try:
-        state_p.parent.mkdir(parents=True, exist_ok=True)
-        state_p.write_text(json.dumps(state, indent=1), encoding="utf-8")
-    except Exception as e:  # noqa: BLE001
-        log(log_p, f"state write failed: {e}")
+    save_state(state_p, log_p, state)
     return 0 if ok else 1
 
 

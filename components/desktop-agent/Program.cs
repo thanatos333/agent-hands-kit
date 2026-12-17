@@ -7,6 +7,16 @@ namespace DesktopAgent;
 
 internal static class Program
 {
+    /// <summary>A delta snapshot request (deltaSession, since, waitChangeMs) answered without the delta
+    /// protocol (v:1 and a revision): the server ignored the options. Returns the reason, or null.</summary>
+    internal static string? DeltaUnsupported(JsonObject req, JsonNode? response)
+    {
+        if ((string?)req["action"] != "snapshot") return null;
+        if (!req.ContainsKey("deltaSession") && !req.ContainsKey("since") && !req.ContainsKey("waitChangeMs")) return null;
+        var data = response?["data"] as JsonObject;
+        if (data?["v"] is JsonValue v && v.TryGetValue<int>(out int version) && version == 1 && data["revision"] != null) return null;
+        return "the server ignored the delta snapshot options (it answered without v:1 and revision)";
+    }
     /// <summary>Product version (from the csproj &lt;Version&gt;), reported by `version` and `status`.</summary>
     public static readonly string Version =
         typeof(Program).Assembly.GetName().Version is { } v ? $"{v.Major}.{v.Minor}.{v.Build}" : "unknown";
@@ -812,6 +822,17 @@ internal static class Program
         {
             var node = JsonNode.Parse(raw);
             bool ok = node?["ok"]?.GetValue<bool>() ?? false;
+            // An older Windows agent or the macOS agent may answer a delta request with a plain
+            // snapshot; never report that as a completed (waited) delta.
+            if (ok && DeltaUnsupported(req, node) is string why)
+            {
+                Console.WriteLine(new JsonObject
+                {
+                    ["ok"] = false, ["error"] = "AgentError: " + why, ["code"] = "DELTA_NOT_SUPPORTED",
+                    ["next"] = "update the desktop-agent server, or take a snapshot without --delta/--since/--wait-change",
+                }.ToJsonString(OutputOptions(p.Switch("compact"))));
+                return 1;
+            }
             // 1.7.1: --image-out p decodes the inline image client-side into a file
             // and replaces the Base64 text with the path (keeps stdout small).
             if (p.Flag("image-out") is string imgOut && node?["data"] is JsonObject dobj)

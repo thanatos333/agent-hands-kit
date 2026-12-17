@@ -1,15 +1,18 @@
 # Gate 7 tests: watchdog decision, stuck-call detection, gateway call timeouts.
-# Runs only throw-away servers on test ports (8784/8785); never touches the real
+# Runs only throw-away servers on test ports (8782-8786); never touches the real
 # bridge (8765), its scheduled task or the Funnel. The restart action is a stub.
 #   python -m unittest -v tests.test_gate7      (from bridge-gate7/)
 import asyncio
+import ctypes
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import urllib.request
 from pathlib import Path
@@ -26,20 +29,38 @@ LIVE_PORT = 8765
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-def _kill_test_pings(tag: str) -> None:
+def _ping_args(w: int) -> str:
+    """The argument tail a test's ping is started with. -w (reply timeout, irrelevant for
+    127.0.0.1) carries a random value so the helpers find only this test's ping (REVIEW mid 13)."""
+    return f"-n 45 -w {w} 127.0.0.1"
+
+
+def _unique_w() -> int:
+    return random.randint(20000, 59999)
+
+
+def _ping_query(w: int, action: str) -> str:
+    return ("$ErrorActionPreference='Stop'; $m = @(Get-CimInstance Win32_Process -Filter \"Name='PING.EXE'\" | "
+            f"Where-Object {{ $_.CommandLine -like '*{_ping_args(w)}' }}); " + action)
+
+
+def _parse_count(rc: int, out: bytes) -> int:
+    s = (out or b"").decode(errors="replace").strip()
+    if rc != 0 or not s.startswith("COUNT="):
+        raise RuntimeError(f"ping count query failed (exit {rc}): {s[:200]!r}")
+    return int(s[6:])
+
+
+def _kill_test_pings(w: int) -> None:
     subprocess.run(["powershell", "-NoProfile", "-Command",
-                    "Get-CimInstance Win32_Process -Filter \"Name='PING.EXE'\" | "
-                    f"Where-Object {{ $_.CommandLine -match '{tag}' }} | "
-                    "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"],
+                    _ping_query(w, "$m | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }")],
                    capture_output=True, timeout=30, creationflags=NOWIN)
 
 
-def _count_test_pings(tag: str) -> int:
-    r = subprocess.run(["powershell", "-NoProfile", "-Command",
-                        "@(Get-CimInstance Win32_Process -Filter \"Name='PING.EXE'\" | "
-                        f"Where-Object {{ $_.CommandLine -match '{tag}' }}).Count"],
+def _count_test_pings(w: int) -> int:
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", _ping_query(w, "'COUNT=' + $m.Count")],
                        capture_output=True, timeout=30, creationflags=NOWIN)
-    return int((r.stdout or b"0").decode().strip() or 0)
+    return _parse_count(r.returncode, r.stdout)
 
 
 class Server:
@@ -151,8 +172,8 @@ class BudgetTests(unittest.TestCase):
 class PowerShellRunnerTests(unittest.TestCase):
     def test_grandchild_holding_pipe(self):
         """Old runner hangs past its timeout; new one returns and kills the tree."""
-        tag = "127.0.0.1 -w 1001"
-        cmd = "ping -n 45 -w 1001 127.0.0.1"
+        tag = _unique_w()
+        cmd = "ping " + _ping_args(tag)
         try:
             # legacy behaviour (copy of the old gateway's run_powershell core)
             box = {}
@@ -188,11 +209,79 @@ class PowerShellRunnerTests(unittest.TestCase):
         finally:
             _kill_test_pings(tag)
 
+    def test_ping_helpers_find_their_own_ping(self):
+        """REVIEW mid 13: the helpers see exactly the ping a test started, and a failed query is
+        an error, not 0."""
+        w = _unique_w()
+        p = subprocess.Popen(["ping", *_ping_args(w).split()], stdout=subprocess.DEVNULL, creationflags=NOWIN)
+        try:
+            time.sleep(0.5)
+            self.assertEqual(_count_test_pings(w), 1)
+            self.assertEqual(_count_test_pings(w + 1), 0)
+            _kill_test_pings(w)
+            p.wait(10)
+            self.assertEqual(_count_test_pings(w), 0)
+        finally:
+            p.kill()
+        with self.assertRaises(RuntimeError):
+            _parse_count(1, b"")
+        with self.assertRaises(RuntimeError):
+            _parse_count(0, b"Get-CimInstance : access denied")
+
+    def test_taskkill_failure_still_bounded(self):
+        """REVIEW high 4: with taskkill failing, run_ps_blocking still returns near its timeout
+        (the old runner waited ~25 s on the pipe the surviving ping held)."""
+        w = _unique_w()
+        real = bh.kill_tree
+        bh.kill_tree = lambda pid: False
+        try:
+            t0 = time.monotonic()
+            out = bh.run_ps_blocking("ping " + _ping_args(w), 5)
+            dt = time.monotonic() - t0
+            print(f"\n  taskkill failing: run_ps_blocking(timeout=5) -> {out!r} in {dt:.1f}s")
+            self.assertEqual(out, "error: command timed out")
+            self.assertLess(dt, 12)
+        finally:
+            bh.kill_tree = real
+            _kill_test_pings(w)
+
     def test_normal_output_unchanged(self):
         out = bh.run_ps_blocking("Write-Output 'hello'; Write-Error 'oops' 2>$null; exit 3", 30)
         self.assertTrue(out.startswith("exit=3\nhello"), out)
         out = bh.run_ps_blocking("'\u65e5\u672c\u8a9e'", 30)
         self.assertIn("\u65e5\u672c\u8a9e", out)
+
+
+class CallTimeoutCancelTests(unittest.TestCase):
+    def test_caller_cancel_cancels_the_call(self):
+        """REVIEW high 5: when the caller goes away, the call it started is cancelled and
+        counted, not left running unobserved."""
+        async def run():
+            started, seen = asyncio.Event(), {}
+
+            async def call_next(ctx):
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    seen["cancelled"] = True
+                    raise
+
+            ctx = types.SimpleNamespace(message=types.SimpleNamespace(name="probe_tool", arguments={}))
+            before = json.loads(bh.stats_json())
+            outer = asyncio.ensure_future(bh.CallTimeout(budget=lambda n, a: 30).on_call_tool(ctx, call_next))
+            await started.wait()
+            outer.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await outer
+            await asyncio.sleep(0.05)
+            return seen, before, json.loads(bh.stats_json())
+
+        seen, before, after = asyncio.run(run())
+        self.assertTrue(seen.get("cancelled"), "inner call was not cancelled")
+        self.assertEqual(after["cancelled"], before["cancelled"] + 1)
+        self.assertEqual(after["abandoned_running"], before["abandoned_running"])
+        self.assertEqual(after["timeouts"], before["timeouts"])
 
 
 # ------------------------------------------------------------------ watchdog vs stuck server
@@ -257,6 +346,40 @@ class WatchdogStuckServerTests(unittest.TestCase):
         self.assertIn("action=cooldown", log.splitlines()[-2] + log.splitlines()[-1])
         self.assertEqual(st["restarts_today"], 1)
         self.srv.set_mode("ok")
+
+    def test_g_restart_hang_is_bounded_and_decision_saved_first(self):
+        """REVIEW high 6: a restart command that hangs with a grandchild holding its output is
+        killed at --restart-timeout, and the decision (failures reset, restart counted) is on
+        disk before the restart runs."""
+        d = Path(self.tmp.name) / "hang6"
+        d.mkdir(exist_ok=True)
+        seen = d / "state_seen_by_restart.json"
+        w = _unique_w()
+        stub = d / "stub_restart_hangs.py"
+        stub.write_text(
+            "import pathlib, subprocess, time\n"
+            f"pathlib.Path(r'{seen}').write_text(pathlib.Path(r'{d / 'state.json'}').read_text())\n"
+            f"subprocess.Popen(['ping', *'{_ping_args(w)}'.split()])\n"
+            "print('stub restart hangs', flush=True)\n"
+            "time.sleep(60)\n", encoding="utf-8")
+        restart = json.dumps([PY, str(stub)])
+        try:
+            self.srv.set_mode("hang")
+            self.run_wd("hang6", "--restart-cmd", restart, "--restart-timeout", "3")
+            rc, dt, log, st = self.run_wd("hang6", "--restart-cmd", restart, "--restart-timeout", "3")
+            time.sleep(1)
+            left = _count_test_pings(w)
+            print(f"\n  hanging restart: check {dt:.1f}s, ping left={left}")
+            self.assertIn("restart command timed out after 3s (killed)", log)
+            self.assertLess(dt, 22)
+            self.assertEqual(left, 0)
+            before = json.loads(seen.read_text(encoding="utf-8"))
+            self.assertEqual((before["failures"], before["restarts_today"], before["last_restart_result"]), (0, 1, "started"))
+            self.assertEqual(st["restarts_today"], 1)
+            self.assertIn("timed out", st["last_restart_result"])
+        finally:
+            self.srv.set_mode("ok")
+            _kill_test_pings(w)
 
     def test_c_dry_run_does_not_execute(self):
         d = Path(self.tmp.name) / "dry"
@@ -353,14 +476,17 @@ class HardenedServerTests(unittest.TestCase):
         self.assertGreaterEqual(st["timeouts"], 45)
 
     def test_d_run_powershell_grandchild(self):
-        tag = "127.0.0.1 -w 1002"
+        tag = _unique_w()
         try:
             err, txt, dt = call(self.srv.url, "run_powershell",
-                                {"command": "ping -n 45 -w 1002 127.0.0.1", "timeout_seconds": 5})
-            print(f"\n  run_powershell(ping, timeout 5) -> {txt!r} in {dt:.1f}s")
+                                {"command": "ping " + _ping_args(tag), "timeout_seconds": 5})
+            time.sleep(1)
+            left = _count_test_pings(tag)
+            print(f"\n  run_powershell(ping, timeout 5) -> {txt!r} in {dt:.1f}s, ping left={left}")
             self.assertFalse(err)
             self.assertEqual(txt, "error: command timed out")
             self.assertLess(dt, 12)
+            self.assertEqual(left, 0)
             err, txt, dt = call(self.srv.url, "run_powershell", {"command": "Write-Output gate7", "timeout_seconds": 20})
             self.assertEqual(txt.strip(), "exit=0\ngate7")
         finally:
@@ -382,9 +508,132 @@ class HardenedServerTests(unittest.TestCase):
             tmp.cleanup()
 
 
+def _hash(p: Path) -> str:
+    import hashlib
+    return hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else "absent"
+
+
+class InstallScriptTests(unittest.TestCase):
+    """REVIEW mid 7 / mid 8: install-gate7.ps1 and rollback-gate7.ps1 on a temp bridge folder.
+    -NoWatchdogTask keeps the real scheduled task untouched; the restart is a stub and the
+    probe goes to test servers (8782 = an old gateway without /stats, 8783 = gate 7)."""
+    FILES = ("gateway.py", "bridge_hardening.py", "bridge_watchdog.py")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.old_srv = Server(8782, hardened=False)
+        cls.new_srv = Server(8783, hardened=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.old_srv.stop()
+        cls.new_srv.stop()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def bridge(self, installed=True, restart_exit=0):
+        b = self.root / "bridge"
+        b.mkdir()
+        (b / "gateway.py").write_text("# previous gateway\n", encoding="utf-8")
+        if installed:
+            (b / "bridge_hardening.py").write_text("# previous hardening\nX = 1\n", encoding="utf-8")
+            (b / "bridge_watchdog.py").write_text("# previous watchdog\n", encoding="utf-8")
+        (b / "api-key.txt").write_text(KEY, encoding="utf-8")
+        (b / "bridge_restart.ps1").write_text(f"Write-Output 'stub restart'\nexit {restart_exit}\n", encoding="utf-8")
+        return b
+
+    def source(self, bad=False):
+        s = self.root / "src"
+        s.mkdir()
+        for f in self.FILES:
+            (s / f).write_bytes((ROOT / f).read_bytes())
+        if bad:
+            with open(s / "bridge_hardening.py", "a", encoding="utf-8") as fh:
+                fh.write("\ndef broken(:\n")
+        return s
+
+    def ps(self, script, *args):
+        r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / script), *args],
+                           capture_output=True, timeout=180, creationflags=NOWIN)
+        return r.returncode, (r.stdout + r.stderr).decode("utf-8", "replace")
+
+    def install(self, b, *extra):
+        return self.ps("install-gate7.ps1", "-Apply", "-NoWatchdogTask", "-Bridge", str(b), "-Python", PY, *extra)
+
+    def hashes(self, b):
+        return {f: _hash(b / f) for f in self.FILES}
+
+    def test_a_bad_source_leaves_live_files(self):
+        b = self.bridge()
+        before = self.hashes(b)
+        rc, out = self.install(b, "-Source", str(self.source(bad=True)))
+        self.assertEqual(rc, 2, out)
+        self.assertEqual(self.hashes(b), before)
+        self.assertFalse(list(b.glob(".gate7-stage-*")))
+
+    def test_b_copy_failure_restores_all_three(self):
+        b = self.bridge()
+        before = self.hashes(b)
+        k32 = ctypes.windll.kernel32
+        k32.CreateFileW.restype = ctypes.c_void_p
+        # read allowed (backup), write denied: the swap fails at the third file
+        h = k32.CreateFileW(str(b / "bridge_watchdog.py"), 0x80000000, 0x1, None, 3, 0, None)
+        self.assertNotEqual(h, ctypes.c_void_p(-1).value)
+        try:
+            rc, out = self.install(b)
+        finally:
+            k32.CloseHandle(ctypes.c_void_p(h))
+        self.assertEqual(rc, 4, out)
+        self.assertEqual(self.hashes(b), before, out)
+
+    def test_c_fresh_install_and_rollback_removes_new_helpers(self):
+        b = self.bridge(installed=False)
+        before = self.hashes(b)
+        rc, out = self.install(b)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(_hash(b / "bridge_hardening.py"), _hash(ROOT / "bridge_hardening.py"))
+        bk = sorted(b.glob("backup-gate7-*"))[-1]
+        rc, out = self.ps("rollback-gate7.ps1", "-Apply", "-NoWatchdogTask", "-Bridge", str(b), "-Backup", str(bk))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.hashes(b), before)  # gateway restored, helpers absent again
+
+    def test_d_rollback_restores_all_three(self):
+        b = self.bridge()
+        before = self.hashes(b)
+        rc, out = self.install(b)
+        self.assertEqual(rc, 0, out)
+        self.assertNotEqual(self.hashes(b), before)
+        rc, out = self.ps("rollback-gate7.ps1", "-Apply", "-NoWatchdogTask", "-Bridge", str(b))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.hashes(b), before)
+
+    def test_e_restart_failure_is_reported(self):
+        b = self.bridge(restart_exit=1)
+        rc, out = self.install(b, "-Restart", "-Port", "8783")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("restart FAILED (bridge_restart exit 1)", out)
+
+    def test_f_old_gateway_still_answering_is_reported(self):
+        b = self.bridge()
+        rc, out = self.install(b, "-Restart", "-Port", "8782")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("gate 7 gateway NOT running", out)
+
+    def test_g_restart_ok_with_gate7_gateway(self):
+        b = self.bridge()
+        rc, out = self.install(b, "-Restart", "-Port", "8783")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("/stats 200", out)
+
+
 class LiveBridgeUntouched(unittest.TestCase):
     def test_live_port_not_used(self):
-        for p in (8784, 8785, 8786):
+        for p in (8782, 8783, 8784, 8785, 8786):
             self.assertNotEqual(p, LIVE_PORT)
 
 

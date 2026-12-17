@@ -330,6 +330,7 @@ WatchBufferTests.Run(false);
 TrackTests.Run();
 FollowTests.Run();
 FollowInputTests.Run();
+ReviewFixTests.Run();
 LatencyModeTests.Run();
 ReadbackTests.Run();
 AutoColorTests.Run();

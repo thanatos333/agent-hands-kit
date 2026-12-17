@@ -62,6 +62,8 @@ internal sealed class ReflexEvents
             foreach (var (key, value) in filters[i])
             {
                 if (JsonNode.DeepEquals(ev[key], value)) continue;
+                // Flags are written only when true ("shadow", "provisional", ...): a missing flag is false.
+                if (ev[key] == null && value is JsonValue flag && flag.TryGetValue<bool>(out bool b) && !b) continue;
                 match = false;
                 break;
             }

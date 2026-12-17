@@ -7,7 +7,7 @@
 #   hang      pc_status never returns (await forever) while /health stays 200
 #   hang_all  control_status hangs too
 #   error     pc_status raises
-# --hardened adds bridge_hardening.CallTimeout plus test tools:
+# --hardened adds bridge_hardening.CallTimeout, GET /stats (as the gate 7 gateway) plus test tools:
 #   quick, hang_sync (blocks a worker thread), hang_async, run_powershell (shared runner)
 import argparse
 import asyncio
@@ -102,6 +102,12 @@ class Auth:
             if h.get(b"authorization", b"").decode() != f"Bearer {a.key}":
                 body = b'{"error":"unauthorized"}'
                 await send({"type": "http.response.start", "status": 401,
+                            "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+                await send({"type": "http.response.body", "body": body})
+                return
+            if a.hardened and scope.get("path") == "/stats":  # as gateway.py: gate 7 only, behind auth
+                body = stats_json().encode()
+                await send({"type": "http.response.start", "status": 200,
                             "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
                 await send({"type": "http.response.body", "body": body})
                 return

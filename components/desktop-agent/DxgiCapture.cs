@@ -30,8 +30,20 @@ internal sealed class DxgiCapture : IDesktopFrame, IReadback, IDeadlineTracker
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Library)] private static extern int ahkFrameTiming(nint session, out long present, out uint accumulated);
 
-    internal (long Present, uint Accumulated) FrameTiming()
-    {
+        /// <summary>Why the last Acquire returned false: a timeout, a cursor-only update or protected content.</summary>
+        internal enum AcquireKind { Frame = 0, Timeout = 1, PointerOnly = 2, Protected = 3, Error = -1 }
+
+        internal AcquireKind LastAcquire()
+        {
+            ObjectDisposedException.ThrowIf(_session == 0, this);
+            Marshal.ThrowExceptionForHR(ahkAcquireKind(_session, out int kind));
+            return (AcquireKind)kind;
+        }
+        [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
+        [DllImport(Library)] private static extern int ahkAcquireKind(nint session, out int kind);
+
+        internal (long Present, uint Accumulated) FrameTiming()
+        {
         ObjectDisposedException.ThrowIf(_session == 0, this);
         Marshal.ThrowExceptionForHR(ahkFrameTiming(_session, out long present, out uint accumulated));
         return (present, accumulated);

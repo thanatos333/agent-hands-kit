@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -33,7 +34,8 @@ MAX_CALL_TIMEOUT = float(os.environ.get("GW_MAX_CALL_TIMEOUT", "660"))  # s, har
 THREAD_TOKENS = int(os.environ.get("GW_THREAD_TOKENS", "100"))  # anyio worker threads (default 40)
 PS_MIN, PS_MAX = 5, 600  # run_powershell timeout clamp (unchanged from the old gateway)
 
-STATS: dict[str, Any] = {"calls": 0, "timeouts": 0, "abandoned_running": 0, "last_timeout": None}
+STATS: dict[str, Any] = {"calls": 0, "timeouts": 0, "cancelled": 0, "abandoned_running": 0, "last_timeout": None}
+OUTPUT_CAP = 1_000_000  # bytes read back from each of stdout / stderr
 _stats_lock = threading.Lock()
 
 
@@ -66,6 +68,16 @@ def call_budget(name: str, args: dict | None) -> float:
     if ms is not None:
         budget = max(budget, ms / 1000.0 + GRACE_SECONDS)
     return min(budget, MAX_CALL_TIMEOUT)
+
+
+def _abandon(task: asyncio.Task) -> None:
+    """Cancel a call the gateway stops waiting for and keep it counted until it really ends."""
+    task.cancel()
+    if task.done():
+        return
+    with _stats_lock:
+        STATS["abandoned_running"] += 1
+    task.add_done_callback(_swallow)
 
 
 def _swallow(task: asyncio.Task) -> None:
@@ -111,14 +123,21 @@ class CallTimeout(Middleware):
         # proxy read. asyncio.wait returns at the deadline no matter what.
         task = asyncio.ensure_future(call_next(context))
         t0 = time.monotonic()
-        done, _ = await asyncio.wait({task}, timeout=budget)
+        try:
+            done, _ = await asyncio.wait({task}, timeout=budget)
+        except asyncio.CancelledError:
+            # The caller went away (client disconnect, outer timeout): the call it started
+            # must not keep running unobserved. Cancel it and count it like a timeout.
+            _abandon(task)
+            with _stats_lock:
+                STATS["cancelled"] += 1
+            _log(f"CANCELLED by caller tool={name} after {time.monotonic() - t0:.1f}s")
+            raise
         if task in done:
             return task.result()
-        task.cancel()
-        task.add_done_callback(_swallow)
+        _abandon(task)
         with _stats_lock:
             STATS["timeouts"] += 1
-            STATS["abandoned_running"] += 1
             STATS["last_timeout"] = {"tool": name, "budget_s": budget, "at": time.strftime("%Y-%m-%d %H:%M:%S")}
         _log(f"TIMEOUT tool={name} budget={budget:.0f}s waited={time.monotonic() - t0:.1f}s "
              f"abandoned_running={STATS['abandoned_running']}")
@@ -137,41 +156,58 @@ def decode(b: bytes) -> str:
         return b.decode("cp932", errors="replace")
 
 
-def kill_tree(pid: int) -> None:
+def kill_tree(pid: int) -> bool:
+    """taskkill /T /F; True when taskkill reports success. No pipes, bounded to 15 s."""
     try:
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, timeout=15,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        r = subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return r.returncode == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def stop(p: subprocess.Popen) -> None:
+    """Kill a child and its tree; fall back to killing the child alone if taskkill fails."""
+    if not kill_tree(p.pid):
+        try:
+            p.kill()
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        p.wait(timeout=5)
     except Exception:  # noqa: BLE001
         pass
 
 
 def run_ps_blocking(command: str, timeout_seconds: int = 60) -> str:
-    """Same contract and output as the old run_powershell, but bounded in time."""
+    """Same contract and output as the old run_powershell, but bounded in time.
+
+    Output goes to temporary files, not pipes: a grandchild that inherits the handle
+    (Start-Process, ping, a GUI app) can no longer keep a read, or the close of a pipe,
+    waiting after PowerShell itself has ended or been killed. Every step after the
+    timeout is bounded: taskkill 15 s, wait 5 s, reading a file."""
     t = max(PS_MIN, min(int(timeout_seconds), PS_MAX))
-    try:
-        p = subprocess.Popen(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except Exception as e:  # noqa: BLE001
-        return f"error: {e}"
-    try:
-        out, err = p.communicate(timeout=t)
-    except subprocess.TimeoutExpired:
-        kill_tree(p.pid)
+    with tempfile.TemporaryFile() as fo, tempfile.TemporaryFile() as fe:
         try:
-            p.communicate(timeout=5)
-        except Exception:  # noqa: BLE001  (a survivor still holds the pipe)
-            for s in (p.stdout, p.stderr):
-                try:
-                    s.close()
-                except Exception:  # noqa: BLE001
-                    pass
-        return "error: command timed out"
-    except Exception as e:  # noqa: BLE001
-        kill_tree(p.pid)
-        return f"error: {e}"
+            p = subprocess.Popen(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+                stdin=subprocess.DEVNULL, stdout=fo, stderr=fe,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except Exception as e:  # noqa: BLE001
+            return f"error: {e}"
+        try:
+            p.wait(timeout=t)
+        except subprocess.TimeoutExpired:
+            stop(p)
+            return "error: command timed out"
+        except BaseException as e:  # noqa: BLE001
+            stop(p)
+            return f"error: {e}"
+        fo.seek(0)
+        fe.seek(0)
+        out, err = fo.read(OUTPUT_CAP), fe.read(OUTPUT_CAP)
     return (f"exit={p.returncode}\n" + decode(out or b"") + decode(err or b""))[:9000]
 
 

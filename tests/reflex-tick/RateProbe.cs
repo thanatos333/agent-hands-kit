@@ -23,12 +23,24 @@ internal sealed partial class FrameProbe
         return $"{At(50):F3}/{At(95):F3}/{v[^1]:F3}";
     }
 
-    void MeasureRate(Point origin, double refreshHz)
+        /// <summary>Counts a false Acquire under its real cause.</summary>
+        internal static void Tally(DxgiCapture.AcquireKind kind, ref int timeouts, ref int pointerOnly, ref int masked)
+        {
+            switch (kind)
+            {
+                case DxgiCapture.AcquireKind.Timeout: timeouts++; break;
+                case DxgiCapture.AcquireKind.PointerOnly: pointerOnly++; break;
+                case DxgiCapture.AcquireKind.Protected: masked++; break;
+                default: throw new InvalidOperationException($"Acquire returned false with kind {kind}");
+            }
+        }
+
+        void MeasureRate(Point origin, double refreshHz)
     {
         using var dx = new DxgiCapture();
         var intervals = new List<double>();
         var ages = new List<double>();
-        int acquired = 0, timeouts = 0, unique = 0, repeat = 0, invalid = 0, first = 0, last = 0, pointerOnly = 0;
+        int acquired = 0, timeouts = 0, unique = 0, repeat = 0, invalid = 0, first = 0, last = 0, pointerOnly = 0, masked = 0;
         long extra = 0, lastPresent = 0;
         var warm = Stopwatch.StartNew();
         while (warm.ElapsedMilliseconds < 250) try { dx.Acquire(20); } finally { dx.Release(); }
@@ -37,9 +49,10 @@ internal sealed partial class FrameProbe
         {
             try
             {
-                if (!dx.Acquire(20)) { timeouts++; continue; } // Release runs in finally, as in WindowProbe
+                // Release runs in finally, as in WindowProbe. A false Acquire is a timeout, a cursor-only
+                // update or protected content; the native layer says which (REVIEW.md low 14).
+                if (!dx.Acquire(20)) { Tally(dx.LastAcquire(), ref timeouts, ref pointerOnly, ref masked); continue; }
                 var (present, accumulated) = dx.FrameTiming();
-                if (present == 0) { pointerOnly++; continue; } // pointer-only update, no new desktop image
                 acquired++;
                 if (lastPresent != 0)
                 {
@@ -65,7 +78,7 @@ internal sealed partial class FrameProbe
         int late = intervals.FindAll(ms => ms > period * 1.5).Count;
         Console.WriteLine($"RATE refresh={refreshHz}Hz seconds={seconds:F2} acquired={acquired} rate={acquired / seconds:F1}Hz " +
             $"uniqueMarker={unique} markerRate={unique / seconds:F1}Hz gaps={gaps} captureDrops={extra} repeats={repeat} " +
-            $"invalid={invalid} timeouts={timeouts} pointerOnly={pointerOnly} intervalsOver1.5x={late}");
+            $"invalid={invalid} timeouts={timeouts} pointerOnly={pointerOnly} protected={masked} intervalsOver1.5x={late}");
         Console.WriteLine($"RATE present-interval p50/p95/max={Ranks(intervals)}ms present-to-copy p50/p95/max={Ranks(ages)}ms " +
             $"over5={ages.FindAll(ms => ms > 5).Count}");
     }

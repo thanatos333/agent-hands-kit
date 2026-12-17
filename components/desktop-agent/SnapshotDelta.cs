@@ -12,6 +12,11 @@ internal sealed class SnapshotDelta
     private readonly Dictionary<Scope, Baseline> _history = new();
     private long _clock, _nextId;
 
+    // Revisions start from the wall clock (microseconds, below 2^53) so a client that kept a
+    // revision from an earlier server process can never match a baseline of this one.
+    internal SnapshotDelta(long? epoch = null) =>
+        _clock = epoch ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000;
+
     private static string Field(Item item, string key) => item.Fields[key]?.GetValue<string>() ?? "";
 
     // Most polls either change nothing or only change state. When every

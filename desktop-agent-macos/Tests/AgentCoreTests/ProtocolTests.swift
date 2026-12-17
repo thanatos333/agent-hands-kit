@@ -78,6 +78,16 @@ final class EnvelopeTests: XCTestCase {
         XCTAssertNil(r["code"])
     }
 
+    func testDeltaSnapshotOptionsAreRefusedNotIgnored() {
+        // REVIEW.md mid 10: the Windows delta options must fail loudly here, not return a plain snapshot.
+        let (agent, _, _) = makeAgent()
+        for extra in [#""deltaSession":"job7""#, #""since":7"#, #""waitChangeMs":3000"#, #""resetDelta":true"#] {
+            let r = agent.call("{\"action\":\"snapshot\"," + extra + "}")
+            XCTAssertEqual(r["ok"], .bool(false), extra)
+            XCTAssertEqual(r["code"], .string("NOT_SUPPORTED_ON_MACOS"), extra)
+        }
+    }
+
     func testCodedErrorShape() {
         let (agent, _, _) = makeAgent()
         let r = agent.call(#"{"action":"focus","window":"Notes"}"#)

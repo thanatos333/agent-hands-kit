@@ -71,6 +71,17 @@ internal static class WatchOps
         [System.Text.Json.Serialization.JsonIgnore] public float[]? TplCache, LookCache;
         [System.Text.Json.Serialization.JsonIgnore] public int TplW, TplH, LookW, LookH;
         [System.Text.Json.Serialization.JsonIgnore] public bool AnchorLost;
+        // Set when `detector add` replaces this definition (or `detector remove` drops it). A watch keeps
+        // the object it was armed with; input gates follow this link so a redefined detector's rights apply.
+        [System.Text.Json.Serialization.JsonIgnore] public volatile Detector? ReplacedBy;
+        [System.Text.Json.Serialization.JsonIgnore] public volatile bool Removed;
+        /// <summary>The definition that is current now (the end of the replacement chain).</summary>
+        internal Detector Current()
+        {
+            var d = this;
+            for (int i = 0; i < 64 && d.ReplacedBy is { } next; i++) d = next;
+            return d;
+        }
     }
 
     internal static readonly object DetLock = new();
@@ -286,7 +297,8 @@ internal static class WatchOps
         }
         lock (DetLock)
         {
-            bool existed = Dets.ContainsKey(id);
+            bool existed = Dets.TryGetValue(id, out var replaced);
+            if (replaced != null && !ReferenceEquals(replaced, d)) replaced.ReplacedBy = d;
             Dets[id] = d;
             SaveDets();
             var card = Card(d, false);
@@ -321,11 +333,11 @@ internal static class WatchOps
     {
         lock (DetLock)
         {
-            Get(id);
+            Get(id).Removed = true;
             Dets.Remove(id);
             SaveDets();
         }
-        lock (WatchLock) _watches.RemoveAll(w => w.Det == id);
+        lock (WatchLock) Unregister(w => w.Det == id);
         return new JsonObject { ["removed"] = id, ["note"] = $"samples and templates stay in {FolderOf(id)}" };
     }
 
@@ -572,7 +584,7 @@ internal static class WatchOps
                 ["heldOut"] = held, ["fire"] = d.Fire, ["reason"] = why,
             };
             SaveDets();
-            if (!d.Fire) lock (WatchLock) _watches.RemoveAll(w => w.Det == id && w.Acts);
+            if (!d.Fire) lock (WatchLock) Unregister(w => w.Det == id && w.Acts);
             var card = Card(d, false);
             card["calibration"] = d.Calibration.DeepClone();
             var warns = card["warnings"] as JsonArray ?? new JsonArray();
@@ -860,7 +872,9 @@ internal static class WatchOps
         int n, cleared = 0;
         lock (WatchLock)
         {
-            if (clearWatches) { cleared = _watches.Count; _watches.Clear(); }
+            // Mark the watches first: a follow correction queued by a tick that copied them before
+            // this clear is refused at dispatch, after Plans.ReleaseAll has dropped what was pending.
+            if (clearWatches) cleared = Unregister(_ => true);
             n = Plans.ReleaseAll();
         }
         return new JsonObject { ["released"] = n, ["watchesCleared"] = cleared };
@@ -888,6 +902,19 @@ internal static class WatchOps
         public FollowProgram? Follow;
         public PlanScheduler? Input;          // set only for a non-shadow follow (follow.input)
         public Func<string?>? InputBlocked;   // the same gates as a fire, checked before every move
+        // Set (under WatchLock) when the watch leaves the armed list: cleared, replaced, expired, fired once.
+        public volatile bool Removed;
+        /// <summary>Gate of the watch itself, checked right before each correction is sent: a cleared or
+        /// expired watch sends nothing even if a tick that copied it queued a move.</summary>
+        internal string? LiveBlock()
+        {
+            if (Removed) return "WATCH_REMOVED";
+            if (Expires is DateTime e && DateTime.Now > e) return "WATCH_EXPIRED";
+            return null;
+        }
+        /// <summary>A fire of this watch starts a key plan. A follow-only watch (no then, releaseHeld false)
+        /// acts through mouse corrections alone and must not supersede a plan that is running.</summary>
+        internal bool StartsPlan => Then.Count > 0 || ReleaseHeld;
         internal void ConfigureFollow(JsonNode config, int[]? rect = null)
         {
             if (Track == null)
@@ -923,7 +950,10 @@ internal static class WatchOps
                     : Follow.Update(position, captured, now, x, y);
                 // A shadow watch never reaches here with Input set; check anyway.
                 if (!Shadow && Input != null && Follow.Input is { } mouse && mouse.Next(output) is { } counts)
-                    Input.Move(counts.Dx, counts.Dy, InputBlocked ?? (() => "NO_INPUT_GATE"), mouse.Done);
+                    {
+                        var gate = InputBlocked;
+                        Input.Move(counts.Dx, counts.Dy, () => LiveBlock() ?? (gate == null ? "NO_INPUT_GATE" : gate()), mouse.Done);
+                    }
             }
             if (_visible == position.HasValue) return;
             _visible = position.HasValue;
@@ -1056,17 +1086,8 @@ internal static class WatchOps
                 }
                 if (w.Follow?.Input != null)
                 {
-                    var watch = w;
-                    var detector = d;
                     w.Input = Plans;
-                    w.InputBlocked = () =>
-                    {
-                        // No DetLock here: this runs under the scheduler lock.
-                        if (NativeMethods.GetForegroundWindow().ToInt64() != watch.RequireHwnd) return "WINDOW_NOT_FOREGROUND";
-                        if (watch.RequireFg != null && !DesktopOps.ForegroundInfo().Title.StartsWith(watch.RequireFg, StringComparison.Ordinal))
-                            return "WINDOW_NOT_FOREGROUND";
-                        return Blocked(watch.Owner, detector.Fire, detector.Schema == 1 || detector.Armed || watch.AllowCalibrated);
-                    };
+                    w.InputBlocked = InputGate(w, d);
                 }
                 if (d.Anchor == null)
                     warnings.Add(new JsonObject { ["code"] = "UNANCHORED", ["message"] = $"'{det}' uses absolute screen pixels; it breaks if the window moves", ["next"] = $"detector show {det}" });
@@ -1102,8 +1123,8 @@ internal static class WatchOps
         int? requestedInterval = req["intervalMs"]?.GetValue<int>();
         lock (WatchLock)
         {
-            if (!(req["add"]?.GetValue<bool>() ?? false)) _watches.Clear();
-            foreach (var w in parsed) { _watches.RemoveAll(x => x.Id == w.Id); _watches.Add(w); }
+            if (!(req["add"]?.GetValue<bool>() ?? false)) Unregister(_ => true);
+            foreach (var w in parsed) { Unregister(x => x.Id == w.Id); _watches.Add(w); }
             int minimum = PeriodicWatch && UseDxgi(DxgiShadow, _watches) ? 4 : 10;
             _intervalMs = Math.Clamp(requestedInterval ?? _intervalMs, minimum, 1000);
             if (_watches.Count > 0) Monitor.PulseAll(WatchLock);
@@ -1352,7 +1373,7 @@ internal static class WatchOps
             {
                 if (w.Expires is DateTime e && now > e)
                 {   // v1.7: a watch that ran out without firing says so (field: the target stopped short; nobody noticed)
-                    lock (WatchLock) _watches.Remove(w);
+                    lock (WatchLock) Unregister(x => ReferenceEquals(x, w));
                     double? thr0; lock (DetLock) thr0 = Dets.TryGetValue(w.Det, out var d0) ? d0.Threshold : null;
                     var ev0 = new JsonObject
                     {
@@ -1390,10 +1411,14 @@ internal static class WatchOps
                     {
                         // A clear or replacement may have raced this tick's capture.
                         if (!_watches.Contains(w)) continue;
-                        gen = StartPlan(w.Then, w.SettleMs, w.ReleaseHeld, w.RequireHwnd, "watch:" + w.Id,
-                            w.Owner, w.RequireFg, crops[w.Det].Captured);
-                    }
-                    ev["then"] = StepsJson(w.Then); ev["settleMs"] = w.SettleMs; ev["releasedHeld"] = w.ReleaseHeld; ev["plan"] = gen;
+                        // A follow-only watch must not cut a running plan (review high 3): no plan, no "plan" field.
+                        gen = w.StartsPlan
+                        ? StartPlan(w.Then, w.SettleMs, w.ReleaseHeld, w.RequireHwnd, "watch:" + w.Id,
+                        w.Owner, w.RequireFg, crops[w.Det].Captured)
+                        : -1;
+                        }
+                        ev["then"] = StepsJson(w.Then); ev["settleMs"] = w.SettleMs; ev["releasedHeld"] = w.ReleaseHeld;
+                        if (gen >= 0) ev["plan"] = gen;
                 }
                 long seq = AddEvent(ev);
                 string? cropPath = SaveCrop(seq, w, crops[w.Det].Image);
@@ -1412,7 +1437,7 @@ internal static class WatchOps
                 }
                 if (w.ExpectDet != null && blocked == null && w.Acts) StartOutcome(seq, w);
                 Server.Log("watch-fire", $"id={w.Id} det={w.Det} score={v:0.####}{(w.Shadow ? " shadow" : "")}", blocked == null, blocked);
-                if (w.Once) lock (WatchLock) _watches.Remove(w);
+                if (w.Once) lock (WatchLock) Unregister(x => ReferenceEquals(x, w));
             }
             frame.Dispose();
             previousMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
@@ -1496,6 +1521,29 @@ internal static class WatchOps
         }) { IsBackground = true, Name = "outcome-" + fireSeq };
         t.Start();
     }
+
+    /// <summary>Take watches off the armed list and mark them, so a correction they queued earlier is refused. Caller holds WatchLock.</summary>
+    private static int Unregister(Predicate<Watch> match)
+    {
+        int n = 0;
+        for (int i = _watches.Count - 1; i >= 0; i--)
+            if (match(_watches[i])) { _watches[i].Removed = true; _watches.RemoveAt(i); n++; }
+        return n;
+    }
+
+    /// <summary>Input gate of a non-shadow follow, checked under the scheduler lock right before each move.
+    /// It reads the detector that is current now (a redefinition replaces the object the watch was armed
+    /// with), so rights match the fire path, which looks the detector up on every tick.</summary>
+    internal static Func<string?> InputGate(Watch watch, Detector armedWith) => () =>
+    {
+        // No DetLock here: this runs under the scheduler lock.
+        if (NativeMethods.GetForegroundWindow().ToInt64() != watch.RequireHwnd) return "WINDOW_NOT_FOREGROUND";
+        if (watch.RequireFg != null && !DesktopOps.ForegroundInfo().Title.StartsWith(watch.RequireFg, StringComparison.Ordinal))
+            return "WINDOW_NOT_FOREGROUND";
+        var detector = armedWith.Current();
+        if (detector.Removed) return "DETECTOR_REMOVED";
+        return Blocked(watch.Owner, detector.Fire, detector.Schema == 1 || detector.Armed || watch.AllowCalibrated);
+    };
 
     /// <summary>The same gates as direct input, checked at fire time (a watch may outlive the situation it was armed in).</summary>
     private static string? Blocked(string owner, bool fireRights, bool armedOrAllowed)

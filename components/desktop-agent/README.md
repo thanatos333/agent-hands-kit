@@ -64,7 +64,7 @@ and restart the resident task.
 | `detector sample <id> pos\|neg [--file img --origin x,y]` / `detector calibrate <id>` | [v1.6] Store labelled samples (default: captured live, the same path the watcher uses), then calibrate. **Fire rights only if every positive beats every negative by `--min-margin` (0.05)**; the threshold is the midpoint |
 | `detector probe [id ...]` / `detector list` / `detector remove <id>` | [v1.6] Scores now / definitions with calibration summaries / remove |
 | `watch '<json>' [--add] [--interval ms]` / `watch clear` | [v1.6] Arm server-side reflexes: when a detector fires, release held keys, cancel the running plan, wait `settleMs`, press `then`. Checked every ~15 ms, independent of the caller |
-| `plan '<json steps>' [--cancel]` | [v1.6] Asynchronous timed keys (`["w:300", {"key":"b","ms":80,"at":400}]`); returns at once. A newer plan or a firing watch supersedes it; held keys are always released |
+| `plan '<json steps>' [--cancel]` | [v1.6] Asynchronous timed keys (`["w:300", {"key":"b","ms":80,"at":400}]`); returns at once. A newer plan or a firing watch with `then` or `releaseHeld` supersedes it (a follow-only watch does not); held keys are always released |
 | `events [--since n]` / `watch-status` / `release-all [--clear-watches]` | [v1.6] What fired (with the keys sent), was blocked or saved frames / armed watches, tick cost, last scores, held keys / let go of everything |
 | global `--compact` | [v1.5] Token-saving output (also `DESKTOP_AGENT_COMPACT=1`): one line, Japanese printed as is in UTF-8 instead of `\uXXXX`. Without it the output is unchanged (indented, escaped) |
 
@@ -113,7 +113,7 @@ task needs. The tables below are generated from the same data (`check-docs.ps1` 
 | `program --file graph.json [--dry-run] [--hwnd n --owner name]` | bounded state machine with guarded inputs and timeout recovery | lease hwnd | 1.8 |
 | `sequence <json> \| sequence --file f [--dry-run] [--quiet] [--inline]` | timed steps with checks and local choose branches | lease hwnd | 1.0 |
 | `step ['<json steps>' \| --file f] [--client w \| --window w \| --rect x,y,w,h] [--settle-ms n \| --stable ms --timeout ms \| --no-settle] [--scale s] [--image-out p]` | act, settle, capture in ONE request: the low-latency loop for remote/game control (inline JPEG) | lease hwnd | 1.7.1 |
-| `plan '<json steps>' [--cancel]` | asynchronous timed keys (returns at once); a newer plan or a firing watch supersedes it | lease hwnd | 1.6 |
+| `plan '<json steps>' [--cancel]` | asynchronous timed keys (returns at once); a newer plan or a firing watch with `then`/`releaseHeld` supersedes it | lease hwnd | 1.6 |
 | `guarded-plan '<json steps>' --hwnd n [--takeover-px 12]` | timed keys with pointer takeover and continued guard checks | lease hwnd | dev |
 | `release-all [--clear-watches]` | release every key a plan holds (and disarm watches) | lease | 1.6 |
 | `watch '<json array>' \| watch --file f [--add] [--interval ms] \| watch clear` | react in milliseconds when a detector fires: press keys, shadow-trial a detector, check an expected outcome ("expect":{"det":d,"withinMs":2000,"minScore":0.5 if d is not calibrated yet}); "edge":true fires once per appearance (default for shadow) | lease | 1.6 |
@@ -1112,6 +1112,12 @@ The equivalent standalone JSON request is
 
 - Both options are optional and require delta mode. A stale `since` returns
   a fresh full tree immediately. Replace the local tree, including IDs.
+  Revisions are unique across agent restarts, so a `since` from an earlier
+  agent process is always stale.
+- A server without delta snapshots (an older Windows agent, the macOS agent)
+  must not answer with a plain snapshot: the macOS agent refuses the options
+  with `NOT_SUPPORTED_ON_MACOS`, and the CLI reports a reply without `v:1`
+  and `revision` as `DELTA_NOT_SUPPORTED` (exit 1).
 - The wait (1–30000 ms) pins the first resolved window. It returns on any
   observed change. Check the specific element and expected state before
   concluding the operation succeeded. A timeout returns `timedOut:true`,

@@ -122,6 +122,11 @@ extension Agent {
             try attachImage(&o, shot, inline: inline)
             return .object(o)
         case "snapshot":
+            // Delta snapshots are Windows-only. Refuse their options explicitly: a plain snapshot
+            // returned for them would read as a completed (waited) delta to a caller that checks ok.
+            for key in ["deltaSession", "since", "waitChangeMs", "resetDelta"] where Req.present(req, key) != nil {
+                throw notSupported("snapshot \(key)")
+            }
             try ensureUnlocked(action)
             let hwnd: Int64
             if let sel = try Req.optString(req, "window") { hwnd = try resolveWindow(sel).hwnd }

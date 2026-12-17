@@ -36,9 +36,12 @@ struct Session {
     RECT bounds{};
     RECT staged{};
     UINT width = 0, height = 0;
-    bool acquired = false;
+        bool acquired = false;
+        // Why the last ahkAcquire returned what it did (REVIEW.md low 14): S_FALSE alone cannot
+        // tell a timeout from a cursor-only or protected-content update.
+        int lastAcquire = 0; // 0 new desktop image, 1 timeout, 2 cursor-only, 3 protected content masked out
 
-    HRESULT open(IDXGIAdapter3** queryOnly = nullptr) {
+        HRESULT open(IDXGIAdapter3** queryOnly = nullptr) {
         ComPtr<IDXGIFactory1> factory;
         TRY(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
         for (UINT a = 0; ; ++a) {
@@ -133,15 +136,25 @@ API HRESULT ahkTrack(Session* s, int x, int y, int w, int h, int rgb, int tol, U
 API HRESULT ahkAcquire(Session* s, UINT waitMs) {
     DXGI_OUTDUPL_FRAME_INFO info{};
     ComPtr<IDXGIResource> resource;
-    HRESULT hr = s->duplication->AcquireNextFrame(waitMs, &info, &resource);
-    if (hr == DXGI_ERROR_WAIT_TIMEOUT) return S_FALSE;
-    TRY(hr);
-    s->acquired = true;
-    // A cursor-only notification is not a new desktop image.
-    if (!info.LastPresentTime.QuadPart || info.ProtectedContentMaskedOut) return S_FALSE;
+        s->lastAcquire = 1;
+        HRESULT hr = s->duplication->AcquireNextFrame(waitMs, &info, &resource);
+        if (hr == DXGI_ERROR_WAIT_TIMEOUT) return S_FALSE;
+        s->lastAcquire = -1;
+        TRY(hr);
+        s->acquired = true;
+        // A cursor-only notification is not a new desktop image.
+        if (!info.LastPresentTime.QuadPart) { s->lastAcquire = 2; return S_FALSE; }
+        if (info.ProtectedContentMaskedOut) { s->lastAcquire = 3; return S_FALSE; }
+        s->lastAcquire = 0;
     s->present = info.LastPresentTime;
     s->accumulated = info.AccumulatedFrames;
     return resource.As(&s->frame);
+}
+
+API HRESULT ahkAcquireKind(Session* s, int* kind) {
+    if (!s || !kind) return E_INVALIDARG;
+    *kind = s->lastAcquire;
+    return S_OK;
 }
 
 API HRESULT ahkFrameTiming(Session* s, LONGLONG* present, UINT* accumulated) {
