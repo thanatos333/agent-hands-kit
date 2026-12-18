@@ -147,7 +147,8 @@
     <p class="sub">The parts of the kit, as they sit in the repository.</p>
     <table>
       <tr><th style="width:30%">Part</th><th>Contents</th></tr>
-      <tr><td><code>desktop-agent/</code></td><td class="c">The C# / .NET desktop GUI agent (v1.8.0), its detailed README, and the thin client <code>desktop.ps1</code>. Localhost + token auth only</td></tr>
+      <tr><td><code>desktop-agent/</code></td><td class="c">The C# / .NET desktop GUI agent (v1.8.0), its detailed README, and the thin client <code>desktop.ps1</code>. Localhost + token auth only</td></tr>
+
       <tr><td><code>desktop-agent-macos/</code></td><td class="c">The native Swift macOS agent: the same protocol and action vocabulary on the same port, as a universal binary</td></tr>
       <tr><td><code>app-wrappers/</code></td><td class="c">Seven batch wrappers (Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice / img-peek)</td></tr>
       <tr><td><code>powershell-tools/</code></td><td class="c">Thirteen tools: delegation, jobs, locking, web reading, full-text search, self-scheduling, and more</td></tr>
@@ -162,17 +163,8 @@
 
   <section id="example">
     <h2>In practice: a demo video, made entirely by AI</h2>
-    <p class="sub">Two demos, both real operation — no mock-ups. First, Claude drawing an illustration in MediBang Paint with mouse and keyboard only. Below it, a demo video for the open-source CAD "SolidCraft", produced end to end by AI agents using this kit — from screen recording to narration.</p>
+    <p class="sub">Real operation — no mock-ups. Claude drawing an illustration in MediBang Paint with mouse and keyboard only, through this kit.</p>
     <p style="margin:0 0 14px"><a href="https://youtu.be/xSapT3aN2Sw"><img src="assets/demo-drawing-en.jpg" alt="Claude drawing an illustration in MediBang Paint with mouse and keyboard only - watch on YouTube" style="width:100%;border-radius:10px;border:1px solid rgba(128,128,128,.35)"></a><br><span style="color:var(--muted)">Claude drawing in MediBang Paint through this kit (<a href="https://youtu.be/xSapT3aN2Sw">2-min video</a>: real screen recording, sped up).</span></p>
-    <div style="display:flex;gap:12px;flex-wrap:wrap">
-      <img src="assets/example-hinge.jpg" alt="A hinge modeled in SolidCraft by an AI agent" style="flex:1 1 320px;min-width:280px;width:100%;border-radius:10px;border:1px solid rgba(128,128,128,.35)">
-      <div style="flex:1 1 320px;min-width:280px;width:100%"><div style="position:relative;padding-top:56.25%;border-radius:10px;overflow:hidden;border:1px solid rgba(128,128,128,.35)"><iframe src="https://www.youtube-nocookie.com/embed/olbPBROgM3w" title="Demo video: an AI operates CAD and generates the VOICEVOX narration" loading="lazy" allowfullscreen style="position:absolute;top:0;left:0;width:100%;height:100%;border:0"></iframe></div></div>
-    </div>
-    <ul class="principles" style="margin-top:16px">
-      <li><b>Recording</b> <span>— The desktop agent screen-recorded another AI (Claude) operating SolidCraft: modeling a hinge, checking its revolute joint, and creating the drawing. Captions were added in editing.</span></li>
-      <li><b>Narration</b> <span>— The <code>voicevox-harness</code> (vv-say) drove VOICEVOX without its GUI and generated scene-by-scene commentary matched to the captions, verified by measuring the output's F0 contour.</span></li>
-      <li><b>Assembly</b> <span>— The narration was placed at each scene's start and mixed into the final video. Scriptwriting included — the only human input was the instructions.</span></li>
-    </ul>
   </section>
 
   <section id="reflexes">
