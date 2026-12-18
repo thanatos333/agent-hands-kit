@@ -98,6 +98,7 @@
   <section>
     <h1>Setup Guide</h1>
     <p class="sub">How Agent Hands Kit gets installed on a Windows PC: an AI agent does it, following this guide. There is no manual install path — this page is the agent's procedure, written so you can read along.</p>
+    <div class="note"><b>On a Mac?</b> The same one sentence works. The agent downloads the macOS agent from the repository's <a href="https://github.com/thanatos333/agent-hands-kit/releases">releases</a> and follows the README in <code>desktop-agent-macos/</code> — the procedure below is the Windows one.</div>
     <div class="flow">
       <div class="box"><b>You</b><span>say one sentence</span></div>
       <div class="arr">→</div>
@@ -162,9 +163,9 @@ Start-ScheduledTask -TaskName "AronaDesktopAgent"</code></pre>
     <h3>Step 2 — PowerShell tools</h3>
     <ol class="steps">
       <li><b class="t">Pick a home folder and copy</b><p>For example, create <code>C:\agent-home</code> and copy the contents of <code>components\powershell-tools\</code> and <code>components\app-wrappers\</code> into <code>C:\agent-home\tools\</code>.</p></li>
-      <li><b class="t">Set the AGENT_HOME variable</b><p>The tools use this as their home. Set it once:</p>
+      <li><b class="t">No environment variable to set</b><p>Since v0.5 the tools take their home folder from their own location (the folder above <code>tools\</code>), so there is nothing to configure. Only if you want the home somewhere else, set the optional <code>AGENT_HOME</code> override and reopen PowerShell:</p>
       <pre><code>[Environment]::SetEnvironmentVariable('AGENT_HOME', 'C:\agent-home', 'User')</code></pre></li>
-      <li><b class="t">Try one in a new PowerShell window</b><p>Reopen the window (so it reads the variable), then:</p>
+      <li><b class="t">Try one</b><p>In a PowerShell window:</p>
       <pre><code>powershell -ExecutionPolicy Bypass -File C:\agent-home\tools\tool-help.ps1</code></pre>
       <p>If Windows says script execution is disabled, the <code>-ExecutionPolicy Bypass</code> flag in the examples handles it per run. The full list is in <code>components/powershell-tools/INDEX.md</code>. A few tools (like <code>delegate.ps1</code>) are working examples from the author's own setup — adapt them before use.</p></li>
     </ol>
