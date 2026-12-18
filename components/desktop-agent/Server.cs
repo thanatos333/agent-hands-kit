@@ -332,16 +332,17 @@ internal static class Server
             {
                 data = ReadEvents(req, select:false);
             }
-            else if (action == "wait-for" && req.ContainsKey("any"))
-            {
-                // Standalone observation releases the desktop between polls.
-                data = WaitAny(req, standalone:true);
-            }
             else if (action == "wait-for" && req.ContainsKey("waitPolicy"))
             {
                 // SPEC-3: a standalone signal wait also releases the desktop
                 // between evaluations; the gate is taken per evaluation only.
+                // (Checked before "any" so waitPolicy+any is refused, not run.)
                 data = WaitForSignalStandalone(req);
+            }
+            else if (action == "wait-for" && req.ContainsKey("any"))
+            {
+                // Standalone observation releases the desktop between polls.
+                data = WaitAny(req, standalone:true);
             }
             else
             {
@@ -1964,6 +1965,9 @@ internal static class Server
         var ctx = new WaitContext(0, timeoutMs, policy.StableMs);
         var wanted = WaitCore.Classify(cond);
         using var slot = WaitSlots.TryAcquire();
+        // Test hook (acceptance harness only): AHK_WAIT_DROP_SIGNALS=1 drops
+        // every notification so the periodic safety net is measured alone.
+        bool dropSignals = Environment.GetEnvironmentVariable("AHK_WAIT_DROP_SIGNALS") == "1";
         WinEventSignal? winSig = null;
         SnapshotSignal? uiaSig = null;
         long uiaHwnd = 0;
@@ -1980,7 +1984,7 @@ internal static class Server
         }
         try
         {
-            if (slot != null && wanted.HasFlag(WaitSource.Window))
+            if (slot != null && !dropSignals && wanted.HasFlag(WaitSource.Window))
             {
                 var ws = new WinEventSignal();
                 if (ws.Available) { winSig = ws; lastWinCount = ws.Count; }
@@ -1999,7 +2003,7 @@ internal static class Server
                 }
                 else met = ConditionMet(cond, out observed);
                 // (Re)attach the UIA signal to the current foreground window.
-                if (slot != null && uiaWanted)
+                if (slot != null && !dropSignals && uiaWanted)
                 {
                     long fg = DesktopOps.ForegroundInfo().Hwnd;
                     if (fg != 0 && fg != uiaHwnd)

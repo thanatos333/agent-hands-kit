@@ -99,7 +99,7 @@ task needs. The tables below are generated from the same data (`check-docs.ps1` 
 | `find-image --file t.png [--region r \| --window w] [--threshold 0.85] [--scales 1,1.25,1.5]` | locate an element by its picture (one-off; for repeated fast checks use a detector) |  | 1.0 |
 | `find-text <text> [--region r \| --window w] [--lang ja-JP]` | locate visible text by OCR |  | 1.0 |
 | `wait-stable [--rect r \| --window w] [--stable ms] [--timeout ms]` | wait until a region stops changing (instead of sleeps) |  | 1.4 |
-| `wait-for --window-exists t \| --window-gone t \| --fg-title t \| --text t \| --pixel x,y,#RRGGBB \| --any json [--stable-ms n] [--timeout ms]` | wait for a condition or the first matching alternative |  | 1.5 |
+| `wait-for --window-exists t \| --window-gone t \| --fg-title t \| --text t \| --pixel x,y,#RRGGBB \| --any json [--stable-ms n] \| --wait-policy signal [--stable-ms n] [--timeout ms]` | wait for a condition or the first matching alternative; waitPolicy=signal (SPEC-3, wait.signal.v1) wakes on WinEvent/UIA notifications with the 150ms periodic check kept as fallback, per-step via waitPolicy on sequence/step precond/expect |  | 1.5 |
 | `focus <hwnd\|title> [--strict]` | bring a window to the front | lease | 1.0 |
 | `close <hwnd\|title> [--expect-process p] [--expect-title t]` | close a window safely (no keyboard, no focus needed) | lease | 1.4 |
 | `click <elementId> \| click --xy x,y \| click --anchor w --rel dx,dy [--button b] [--count n]` | click a control or a point | lease hwnd | 1.0 |
