@@ -12,6 +12,10 @@ internal sealed class SnapshotSignal : IDisposable
     private AutomationElement? root;
     private bool properties, structure, acquired;
 
+    /// <summary>SPEC-3: lets a signal wait sleep on this signal together with
+    /// other handles (WaitHandle.WaitAny). Consumption is the AutoResetEvent's.</summary>
+    internal WaitHandle WakeHandle => wake;
+
     internal void Listen(nint hwnd)
     {
         if (!Slots.Wait(0)) return;
