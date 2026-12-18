@@ -19,6 +19,7 @@
     <Compile Include="..\desktop-agent\LocalChoice.cs" Link="LocalChoice.cs" />
     <Compile Include="..\desktop-agent\ReflexEvents.cs" Link="ReflexEvents.cs" />
     <Compile Include="..\desktop-agent\GoalCore.cs" Link="GoalCore.cs" />
+    <Compile Include="..\desktop-agent\WaitCore.cs" Link="WaitCore.cs" />
   </ItemGroup>
 
 </Project>
