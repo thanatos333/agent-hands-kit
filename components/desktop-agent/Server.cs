@@ -49,7 +49,7 @@ internal static class Server
         "click", "drag", "scroll", "move", "path", "key", "keydown", "keyup", "hold",
         "raw", "program", "sequence", "step", "type", "setvalue", "scrollintoview", "paste", "focus", "launch",
         "pen-down", "pen-move", "pen-up", "pen-stroke", "close", "mouse-stream",
-        "plan", "guarded-plan", "watch", "release-all",   // watches press keys later, so arming one is input too
+        "plan", "guarded-plan", "watch", "goal-run", "release-all",   // watches press keys later, so arming one is input too
     };
     /// <summary>Actions where a --hwnd binding is enforced (focus/launch are
     /// exempt: changing the foreground is their job; close is exempt because it
@@ -81,6 +81,28 @@ internal static class Server
                 else _lease = new LeaseState { Owner = owner, Expires = now + AutoLeaseTtl, Explicit = false };
             }
         }
+    }
+
+    /// <summary>SPEC-1: while a goal run is active, other input is refused
+    /// (goal-run itself, goal-status, goal-cancel and release-all keep
+    /// priority: a resend must be able to attach to the running run).</summary>
+    private static void GoalGate(JsonObject req, string action)
+    {
+        if (!InputActions.Contains(action)) return;
+        if (action is "goal-run" or "goal-status" or "goal-cancel" or "release-all") return;
+        if (GoalRuns.AnyActive)
+            throw new AgentError("GOAL_BUSY",
+                "a goal run is active; other input is refused until it finishes",
+                "goal-status shows the active run; goal-cancel stops it, release-all always works");
+    }
+
+    /// <summary>True while a synchronous desktop operation (program, step,
+    /// sequence) holds the desktop gate: goal-run admission treats it as a
+    /// competing operation. Probes by acquiring and releasing at once.</summary>
+    internal static bool DesktopBusyProbe()
+    {
+        if (DesktopGate.Wait(0)) { DesktopGate.Release(); return false; }
+        return true;
     }
 
     /// <summary>v1.6: for watches, which press keys long after they were armed: the holder of a live lease
@@ -295,6 +317,7 @@ internal static class Server
             if (action is not ("ping" or "status" or "idle" or "stop-server" or "lease-acquire" or "lease-release" or "lease-status"))
             {
                 LeaseGate(req, action);
+                GoalGate(req, action);
                 HwndBindGate(req, action);
             }
 
@@ -303,6 +326,7 @@ internal static class Server
             {
                 data = DispatchMeta(action);
             }
+            else if (action is "goal-run" or "goal-status" or "goal-cancel") data = GoalRuns.Handle(action, req);
             else if (action == "program") data = RunProgram(req);
             else if (action == "events" && (req.ContainsKey("waitMs") || req.ContainsKey("limit")))
             {
@@ -405,6 +429,13 @@ internal static class Server
         return string.Join(" ", parts);
     }
 
+    private static JsonArray Features()
+    {
+        var features = new JsonArray();
+        features.Add(GoalRuns.FeatureId);
+        return features;
+    }
+
     private static JsonNode DispatchMeta(string action)
     {
         switch (action)
@@ -441,6 +472,9 @@ internal static class Server
                     ["workingSetMB"] = Math.Round(System.Diagnostics.Process.GetCurrentProcess().WorkingSet64 / 1048576.0, 1),
                     ["privateMemoryMB"] = Math.Round(System.Diagnostics.Process.GetCurrentProcess().PrivateMemorySize64 / 1048576.0, 1),
                     ["startedWithToken"] = true,
+                    // Feature advertisement (empty = nothing advertised)
+                    ["instanceId"] = GoalRuns.InstanceId,
+                    ["features"] = Features(),
                 };
             }
             default:

@@ -643,6 +643,26 @@ internal static class Program
                 break;
             }
             case "watch-status": req["action"] = "watch-status"; break;
+            case "goal":
+            {
+                string sub = p.Pos(0, "").ToLowerInvariant();
+                if (sub == "run")
+                {
+                    string goalPath = p.Flag("file") ?? throw new InvalidOperationException("goal run needs --file <json>");
+                    if (JsonNode.Parse(File.ReadAllText(goalPath)) is not JsonObject goalBody)
+                        throw new AgentError("BAD_ARGUMENT", "goal --file must contain one JSON object");
+                    foreach (var kv in goalBody) req[kv.Key] = kv.Value?.DeepClone();
+                    req["action"] = "goal-run";   // the file does not choose the action
+                }
+                else if (sub is "status" or "cancel")
+                {
+                    req["action"] = "goal-" + sub;
+                    req["runId"] = p.Flag("id") ?? throw new InvalidOperationException($"goal {sub} needs --id <runId>");
+                }
+                else throw new InvalidOperationException("goal run|status|cancel");
+                if (p.Flag("instance") is string goalInstance) req["instanceId"] = goalInstance;
+                break;
+            }
             case "events":
                 req["action"] = "events";
                 if (p.Switch("since") || p.Switch("wait-ms") || p.Switch("limit"))
@@ -1000,6 +1020,10 @@ internal static class Program
                      notify-only trial; "expect":{"det":id2,"withinMs":2000} turns each
                      fire into an outcome event (confirmed / unconfirmed).
           watch-status                                   armed watches, tick cost, last scores
+          goal run --file f.json | goal status --id <runId> | goal cancel --id <runId> [--owner o] [--instance id]
+                     (SPEC-1) one request: wait for the trigger detector, send the
+                     recipe's single key once, confirm on the success detector,
+                     clean up. v1 recipe: gym-enter-v1 (reflex-gym Enter).
           events [--since n] [--limit n] [--wait-ms n]    read a page, optionally waiting for new events
           plan '<json steps>' [--cancel]                 asynchronous timed keys (returns at once);
                      a newer plan or a firing watch supersedes it
