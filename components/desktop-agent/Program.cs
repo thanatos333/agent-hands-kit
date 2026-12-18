@@ -764,8 +764,18 @@ internal static class Program
                 if (p.Switch("since") || (p.Flag("since") != null && p.Flag("any") == null))
                     throw new AgentError("BAD_ARGUMENT", "use --since N with event alternatives");
                 if (p.Flag("since") is string cursor) req["since"] = long.Parse(cursor);
-                if (p.Switch("any") || p.Switch("stable-ms"))
-                    throw new AgentError("BAD_ARGUMENT", "--any and --stable-ms require values");
+                if (p.Switch("any") || p.Switch("stable-ms") || p.Switch("wait-policy"))
+                    throw new AgentError("BAD_ARGUMENT", "--any, --stable-ms and --wait-policy require values");
+                // SPEC-3: --wait-policy signal [--stable-ms n] builds the
+                // waitPolicy object for a single condition (not with --any).
+                if (p.Flag("wait-policy") is string wpol)
+                {
+                    if (wpol != "signal") throw new AgentError("BAD_ARGUMENT", "--wait-policy must be 'signal'");
+                    if (p.Flag("any") != null) throw new AgentError("BAD_ARGUMENT", "--wait-policy cannot be combined with --any");
+                    var wpo = new JsonObject { ["mode"] = "signal" };
+                    if (p.Flag("stable-ms") != null) wpo["stableMs"] = p.FlagInt("stable-ms", 0);
+                    req["waitPolicy"] = wpo;
+                }
                 if (p.Flag("any") is string alternatives)
                 {
                     if (cond.Count != 0 || p.Flag("cond") != null)
@@ -776,7 +786,8 @@ internal static class Program
                 }
                 else
                 {
-                    if (p.Flag("stable-ms") != null) throw new AgentError("BAD_ARGUMENT", "--stable-ms requires --any");
+                    if (p.Flag("stable-ms") != null && p.Flag("wait-policy") == null)
+                        throw new AgentError("BAD_ARGUMENT", "--stable-ms requires --any or --wait-policy signal");
                     req["cond"] = cond;
                 }
                 req["timeoutMs"] = p.FlagInt("timeout", 5000);
@@ -908,7 +919,7 @@ internal static class Program
                      TEXT-FIRST observation (v1.5): foreground window, other windows,
                      focused element, named controls (clickable ids), and with --ocr
                      the OCR'd lines of the window/rect. Try this before any screenshot.
-          wait-for <condition> [--timeout ms] [--not] [--no-fail-shot]
+          wait-for <condition> [--timeout ms] [--not] [--no-fail-shot] [--wait-policy signal [--stable-ms n]]
           wait-for --any '[{"windowExists":"Save"},{"windowExists":"Error"}]' [--stable-ms n] [--timeout ms]
                      Returns the first matching zero-based index in matched.
           wait-for --any '[{"event":{"type":"track-lost","id":"marker"}}]' [--since n] [--timeout ms]

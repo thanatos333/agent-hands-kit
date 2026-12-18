@@ -337,6 +337,12 @@ internal static class Server
                 // Standalone observation releases the desktop between polls.
                 data = WaitAny(req, standalone:true);
             }
+            else if (action == "wait-for" && req.ContainsKey("waitPolicy"))
+            {
+                // SPEC-3: a standalone signal wait also releases the desktop
+                // between evaluations; the gate is taken per evaluation only.
+                data = WaitForSignalStandalone(req);
+            }
             else
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -433,6 +439,7 @@ internal static class Server
     {
         var features = new JsonArray();
         features.Add(GoalRuns.FeatureId);
+        features.Add(WaitCore.FeatureId);
         return features;
     }
 
@@ -780,6 +787,18 @@ internal static class Server
                         throw new AgentError("BAD_ARGUMENT", $"unknown condition key '{kv.Key}'", "keys: " + string.Join(", ", ConditionKeys));
                 int timeoutMs = Math.Clamp(OptInt(req, "timeoutMs", 5000), 100, 60000);
                 var sw = System.Diagnostics.Stopwatch.StartNew();
+                if (req.ContainsKey("waitPolicy"))
+                {
+                    // Reached only inside a gate-held context (e.g. a sequence
+                    // step doing wait-for): exclusivity is the caller's.
+                    var policy = ParseWaitPolicy(req["waitPolicy"], req, "timeoutMs", 5000, out timeoutMs);
+                    if (WaitForCondition(cond, timeoutMs, policy, standalone: false, out string sObs, out var sStats))
+                        return new JsonObject { ["met"] = true, ["waitedMs"] = sw.ElapsedMilliseconds, ["observed"] = sObs.Trim(), ["waitStats"] = sStats };
+                    var sDetail = new JsonObject { ["waitedMs"] = sw.ElapsedMilliseconds, ["observed"] = sObs.Trim(), ["waitStats"] = sStats };
+                    if (OptBool(req, "failShot", true) && ObserveOps.FailShot(ShotsDir, CondRect(cond)) is string sfp) sDetail["failShot"] = sfp;
+                    throw new AgentError("WAIT_TIMEOUT", $"condition not met within {timeoutMs} ms: {cond.ToJsonString()}",
+                        "look at 'observed' first; open failShot only if that is not enough", sDetail);
+                }
                 if (WaitForCondition(cond, timeoutMs, out string obs))
                     return new JsonObject { ["met"] = true, ["waitedMs"] = sw.ElapsedMilliseconds, ["observed"] = obs.Trim() };
                 var detail = new JsonObject { ["waitedMs"] = sw.ElapsedMilliseconds, ["observed"] = obs.Trim() };
@@ -1887,9 +1906,158 @@ internal static class Server
         }
     }
 
+    /// <summary>Validate a waitPolicy node strictly (BAD_ARGUMENT before any
+    /// side effect). timeoutKey names the sibling timeout field the policy
+    /// applies to; the timeout itself must be an explicit integer in
+    /// 100..60000 when present.</summary>
+    private static WaitPolicy ParseWaitPolicy(JsonNode? node, JsonObject holder, string timeoutKey, int defaultTimeoutMs, out int timeoutMs)
+    {
+        timeoutMs = defaultTimeoutMs;
+        if (holder.ContainsKey(timeoutKey))
+        {
+            string? terr = WaitCore.ValidateTimeout(holder[timeoutKey], timeoutKey);
+            if (terr != null) throw new AgentError("BAD_ARGUMENT", terr);
+            timeoutMs = holder[timeoutKey]!.GetValue<int>();
+        }
+        var (policy, error) = WaitCore.ParsePolicy(node, timeoutMs);
+        if (error != null) throw new AgentError("BAD_ARGUMENT", error);
+        return policy!;
+    }
+
+    /// <summary>Standalone wait-for with waitPolicy=signal. Runs outside the
+    /// gate-held dispatch: DesktopGate is taken only around each condition
+    /// evaluation, so other desktop work is not blocked while waiting.</summary>
+    private static JsonObject WaitForSignalStandalone(JsonObject req)
+    {
+        EnsureUnlocked("wait-for");
+        if (req.ContainsKey("any"))
+            throw new AgentError("BAD_ARGUMENT", "waitPolicy cannot be combined with any");
+        if (req["cond"] is not JsonObject cond || cond.Count == 0)
+            throw new AgentError("BAD_ARGUMENT", "wait-for needs a condition",
+                "e.g. wait-for --window-exists \"名前を付けて保存\" --wait-policy signal");
+        foreach (var kv in cond)
+            if (!ConditionKeys.Contains(kv.Key))
+                throw new AgentError("BAD_ARGUMENT", $"unknown condition key '{kv.Key}'", "keys: " + string.Join(", ", ConditionKeys));
+        var policy = ParseWaitPolicy(req["waitPolicy"], req, "timeoutMs", 5000, out int timeoutMs);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        if (WaitForCondition(cond, timeoutMs, policy, standalone: true, out string obs, out var stats))
+            return new JsonObject { ["met"] = true, ["waitedMs"] = sw.ElapsedMilliseconds, ["observed"] = obs.Trim(), ["waitStats"] = stats };
+        var detail = new JsonObject { ["waitedMs"] = sw.ElapsedMilliseconds, ["observed"] = obs.Trim(), ["waitStats"] = stats };
+        if (OptBool(req, "failShot", true) && ObserveOps.FailShot(ShotsDir, CondRect(cond)) is string fp) detail["failShot"] = fp;
+        throw new AgentError("WAIT_TIMEOUT", $"condition not met within {timeoutMs} ms: {cond.ToJsonString()}",
+            "look at 'observed' first; open failShot only if that is not enough", detail);
+    }
+
+    /// <summary>SPEC-3 signal wait: notifications (WinEvent for window-family
+    /// conditions, SnapshotSignal for uiaText) wake an immediate re-evaluation;
+    /// the 150 ms periodic re-check stays as the safety net, and stability
+    /// (stableMs) is timed from the first true observation and reset by any
+    /// false one. In a sequence (standalone=false) the caller's exclusivity is
+    /// kept for the whole wait; standalone waits take DesktopGate only around
+    /// evaluations. Callbacks never take the gate. Subscriptions are always
+    /// released, and at most WaitCore.MaxConcurrentWaits signal waits run at
+    /// once (beyond that, or when a subscription fails, the wait degrades to
+    /// the periodic check and reports source "poll").</summary>
+    private static bool WaitForCondition(JsonObject cond, int timeoutMs, WaitPolicy policy, bool standalone, out string observed, out JsonObject waitStats)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var ctx = new WaitContext(0, timeoutMs, policy.StableMs);
+        var wanted = WaitCore.Classify(cond);
+        using var slot = WaitSlots.TryAcquire();
+        WinEventSignal? winSig = null;
+        SnapshotSignal? uiaSig = null;
+        long uiaHwnd = 0;
+        bool uiaWanted = wanted.HasFlag(WaitSource.Uia);
+        int lastWinCount = 0;
+        bool fallback = false;
+        observed = "";
+        string EffectiveSource()
+        {
+            var eff = WaitSource.Poll;
+            if (winSig != null) eff |= WaitSource.Window;
+            if (uiaSig != null) eff |= WaitSource.Uia;
+            return WaitCore.SourceName(eff);
+        }
+        try
+        {
+            if (slot != null && wanted.HasFlag(WaitSource.Window))
+            {
+                var ws = new WinEventSignal();
+                if (ws.Available) { winSig = ws; lastWinCount = ws.Count; }
+                else ws.Dispose();
+            }
+            while (true)
+            {
+                if (!_running || File.Exists(StopPath)) throw new InvalidOperationException("wait stopped");
+                long now = sw.ElapsedMilliseconds;
+                bool met;
+                if (standalone)
+                {
+                    DesktopGate.Wait();
+                    try { met = ConditionMet(cond, out observed); }
+                    finally { DesktopGate.Release(); }
+                }
+                else met = ConditionMet(cond, out observed);
+                // (Re)attach the UIA signal to the current foreground window.
+                if (slot != null && uiaWanted)
+                {
+                    long fg = DesktopOps.ForegroundInfo().Hwnd;
+                    if (fg != 0 && fg != uiaHwnd)
+                    {
+                        uiaSig?.Dispose();
+                        uiaSig = new SnapshotSignal();
+                        uiaSig.Listen((nint)fg);
+                        uiaHwnd = fg;
+                    }
+                }
+                if (ctx.RecordCheck(now, met, fallback)) { waitStats = ctx.Stats(EffectiveSource()); return true; }
+                if (now >= ctx.DeadlineMs) { waitStats = ctx.Stats(EffectiveSource()); return false; }
+                long wake = ctx.NextWakeMs(sw.ElapsedMilliseconds);
+                bool stableWake = ctx.LastMet && ctx.FirstTrueMs is long ft && ft + ctx.StableMs == wake && wake < ctx.NextPeriodicMs;
+                int waitMs = (int)Math.Max(0, Math.Min(wake - sw.ElapsedMilliseconds, ctx.DeadlineMs - sw.ElapsedMilliseconds));
+                bool signalled = false;
+                if (waitMs > 0)
+                {
+                    var handles = new List<WaitHandle>();
+                    if (winSig != null) handles.Add(winSig.WakeHandle);
+                    if (uiaSig != null) handles.Add(uiaSig.WakeHandle);
+                    if (handles.Count > 0)
+                    {
+                        int idx = WaitHandle.WaitAny(handles.ToArray(), waitMs);
+                        if (idx != WaitHandle.WaitTimeout)
+                        {
+                            signalled = true;
+                            if (uiaSig != null && idx == handles.IndexOf(uiaSig.WakeHandle)) ctx.OnSignal(ctx.Generation);
+                        }
+                    }
+                    else Thread.Sleep(waitMs);
+                }
+                if (winSig != null)
+                {
+                    int c = winSig.Count;
+                    if (c != lastWinCount)
+                    {
+                        int delta = c - lastWinCount;
+                        lastWinCount = c;
+                        winSig.Consume();
+                        for (int k = 0; k < delta; k++) ctx.OnSignal(ctx.Generation);
+                        signalled = true;
+                    }
+                }
+                fallback = !ctx.SignalPending && !stableWake && !signalled;
+            }
+        }
+        finally
+        {
+            ctx.MarkDisposed();
+            uiaSig?.Dispose();
+            winSig?.Dispose();
+        }
+    }
+
     private static readonly HashSet<string> StepControlKeys = new(StringComparer.Ordinal)
     {
-        "do", "delay", "precond", "expect", "precondTimeoutMs", "expectTimeoutMs",
+        "do", "delay", "precond", "expect", "precondTimeoutMs", "expectTimeoutMs", "waitPolicy",
         "pixel", "regionDominant", "pixelChanged", "regionChanged", "settle",
         "windowExists", "windowGone", "textRect", "textLang", "not",
     };
@@ -2056,6 +2224,23 @@ internal static class Server
     /// "receipt" (default true: attach a cropped screenshot of the drawn area).</summary>
     private static JsonObject RunSequence(JsonArray steps, bool dryRun, long guardHwnd, bool wantReceipt, bool inline, JsonObject request)
     {
+        // SPEC-3: validate every step's waitPolicy before any step runs (and
+        // before any subscription exists). A policy belongs on individual
+        // steps, never on the sequence request itself, never on choose, and
+        // only on steps that actually wait (precond and/or expect).
+        if (request.ContainsKey("waitPolicy"))
+            throw new AgentError("BAD_ARGUMENT", "waitPolicy belongs on individual steps, not on the sequence request");
+        foreach (var sn in steps)
+        {
+            if (sn is not JsonObject so || !so.ContainsKey("waitPolicy")) continue;
+            if (so["do"]?.GetValue<string>() == "choose" || so.ContainsKey("cases"))
+                throw new AgentError("BAD_ARGUMENT", "waitPolicy is not supported on choose steps");
+            bool hasPre = so["precond"] is JsonObject, hasExp = so["expect"] is JsonObject;
+            if (!hasPre && !hasExp)
+                throw new AgentError("BAD_ARGUMENT", "waitPolicy requires a precond or an expect condition on the same step");
+            if (hasPre) ParseWaitPolicy(so["waitPolicy"], so, "precondTimeoutMs", 3000, out _);
+            if (hasExp) ParseWaitPolicy(so["waitPolicy"], so, "expectTimeoutMs", 5000, out _);
+        }
         Dictionary<int, LocalChoice>? programs = null;
         JsonArray? decisions = null;
         for (int i = 0; i < steps.Count; i++)
@@ -2093,6 +2278,7 @@ internal static class Server
                 double startMs = total.Elapsed.TotalMilliseconds;
                 var stepSw = System.Diagnostics.Stopwatch.StartNew();
                 string? note = null;
+                JsonObject? stepWaits = null;
                 try
                 {
                     if (guardHwnd != 0 && NativeMethods.GetForegroundWindow().ToInt64() != guardHwnd)
@@ -2128,7 +2314,16 @@ internal static class Server
                         if (stepObj["precond"] is JsonObject pre)
                         {
                             int preTmo = stepObj["precondTimeoutMs"]?.GetValue<int>() ?? 3000;
-                            if (!WaitForCondition(pre, preTmo, out string preObs))
+                            bool preMet;
+                            string preObs;
+                            if (stepObj.ContainsKey("waitPolicy"))
+                            {
+                                var prePolicy = ParseWaitPolicy(stepObj["waitPolicy"], stepObj, "precondTimeoutMs", 3000, out preTmo);
+                                preMet = WaitForCondition(pre, preTmo, prePolicy, standalone: false, out preObs, out var preStats);
+                                (stepWaits ??= new JsonObject())["precond"] = preStats;
+                            }
+                            else preMet = WaitForCondition(pre, preTmo, out preObs);
+                            if (!preMet)
                                 throw new SequenceStepError("PRECOND_FAILED", $"precondition not met within {preTmo}ms: {pre.ToJsonString()} (observed: {preObs})", CondRect(pre));
                         }
                         if (choosing)
@@ -2161,7 +2356,16 @@ internal static class Server
                         if (stepObj["expect"] is JsonObject exp)
                         {
                             int expTmo = stepObj["expectTimeoutMs"]?.GetValue<int>() ?? 5000;
-                            if (!WaitForCondition(exp, expTmo, out string expObs))
+                            bool expMet;
+                            string expObs;
+                            if (stepObj.ContainsKey("waitPolicy"))
+                            {
+                                var expPolicy = ParseWaitPolicy(stepObj["waitPolicy"], stepObj, "expectTimeoutMs", 5000, out expTmo);
+                                expMet = WaitForCondition(exp, expTmo, expPolicy, standalone: false, out expObs, out var expStats);
+                                (stepWaits ??= new JsonObject())["expect"] = expStats;
+                            }
+                            else expMet = WaitForCondition(exp, expTmo, out expObs);
+                            if (!expMet)
                                 throw new SequenceStepError("EXPECT_FAILED", $"expectation not met within {expTmo}ms: {exp.ToJsonString()} (observed: {expObs})", CondRect(exp));
                         }
                         CollectReceiptPoints(stepObj, doAction, receiptPts);
@@ -2177,12 +2381,14 @@ internal static class Server
                                : doAction == "checkpoint" ? "CHECKPOINT_FAILED" : "STEP_FAILED";
                     failedRect = ex is SequenceStepError se2 ? se2.Rect : doAction == "checkpoint" ? CondRect(stepObj) : null;
                     stepSw.Stop();
-                    report.Add(new JsonObject
+                    var failEntry = new JsonObject
                     {
                         ["i"] = i, ["do"] = doAction, ["startMs"] = Math.Round(startMs, 2),
                         ["durationMs"] = Math.Round(stepSw.Elapsed.TotalMilliseconds, 2),
                         ["ok"] = false, ["error"] = ex.Message,
-                    });
+                    };
+                    if (stepWaits != null) failEntry["waits"] = stepWaits;
+                    report.Add(failEntry);
                     break;
                 }
                 stepSw.Stop();
@@ -2193,6 +2399,7 @@ internal static class Server
                     ["ok"] = true,
                 };
                 if (note != null) entry["note"] = note;
+                if (stepWaits != null) entry["waits"] = stepWaits;
                 report.Add(entry);
             }
         }
