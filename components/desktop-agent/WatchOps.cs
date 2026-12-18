@@ -803,6 +803,95 @@ internal static class WatchOps
         System.Threading.Volatile.Write(ref _planBusyUntilTicks, until);
     }
 
+    // ================================================================ SPEC-1 goal-run support
+    /// <summary>Why a goal run may not take the shared reservation now, or
+    /// null. Reuses the SPEC-2 canon (the watch list, the plan scheduler and
+    /// its busy window); a goal run coexists with notify-only and shadow
+    /// watches, but never with an acting watch, a running plan, or the
+    /// all-shadow DXGI acquisition path (its non-shadow registrations would
+    /// change how existing shadow watches are acquired).</summary>
+    internal static string? GoalConflict()
+    {
+        lock (WatchLock)
+        {
+            if (_watches.Any(w => w.Acts)) return "an acting watch is registered";
+            if (Plans.Held().Length > 0) return "a plan is holding keys";
+            if (System.Diagnostics.Stopwatch.GetTimestamp() < System.Threading.Volatile.Read(ref _planBusyUntilTicks))
+                return "a plan is running or settling";
+            if (UseDxgi(DxgiShadow, _watches)) return "the all-shadow DXGI acquisition path is active";
+            return null;
+        }
+    }
+
+    /// <summary>The current definition of a detector (the end of its
+    /// replacement chain), or null when the id is unknown.</summary>
+    internal static Detector? GoalDetector(string id)
+    {
+        lock (DetLock) return Dets.TryGetValue(id, out var d) ? d.Current() : null;
+    }
+
+    internal static StateInfo GoalDetectorState(Detector d) => StateOf(d);
+
+    /// <summary>A fresh goal observation: score one detector on the live
+    /// screen now and compare with its calibrated threshold. Null when the
+    /// detector is unknown, uncalibrated or its anchor is unavailable.</summary>
+    internal static bool? GoalObserve(string id)
+    {
+        Detector d;
+        lock (DetLock) { if (!Dets.TryGetValue(id, out d!)) return null; d = d.Current(); }
+        if (d.Threshold is not double threshold) return null;
+        var (score, _) = LiveScore(d, false);
+        return score is double s ? s >= threshold : null;
+    }
+
+    /// <summary>Register one dedicated goal watch by reference. The watch is
+    /// non-acting by construction; registration never replaces anything.</summary>
+    internal static void RegisterGoalWatch(Watch w)
+    {
+        lock (WatchLock)
+        {
+            if (_watches.Any(x => x.Id == w.Id))
+                throw new AgentError("BAD_ARGUMENT", $"a watch with id '{w.Id}' is already registered");
+            _watches.Add(w);
+            Monitor.PulseAll(WatchLock);
+            if (_watcher == null)
+            {
+                _watcher = new Thread(WatchLoop) { IsBackground = true, Name = "watcher", Priority = ThreadPriority.AboveNormal };
+                _watcher.Start();
+            }
+        }
+    }
+
+    /// <summary>Remove exactly the goal watch object that was registered
+    /// (owner-unit deregistration: other owners' watches are untouched).</summary>
+    internal static bool UnregisterGoalWatch(Watch w)
+    {
+        lock (WatchLock) return Unregister(x => ReferenceEquals(x, w)) > 0;
+    }
+
+    /// <summary>Start the goal run's single key send on the shared scheduler,
+    /// with the caller's extra pre-press guard and monitor composed over the
+    /// standard plan gates (STOP file, lease, lock state, foreground).</summary>
+    internal static long StartGoalPlan(List<Step> steps, int delayMs, long hwnd, string origin, string owner,
+        Func<string?> extraBlocked, Func<string?>? monitor)
+    {
+        long gen = Plans.Start(steps, delayMs, true, origin,
+            () => PlanBlocked(owner, hwnd, null) ?? extraBlocked(), System.Diagnostics.Stopwatch.GetTimestamp(), monitor);
+        NotePlanBusy(steps, delayMs);
+        return gen;
+    }
+
+    internal static PlanScheduler.Dispatch? GoalLastDispatch() => Plans.LastWatchDispatch;
+
+    internal static string[] GoalHeldKeys() => Plans.Held();
+
+    /// <summary>Cancel the current plan (the goal run's own, under the
+    /// reservation) without touching the busy window: supersede it with an
+    /// empty plan, which also releases any keys it holds.</summary>
+    internal static void GoalCancelPlan(string origin) => Plans.Start(new List<Step>(), 0, true, origin, () => null);
+
+    internal static int GoalReleasePlanKeys() => Plans.ReleaseAll();
+
     public static List<Step> ParseSteps(JsonNode? node, int maxAt = 10000)
     {
         var list = new List<Step>();
@@ -887,6 +976,9 @@ internal static class WatchOps
 
     public static JsonNode ReleaseAll(bool clearWatches)
     {
+        // Emergency release has priority over an active goal run (SPEC-1):
+        // it is asked to stop first.
+        GoalRuns.RequestAbortAll("release-all");
         int n, cleared = 0;
         lock (WatchLock)
         {
@@ -1208,6 +1300,7 @@ internal static class WatchOps
                 ["lastScores"] = new JsonObject(_lastScores.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)Math.Round(kv.Value, 4)))),
                 ["held"] = new JsonArray(Plans.Held().Select(k => (JsonNode)k).ToArray()),
                 ["nextEvent"] = NextSeq,
+                ["goal"] = GoalRuns.StatusJson(),
             };
         }
     }
