@@ -363,9 +363,8 @@ internal static class GoalRuns
     private static JsonNode HandleRun(JsonObject req)
     {
         GoalRunSpec spec;
-        try { spec = GoalRunSpec.ParseRun(req); }
+        try { spec = GoalRunSpec.ParseRun(req); Table.CheckInstance(spec.InstanceId); }
         catch (GoalError e) { throw new AgentError(e.Code, e.Message); }
-        Table.CheckInstance(spec.InstanceId);
         var recipe = GoalRecipes.Find(spec.RecipeId)!;
         GoalRunRecord record;
         try
@@ -470,9 +469,8 @@ internal static class GoalRuns
     private static JsonNode HandleQuery(JsonObject req, bool cancel)
     {
         GoalQuerySpec query;
-        try { query = GoalQuerySpec.Parse(req); }
+        try { query = GoalQuerySpec.Parse(req); Table.CheckInstance(query.InstanceId); }
         catch (GoalError e) { throw new AgentError(e.Code, e.Message); }
-        Table.CheckInstance(query.InstanceId);
         GoalRunRecord record;
         try { record = Table.Lookup(query.Owner, query.RunId); }
         catch (GoalError e) { throw new AgentError(e.Code, e.Message); }
