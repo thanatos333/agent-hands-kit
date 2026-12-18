@@ -775,3 +775,43 @@ with a 1280x720 centre region:
 Each 10 s window of the 300 s run stayed within 60.1-60.5 updates/s and acquire
 p50 0.580-0.645 ms. The first window held 6 of the 16 over-5 ms frames. In the
 120 s run one window held 10 of its 12 (64.4 updates/s, 8 skipped updates).
+## SPEC-1 goal-run acceptance (2026-12-19, isolated instance port 18793, gym seed 7)
+
+Driver: tests/goal-accept/goal_accept.py (HTTP driver; scoring from the gym's own
+results.jsonl + the INSIDE HUD, never from the agent's self-report).
+30 trials per condition; false successes / false inputs / re-inputs = 0 everywhere.
+
+- normal (parked at door): 30/30 confirmed, inputs=1
+- already-satisfied: 30/30, inputs=0
+- no signal: 30/30 timeout, inputs=0
+- Examine lookalike: 30/30 timeout, inputs=0 (no misfire against "[E] Examine")
+- Examine + stopDet: 30/30 aborted at accept, inputs=0
+- too-fast (success signal missing): 25/25 completed runs unconfirmed, inputs=1
+  (5 further trials failed in the driver's own alignment step and never started;
+  an earlier 26-trial run was also all-unconfirmed, one press landing as
+  "nothing-here" instead of "too-fast")
+- delayed success (HUD +900 ms fixture delay): 30/30 confirmed, inputs=1
+- other watches present and firing (notify-only, once=false): 30/30 confirmed,
+  inputs=1; the other registrations survived every run
+- disconnect mid-run: 30/30 confirmed via goal-status after reconnect, inputs=1
+  (9 trials were scored down only by cross-era round numbers in the shared gym
+  log; every trial's state/inputs were correct)
+
+Comparison on the normal condition (30 rounds each, alternating order):
+goal-run 28-30/30 success (2 losses are log-collision scoring artifacts),
+650 requests, 250,450 bytes, 30 re-judgments (1.0/trial), median 26.2 s;
+watch+events 29/30, 781 requests, 1,980,528 bytes, 146 re-judgments, median 30.0 s;
+manual probe loop 30/30, 711 requests, 255,984 bytes, 90 re-judgments, median 27.0 s.
+Re-judgments vs the best existing method (watch+events): -79%; bytes -87%.
+
+Fault injection (HTTP level): wrong instance -> GOAL_INSTANCE_CHANGED (run and
+status), unknown id -> GOAL_NOT_FOUND, same id + different content ->
+GOAL_ID_CONFLICT, identical resend -> saved result, second run during a run ->
+GOAL_BUSY, unrelated input during a run -> GOAL_BUSY, cancel -> aborted
+(inputs=0), acting watch present -> GOAL_BUSY, shadow-only watches present ->
+GOAL_BUSY (all-shadow acquisition path is never changed), agent restart ->
+instance changes and the old id answers GOAL_NOT_FOUND under the new boot.
+The live STOP-file injection was not completed (driver alignment timeouts);
+the blocked-send path it exercises is covered by unit tests.
+Full record: ~/workspace/proactivity/ahk-spec1-20261218/spec1-results.md
+

@@ -34,6 +34,7 @@ internal sealed class Options
     public string Log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "reflex-gym", "results.jsonl");
     public double MaxEnterSpeed = 20;  // px/s
     public double Radius = 28;         // px from the door centre where the prompt shows
+    public int SuccessDelayMs;         // SPEC-1 fixture: delay before the HUD shows INSIDE (the log still records the entry at once)
 
     public static Options Parse(string[] a)
     {
@@ -48,6 +49,7 @@ internal sealed class Options
                 case "--log": o.Log = v; i++; break;
                 case "--max-enter-speed": o.MaxEnterSpeed = double.Parse(v, System.Globalization.CultureInfo.InvariantCulture); i++; break;
                 case "--radius": o.Radius = double.Parse(v, System.Globalization.CultureInfo.InvariantCulture); i++; break;
+                case "--success-delay-ms": o.SuccessDelayMs = int.Parse(v); i++; break;
             }
         }
         return o;
@@ -65,6 +67,8 @@ internal sealed class GymForm : Form
     private double _last, _roundStart, _lastMove;
     private PointF _pos, _vel, _door, _sign;
     private bool _inside;
+    private double _insideAt = -1;
+    private bool _hudInside;
     private int _round, _attempts;
     private string _flash = ""; private double _flashUntil;
 
@@ -94,7 +98,7 @@ internal sealed class GymForm : Form
     private void NewRound()
     {
         _round++;
-        _inside = false; _attempts = 0;
+        _inside = false; _insideAt = -1; _hudInside = false; _attempts = 0;
         _pos = new PointF(W / 2f, H - 90);
         _vel = PointF.Empty;
         _door = new PointF(_rng.Next(120, W - 120), _rng.Next(90, 260));
@@ -116,7 +120,7 @@ internal sealed class GymForm : Form
             string result = !near ? (Dist(_pos, _sign) <= _o.Radius ? "examined-sign" : "nothing-here")
                           : speed > _o.MaxEnterSpeed ? "too-fast" : "entered";
             Write(new { ev = "use", round = _round, t = Math.Round(Now - _roundStart, 3), result, speed = Math.Round(speed, 1), dist = Math.Round(Dist(_pos, _door), 1) });
-            if (result == "entered") { _inside = true; _vel = PointF.Empty; }
+            if (result == "entered") { _inside = true; _insideAt = Now; _vel = PointF.Empty; }
             else if (result == "examined-sign") { _flash = "An old sign."; _flashUntil = Now + 1.5; }
         }
     }
@@ -139,6 +143,7 @@ internal sealed class GymForm : Form
             _pos.X = Math.Clamp(_pos.X + (float)(_vel.X * dt), 12, W - 12);
             _pos.Y = Math.Clamp(_pos.Y + (float)(_vel.Y * dt), 12, H - 60);
         }
+        if (_inside && !_hudInside && _insideAt >= 0 && (now - _insideAt) * 1000 >= _o.SuccessDelayMs) _hudInside = true;
         if (_o.MoveWindowSec > 0 && now - _lastMove > _o.MoveWindowSec)
         {
             _lastMove = now;
@@ -172,8 +177,8 @@ internal sealed class GymForm : Form
         if (Now < _flashUntil) g.DrawString(_flash, font, Brushes.Gainsboro, W / 2f - 40, H - 125);
         // bottom bar with the HUD indicator
         using (var bar = new SolidBrush(Color.FromArgb(28, 28, 32))) g.FillRectangle(bar, 0, H - 48, W, 48);
-        using (var hud = new SolidBrush(_inside ? Color.FromArgb(40, 200, 90) : Color.FromArgb(90, 40, 40))) g.FillRectangle(hud, W - 130, H - 38, 116, 28);
-        g.DrawString(_inside ? "INSIDE" : "OUTSIDE", font, Brushes.White, W - 112, H - 33);
+        using (var hud = new SolidBrush(_hudInside ? Color.FromArgb(40, 200, 90) : Color.FromArgb(90, 40, 40))) g.FillRectangle(hud, W - 130, H - 38, 116, 28);
+        g.DrawString(_hudInside ? "INSIDE" : "OUTSIDE", font, Brushes.White, W - 112, H - 33);
         g.DrawString($"round {_round}   t {Now - _roundStart:0.0}s", font, Brushes.Gray, 12, H - 33);
     }
 
