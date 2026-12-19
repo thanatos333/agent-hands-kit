@@ -376,6 +376,44 @@ and 25 px at 1024.
   same-session redisplay of a settings page. A result counts when a fresh observation, ideally
   through a different path, shows it.
 
+#### Standard procedures (measured, not guessed)
+
+These defaults come from timed A/B trials against the previous habits (the PRACTICAL trials,
+2026-12-19; trial records `trial-results.md` and `round2-results.md`). Each cleared the
+adoption line — at least 15% less time per successful task and zero misoperations — unless
+noted.
+
+- **Locate after opening.** When a list or menu opens, re-locate the target row from a fresh
+  snapshot, click the element, and confirm with `expect`. Never click a list row from
+  coordinates measured before the list opened: rows shift as the list settles, and the blind
+  click picked the neighbouring row in 10 of 20 trials. Locating after opening went 20/20
+  with no misoperations and was 65% faster per success (recovery included).
+- **Wait on signals; prove success with the smallest sufficient evidence.** Prefer
+  `waitPolicy: signal` over polling, and do not append a fixed `settle` after the last input
+  — it runs in full even when the effect already landed. Confirm success with a snapshot when
+  only state matters and an image only when pixels matter: in the trials, none of the old
+  habit's confirmation images were ever used for a judgement, while signal waits plus minimal
+  evidence cut task time by 24-52%. Read a condition's outcome from its receipt or from
+  independent evidence, never from the sequence's `ok` flag alone.
+- **Route rule-shaped work to a direct means.** When the rule is fully decidable (sort files
+  by extension, rename by pattern), run one verified script instead of driving the GUI item
+  by item (83% faster in the trial, same zero misoperations). Keep the GUI for targets that
+  need visual judgement; the routing reverses when the rule is ambiguous.
+- **Edit forms by difference only.** Read the current state once, write only the fields that
+  differ (parents before children; re-read after a parent changes), then verify with one
+  snapshot. Rewriting every field — including ones already correct — moved linked child
+  fields and caused the trial's misoperations; the diff-only habit was 72% faster with none.
+  Clearing a field means select-all + Delete; pasting an empty string is a no-op.
+- **Record, confirm, resume — never resend blind.** For multi-item sends or saves: record
+  each item's start before sending, confirm its appearance in the real destination, and on
+  resume send only the unconfirmed remainder. On interruption the resend-everything habit
+  duplicated 21 sends and failed 9 of 9 trials; the recorded habit finished 9 of 9 with zero
+  duplicates. The record costs time on an uninterrupted run, so weigh it against the
+  interruption risk.
+- **Check for an existing window before launching.** Look the window up first and identify
+  it by hwnd or an existence check, not by title: with two same-titled windows, title-based
+  focus failed as ambiguous in 5 of 5 trials and the sends landed in the wrong window.
+
 ## 4. Environment facts to check, not assume
 
 | Fact | How to see it | What it changes |
