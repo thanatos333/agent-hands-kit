@@ -1318,6 +1318,15 @@ internal static class Server
                     : req["hwnd"] != null ? req["hwnd"]!.GetValue<long>() : 0;
                 bool receipt = OptBool(req, "receipt", true);
                 var seqRes = RunSequence(steps, dryRun, guardHwnd, receipt, OptBool(req, "inline", false), req);
+                // A sequence that stopped on a failed step is a failed request,
+                // not an ok one: surface its code at the top level, with the full
+                // report (per-step results, failShot, and for condition waits the
+                // failedCondition trace) in the error detail. Before this, the
+                // envelope said ok:true and only data.error told the story, so a
+                // caller keying on "ok" alone read a timed-out expect as success
+                // (PRACTICAL trial finding, 2026-12-19).
+                if (SequenceOutcome.FailureOf(seqRes) is { } seqFailure)
+                    throw new AgentError(seqFailure.Code, seqFailure.Message, null, seqRes);
                 // v1.5: "quiet" = on success return only the totals (no per-step
                 // report, no receipt image path): the cheapest possible "it worked".
                 if (OptBool(req, "quiet", false) && seqRes["error"] == null)
@@ -2225,7 +2234,10 @@ internal static class Server
     /// sequence when it does not hold.
     /// Options on the sequence request: "dryRun" (trace geometry, press
     /// nothing), "guardHwnd" (abort if that window loses the foreground),
-    /// "receipt" (default true: attach a cropped screenshot of the drawn area).</summary>
+    /// "receipt" (default true: attach a cropped screenshot of the drawn area).
+    /// On a precond/expect timeout the result also carries "failedCondition"
+    /// (which wait, its timeout, the condition, the last observed state), so
+    /// the timed-out condition is readable without parsing the error text.</summary>
     private static JsonObject RunSequence(JsonArray steps, bool dryRun, long guardHwnd, bool wantReceipt, bool inline, JsonObject request)
     {
         // SPEC-3: validate every step's waitPolicy before any step runs (and
@@ -2261,6 +2273,7 @@ internal static class Server
         int executed = 0;
         string? failedError = null;
         string? failedCode = null;
+        JsonObject? failedCondition = null;
         int[]? failedRect = null;
         int failedAt = -1;
 
@@ -2328,7 +2341,8 @@ internal static class Server
                             }
                             else preMet = WaitForCondition(pre, preTmo, out preObs);
                             if (!preMet)
-                                throw new SequenceStepError("PRECOND_FAILED", $"precondition not met within {preTmo}ms: {pre.ToJsonString()} (observed: {preObs})", CondRect(pre));
+                                throw new SequenceStepError("PRECOND_FAILED", $"precondition not met within {preTmo}ms: {pre.ToJsonString()} (observed: {preObs})", CondRect(pre),
+                                    SequenceOutcome.ConditionTrace("precond", preTmo, pre, preObs));
                         }
                         if (choosing)
                         {
@@ -2370,7 +2384,8 @@ internal static class Server
                             }
                             else expMet = WaitForCondition(exp, expTmo, out expObs);
                             if (!expMet)
-                                throw new SequenceStepError("EXPECT_FAILED", $"expectation not met within {expTmo}ms: {exp.ToJsonString()} (observed: {expObs})", CondRect(exp));
+                                throw new SequenceStepError("EXPECT_FAILED", $"expectation not met within {expTmo}ms: {exp.ToJsonString()} (observed: {expObs})", CondRect(exp),
+                                    SequenceOutcome.ConditionTrace("expect", expTmo, exp, expObs));
                         }
                         CollectReceiptPoints(stepObj, doAction, receiptPts);
                     }
@@ -2383,6 +2398,7 @@ internal static class Server
                     failedCode = ex is SequenceStepError se ? se.Code
                                : ex is AgentError ae2 ? ae2.Code
                                : doAction == "checkpoint" ? "CHECKPOINT_FAILED" : "STEP_FAILED";
+                    if (ex is SequenceStepError seInfo) failedCondition = seInfo.Info;
                     failedRect = ex is SequenceStepError se2 ? se2.Rect : doAction == "checkpoint" ? CondRect(stepObj) : null;
                     stepSw.Stop();
                     var failEntry = new JsonObject
@@ -2429,6 +2445,7 @@ internal static class Server
         if (failedError != null)
         {
             result["failedAt"] = failedAt; result["error"] = failedError; result["code"] = failedCode;
+            if (failedCondition != null) result["failedCondition"] = failedCondition;
             // v1.5: images only on failure -- a small evidence crop of where the
             // check looked (or the foreground window), so the caller can see what
             // went wrong without a separate full-screen round trip.
@@ -2495,12 +2512,16 @@ internal sealed class SequenceStepError : Exception
 {
     public string Code { get; }
     public int[]? Rect { get; }
+    /// <summary>Optional structured detail about the failure (for condition
+    /// waits: the failedCondition trace built by SequenceOutcome).</summary>
+    public JsonObject? Info { get; }
     public SequenceStepError(string code, string message, JsonNode? rect) : base(message)
     {
         Code = code;
         Rect = rect is JsonArray a && a.Count == 4 ? a.Select(v => v!.GetValue<int>()).ToArray() : null;
     }
-    public SequenceStepError(string code, string message, int[]? rect) : base(message) { Code = code; Rect = rect; }
+    public SequenceStepError(string code, string message, int[]? rect, JsonObject? info = null) : base(message)
+    { Code = code; Rect = rect; Info = info; }
 }
 
 /// <summary>A failure with a stable machine-readable code (v1.4). The server

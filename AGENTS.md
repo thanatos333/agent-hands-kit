@@ -247,8 +247,10 @@ and 25 px at 1024.
   still, instead of a fixed wait), `precond` / `expect` (condition objects: `process`, `window`,
   `uiaText`, `pixel`, `regionDominant`, `pixelChanged`, `regionChanged` against the sequence
   start, `windowExists`, `windowGone`, `text` (OCR), `not`), and `checkpoint` steps that verify
-  on the spot. A failed check stops the sequence and returns a `code` plus a small `failShot` of
-  the checked area. `--dry-run` replays only the cursor path and presses nothing; `--quiet`
+  on the spot. A failed check stops the sequence and the request itself fails with that `code`
+  (the envelope is `ok:false`, never a quiet `ok:true`); the full report — per-step results, a
+  small `failShot` of the checked area, and for a precond/expect timeout a `failedCondition`
+  trace naming the condition — rides in the error `detail`. `--dry-run` replays only the cursor path and presses nothing; `--quiet`
   shrinks a success answer to `{ok,executed,totalMs}`; receipts (crops of the areas touched) are
   included unless `--no-receipt`.
 - `choose` (a step): runs the first matching branch once (1–16 cases) — "if the dialog says
