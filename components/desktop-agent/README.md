@@ -44,12 +44,12 @@ and restart the resident task.
 | `keydown / keyup <key>` | Press and release keys separately (modifiers or any key) |
 | `hold <key> <ms>` | Hold a key for the given milliseconds. Returns the measured time and the error |
 | `sequence --file steps.json` (or `--json`) | Run several steps precisely inside the server. Each step is `{"do":..., "delay":ms to wait first}`; returns the measured start time and duration of each |
-| `mouse <x> <y>` / `mouserel <dx> <dy>` / `mousepath <x> <y> <ms>` / `drag <x1> <y1> <x2> <y2> [ms]` / `scroll <dx> <dy> [x y]` | Mouse absolute / relative / timed interpolated move, drag, wheel |
+| `move <x> <y>` / `move <dx> <dy> --rel` / `path <x,y> [...] [--duration ms]` / `drag <x1> <y1> <x2> <y2> [ms]` / `scroll <dx> <dy> [x y]` | Mouse absolute / relative / timed interpolated move through points, drag, wheel |
 | `raw <down\|up> <vk> / scan:<code>` | One raw SendInput event (any VK / scan code, for cases the higher-level commands do not cover) |
 | `clipboard get / set <text>` | Read and write the clipboard |
 | `paste <text> / paste --file <f>` | [v1.1] Set → read back and verify → Ctrl+V, all inside the server (prevents cross-session accidents) |
 | `click --ixy x,y --img WxH` | [v1.1] Give coordinates in an image (a downscaled screenshot) and the server converts them to real pixels |
-| `stop` | Shut the server down safely (restart the task to bring it back) |
+| `stop-server` | Shut the server down safely (restart the task to bring it back) |
 | `version` | [v1.4] Client version and paths (logs / shots / whether the token exists). Answers even while the server is stopped |
 | `close <hwnd\|title> [--expect-process p] [--expect-title t] [--timeout ms]` | [v1.4] Close a named window with WM_CLOSE. Uses no keystrokes, so it needs no focus and cannot hit another window. An unsaved-changes dialog is reported as `CLOSE_BLOCKED` and never answered on its own |
 | `focus <hwnd> --strict` | [v1.4] `FOCUS_FAILED` if the window could not be brought to the front. Sends nothing if it is already in front |

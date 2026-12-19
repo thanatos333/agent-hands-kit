@@ -7,7 +7,7 @@ for the first time. Follow it as a procedure: the same steps should give the sam
 
 A user may only say something like "Set yourself up to operate this PC. Apply <this repository>." That means:
 
-1. Get the repository (clone it, or copy a local copy if you have no network) and follow [SETUP.md](SETUP.md) "Way C".
+1. Get the repository (clone it, or copy a local copy if you have no network) and follow [SETUP.md](SETUP.md) (the one install procedure, written for the installing agent).
    Steps 0–2 (files, Desktop Agent, PowerShell tools) are required. Steps 3–5 only for apps the user actually has; ask if unsure.
 2. Batch the commands that need the user's approval, and say so when you are waiting (`WAITING_FOR_APPROVAL <what>`).
 3. Finish with `doctor.ps1 -Deep` and show the user its last line. Installation is done only at `DOCTOR_OK`;
@@ -194,7 +194,7 @@ feature you do not know about is never the reason a task went slowly. Two meta-r
   with a hidden cursor). `--steps n --interval-ms ms` splits a relative move into n parts for
   smooth, even turns; games damp large single moves, so split at about 300 counts and verify the
   heading afterwards — sensitivity is not constant.
-- `drag x1 y1 x2 y2 [ms]`, `mousepath` (timed interpolated move), `scroll dx dy [x y]`: in a
+- `drag x1 y1 x2 y2 [ms]`, `scroll dx dy [x y]`, `path` (a timed interpolated move through `points` — each `x,y` or `x,y,pressure` — over `duration` ms; with pressure it draws as a pen stroke): in a
   `step`, scroll needs its `x`/`y` or it is silently ignored.
 - `mouse-stream dx dy [--button left|right|middle] [--step n] [--interval-ms ms]`: for apps that
   read the mouse's movement itself (raw input / DirectInput — an orbit camera dragged with a held
@@ -294,7 +294,8 @@ and 25 px at 1024.
   `label` (collect frames during real work and label the hardest first), `probe` (scores now),
   `show`/`status`/`list` (state and the literal next command), `verify` (re-check a stale
   detector), `arm --force --reason` (a human's recorded decision), `export`/`import` (move a
-  detector to another PC; fire rights never travel), `report` (an HTML page of the registry).
+  detector to another PC; fire rights never travel), `report` (an HTML page of the registry). `recordings` lists what `record` collected;
+  `remove` forgets a detector (its folder stays on disk).
   Recipes (`capabilities` lists them): `dialog-appeared`, `hud-indicator`, `region-changed`,
   `text-prompt`.
 - **Anchors**: `--anchor <process>` makes a rect client-relative; the watcher follows the window
@@ -354,9 +355,7 @@ and 25 px at 1024.
   search), `read-doc.ps1`, `web-read.ps1`, `job-start.ps1` / `job-status.ps1` / `job-tail.ps1`
   (background jobs), `run-scheduled.ps1` / `schedule-self.ps1`, `doctor.ps1`, `cap-output.ps1`,
   `delegate.ps1`, `tool-help.ps1`, `strata-lock.ps1`.
-- **MCP surfaces**: `components/desktop-mcp` (the kit's own MCP server) and the stdio wrapper
-  expose the same actions to MCP clients (Claude, Codex, Copilot Studio bridges). The HTTP API
-  on 127.0.0.1:8791 takes the same action vocabulary as JSON.
+- **MCP surfaces**: the stdio wrapper (`desktop-agent-macos/mcp/ahk_mcp.py`, cross-platform) exposes named tools plus a general `request` tool that passes any action through as JSON — every action in this section, `goal` included, is reachable through it. `components/desktop-mcp` (the kit's own MCP server) is deliberately narrower: a small observe-first tool set (`observe`, `click`, `type_text`, `press_key`, `scroll`, `focus_window`, `open_app`, `wait_for`, `screenshot`, `snapshot_delta`, `watch_events`) with its own safety gates, not a full passthrough. The Copilot Studio bridges live in `components/copilot-studio`. The HTTP API on 127.0.0.1:8791 takes the same action vocabulary as JSON.
 - `components/reflex-gym`: a practice app for detectors, watches and follow — rehearse there
   before a real game. `components/notification-watcher` and `components/voicevox-harness` cover
   notification monitoring and VOICEVOX operation.
