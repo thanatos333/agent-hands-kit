@@ -89,6 +89,7 @@ task needs. The tables below are generated from the same data (`check-docs.ps1` 
 | `capabilities [--task "words"] [--command name] [--code CODE] [--markdown commands\|errors]` | find the commands and recipes for a task; look up an error code (works offline) |  | 1.7 |
 | `suggest-key "phrase"` | suggest a Japanese or English shortcut offline without sending input |  | dev |
 | `status` | server version, elevation, lock state, paths |  | 1.0 |
+| `idle` | seconds since the user's last real input (is a human at this PC right now?) |  | 1.0 |
 | `monitors` | screen layout and DPI |  | 1.0 |
 | `windows [--process name] [--title text]` | list windows with hwnd, process, window rect and client rect |  | 1.0 |
 | `look [--window w] [--rect x,y,w,h] [--ocr [--lang ja]]` | text-first observation of what is on screen, before any screenshot |  | 1.5 |
@@ -105,13 +106,25 @@ task needs. The tables below are generated from the same data (`check-docs.ps1` 
 | `click <elementId> \| click --xy x,y \| click --anchor w --rel dx,dy [--button b] [--count n]` | click a control or a point | lease hwnd | 1.0 |
 | `type <text>` | type Unicode text | lease hwnd | 1.0 |
 | `paste <text> \| paste --file f [--verify strict\|lenient] [--fallback type]` | enter long text through the verified clipboard | lease hwnd | 1.4 |
+| `setvalue <elementId> <text>` | write a field's value directly through UIA (the most reliable entry of all when the element exists) | lease hwnd | 1.0 |
+| `scrollintoview <elementId>` | scroll an element into view through UIA | lease hwnd | 1.0 |
+| `clipboard get \| clipboard set <text>` | read or write the clipboard itself (same session only; another session's clipboard does not reach the user's apps) |  | 1.0 |
 | `key <chord>` | press a key or chord (ctrl+s) | lease hwnd | 1.0 |
 | `hold <key> <ms>` | hold a key for an exact time (blocks until done) | lease hwnd | 1.0 |
+| `keydown <key>` | press a key down and keep it down (pair with keyup; in a step, a hold is a keydown whose keyup carries the delay) | lease hwnd | 1.0 |
+| `keyup <key>` | release a key held down by keydown | lease hwnd | 1.0 |
 | `move x y \| move dx dy --rel [--steps n] [--interval-ms ms]` | move the cursor to a screen point; --rel sends a raw relative delta (game camera look, works with a hidden cursor); --steps n (1.7.1) splits it into n parts sent --interval-ms apart (default 10; n<=1000, total<=10 s) for smooth, even turns | lease hwnd | 1.0 |
+| `drag x1 y1 x2 y2 [--button b]` | drag the pointer from one point to another (in a step, drag also takes a duration in ms) | lease hwnd | 1.0 |
+| `scroll x y [--delta n] [--horizontal]` | wheel-scroll at a point; in a step the form is {"do":"scroll","dx":n,"dy":n,"x":n,"y":n} and the x/y are required there | lease hwnd | 1.0 |
+| `path x,y [x,y,pressure ...] [--duration ms] [--profile p] [--peak n] [--pressure n]` | a timed interpolated move through points over --duration ms (default 500); with pressure options the same path draws as a pen stroke | lease hwnd | 1.0 |
 | `raw '<json events>' \| raw --file f.json` | low-level SendInput events when no command fits, e.g. holding a mouse button: {"kind":"mouse","flags":f,"dx":n,"dy":n,"data":n} with MOUSEEVENTF bits (1 move relative, 2/4 left down/up, 8/16 right down/up, 0x800 wheel by data, 0x8000 absolute: pixel "x"/"y" are converted); {"kind":"key","vk":n\|"scan":n,"flags":n,"down":true\|false} | lease hwnd | 1.0 |
 | `mouse-stream dx dy [--step n] [--interval-ms ms] [--button none\|left\|right\|middle] [--pre-ms ms] [--post-ms ms] [--no-coalesce]` | 1.7.2: press a button (optional), stream relative mouse deltas of at most --step counts (default 4) every --interval-ms (default 8), release the button, all in one action (sequence/step can use it as {"do":"mouse-stream","dx":n,"dy":n,...}); for apps that read the mouse's movement itself (raw input / DirectInput, e.g. an orbit camera dragged with a held button) where move/drag do nothing. --pre-ms/--post-ms (default 50) hold the button before/after the motion; <=5000 events, <=15 s | lease hwnd | 1.7.2 |
+| `pen-down x y [--pressure n]` | touch the virtual pen down at a point (pressure 0-1024; pen and mouse are exclusive, a second pen-down is an error) | lease hwnd | 1.4 |
+| `pen-move x y [--pressure n]` | move the touching pen to a point | lease hwnd | 1.4 |
+| `pen-up` | lift the virtual pen | lease hwnd | 1.4 |
+| `pen-stroke x,y [x,y,pressure ...] [--duration ms] [--profile taper\|taper-in\|taper-out\|constant] [--peak n] [--pressure n]` | draw a whole pen stroke through points in one call (the reliable way; per-point pressure wins over the profile preset) | lease hwnd | 1.4 |
 | `program --file graph.json [--dry-run] [--hwnd n --owner name]` | bounded state machine with guarded inputs and timeout recovery | lease hwnd | 1.8 |
-| `sequence <json> \| sequence --file f [--dry-run] [--quiet] [--inline]` | timed steps with checks and local choose branches | lease hwnd | 1.0 |
+| `sequence <json> \| sequence --file f [--dry-run] [--quiet] [--inline]` | timed steps with checks and local choose branches; a failed check fails the request itself (ok:false with the code, the full report and any failedCondition trace in detail) | lease hwnd | 1.0 |
 | `step ['<json steps>' \| --file f] [--client w \| --window w \| --rect x,y,w,h] [--settle-ms n \| --stable ms --timeout ms \| --no-settle] [--scale s] [--image-out p]` | act, settle, capture in ONE request: the low-latency loop for remote/game control (inline JPEG) | lease hwnd | 1.7.1 |
 | `plan '<json steps>' [--cancel]` | asynchronous timed keys (returns at once); a newer plan or a firing watch supersedes it | lease hwnd | 1.6 |
 | `guarded-plan '<json steps>' --hwnd n [--takeover-px 12]` | timed keys with pointer takeover and continued guard checks | lease hwnd | dev |
