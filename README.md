@@ -49,7 +49,7 @@ Measured in daily use on the author's machine: 492 UI operations at an 87.2% suc
 
 ## What's inside
 
-- **Desktop Agent (Windows)** — a small resident C# program (v1.8.0): snapshots with session deltas, screenshots, input (including a pressure-sensitive virtual pen), reflexes with detectors, watches, follow and local programs, step sequences with checkpoints and dry-run, DXGI-accelerated screen watching, and a focus lease so two agents don't fight over the same window. It describes its own capabilities (`capabilities --task ...`), and every response names the next command, so a newly introduced AI can learn it on its own.
+- **Desktop Agent (Windows)** — a small resident C# program (v1.9.0): snapshots with session deltas, screenshots, input (including a pressure-sensitive virtual pen), reflexes with detectors, watches, follow and local programs, step sequences with checkpoints and dry-run, one-request goal runs (wait for a trigger, send one key, confirm the result), event-driven waits that wake on system notifications instead of polling, DXGI-accelerated screen watching, and a focus lease so two agents don't fight over the same window. It describes its own capabilities (`capabilities --task ...`), and every response names the next command, so a newly introduced AI can learn it on its own.
 - **Desktop Agent (macOS)** — a native Swift agent implementing the same HTTP JSON protocol on `127.0.0.1:8791` (same actions, same `X-Token` auth). Universal binary; needs Accessibility and Screen Recording permission.
 - **MCP wrapper** — a dependency-free Python stdio MCP server that exposes the agent's actions as MCP tools, so MCP hosts can operate the machine directly. Works against both agents.
 - **App wrappers** — headless runs of Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice.
@@ -58,7 +58,7 @@ Measured in daily use on the author's machine: 492 UI operations at an 87.2% suc
 
 Free and open source (MIT).
 
-> Status: v0.14.0 (2026-12-18); desktop agent 1.8.0. Changelog: [Releases](https://github.com/thanatos333/agent-hands-kit/releases) · Site: https://thanatos333.github.io/agent-hands-kit/
+> Status: v0.15.0 (2026-12-19); desktop agent 1.9.0. Changelog: [Releases](https://github.com/thanatos333/agent-hands-kit/releases) · Site: https://thanatos333.github.io/agent-hands-kit/
 > Everything here is a sanitized copy of tools in daily use; personal paths, names and secrets have been removed.
 
 ## Safety

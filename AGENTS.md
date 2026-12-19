@@ -265,7 +265,19 @@ and 25 px at 1024.
 - `wait-stable` / `wait-for`: wait until a region stops changing, or until a condition holds
   (`--window-exists`, `--window-gone`, `--fg-title`, `--process`, `--uia-text`, `--text`,
   `--pixel`, `--cond`, `--any` for the first of several outcomes). Always prefer these over
-  fixed sleeps.
+  fixed sleeps. With `--wait-policy signal` (SPEC-3, feature `wait.signal.v1`) the wait also
+  wakes on WinEvent/UIA notifications instead of relying on the 150 ms poll alone (the poll
+  stays as the fallback); the answer's `waitStats` says which source fired and how long the
+  detection took. The same policy works per-step as `waitPolicy` on a sequence/step
+  `precond`/`expect`.
+- `goal run --file f.json` (SPEC-1, feature `goal.once.v1`): ONE request that registers the
+  trigger/success detectors, waits for the trigger, sends the recipe's single key exactly
+  once, confirms on a different detector and cleans up — no observe/re-judge round trips in
+  between. v1 ships one recipe, `gym-enter-v1` (reflex-gym Enter). The reservation is
+  exclusive: other input is refused (`GOAL_BUSY`) while a run is active, and a disconnect
+  does not cancel the run — `goal status --id <runId>` re-attaches and returns the saved
+  result within the deadline, `goal cancel --id <runId>` aborts it. `status` shows
+  `data.instanceId`; run results live for one boot only.
 
 #### Reflexes: detectors, watches, follow, programs
 
@@ -416,6 +428,16 @@ Generated from the code (`desktop-agent capabilities --code <CODE>` gives one en
 | `RECIPE_NOT_FOUND` | No recipe with that name. | capabilities (lists recipes) | 1.7 |
 | `RECIPE_NO_DETECTOR` | This recipe's advice is to not build a pixel detector (a window or a region change is better observed another way). | read detail.advice and detail.steps | 1.7 |
 | `RECORDING_NOT_FOUND` | No recording with that name. | detector record <name> --rect ... --for 60 (or list: detector recordings) | 1.7 |
+| `GOAL_BUSY` | `goal-run` is exclusive: a goal run, an acting watch, a running plan or a competing desktop operation is active. | goal-status / watch-status show what is active; wait for it to end or stop it first | dev |
+| `GOAL_TIMEOUT` | `goal-run`: the trigger detector did not fire before the deadline; nothing was sent. | goal-status shows the saved result; check the trigger detector and the deadline | dev |
+| `GOAL_ABORTED` | `goal-run`: the run was aborted (stop condition, guard loss, cancel, or a refused send). `detail.reason` says which. | goal-status shows the saved result; fix the cause in detail.reason first | dev |
+| `GOAL_UNCONFIRMED` | `goal-run`: the key was sent once, but the success detector did not observe success within withinMs. | goal-status shows the saved result; check the success detector and detail.missing | dev |
+| `GOAL_NOT_FOUND` | `goal-status` / `goal-cancel`: no run with that id for that owner in this boot. | check --id and --owner; results live for one boot only (status shows data.instanceId) | dev |
+| `GOAL_EXPIRED` | `goal-status` / `goal-cancel`: the run result was evicted (only the last 256 results are kept per boot). | the run is over; start a new run with a new runId if needed | dev |
+| `GOAL_CAPACITY` | `goal-run`: the per-boot result and tombstone stores are full; new runs are refused. | restart the server to reset the run table | dev |
+| `GOAL_ID_CONFLICT` | `goal-run`: the runId was already used in this boot with a different request. | use a new runId, or resend the identical request to attach to the saved result | dev |
+| `GOAL_INSTANCE_CHANGED` | The instanceId belongs to a different server boot (the server restarted since it was issued). | status (read the new data.instanceId) and start a new run; old runs are never re-issued | dev |
+| `GOAL_CLEANUP_FAILED` | `goal-run`: cleanup could not prove the run's keys were released and its registrations removed; the outcome is not counted as success. | release-all, then check watch-status (goal section) and held keys before any new input | dev |
 | `NOTHING_TO_REVIEW` | The detector has no shadow fires. | watch '[{"det":"<id>","shadow":true}]' --add, then do the task | 1.7 |
 | `IMPORT_CONFLICT` | A detector with that id exists already. | detector import <zip> --as <new id> (or --replace) | 1.7 |
 | `SERVER_UNREACHABLE` | The client could not reach the server (not running, other port, other user). | status; start the server (desktop-agent serve, usually a scheduled task); check DESKTOP_AGENT_PORT | 1.7 |
