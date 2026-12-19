@@ -791,6 +791,18 @@ internal static class WatchOps
         DesktopOps.MoveRelative);
     internal sealed record Step(string Key, int Ms, int At);
 
+    // The plan scheduler's busy window: plans note their busy span here so
+    // the exclusive reservation that goal-run admission checks (SPEC-1) can
+    // refuse while a plan is running or settling.
+    private static long _planBusyUntilTicks;
+    private static void NotePlanBusy(List<Step> steps, int delayMs)
+    {
+        int end = steps.Count == 0 ? 0 : steps.Max(x => x.At + x.Ms);
+        long until = System.Diagnostics.Stopwatch.GetTimestamp() +
+            (long)((delayMs + end + 2000) * (double)System.Diagnostics.Stopwatch.Frequency / 1000.0);
+        System.Threading.Volatile.Write(ref _planBusyUntilTicks, until);
+    }
+
     public static List<Step> ParseSteps(JsonNode? node, int maxAt = 10000)
     {
         var list = new List<Step>();
@@ -859,13 +871,19 @@ internal static class WatchOps
             nextFullCheck = now + System.Diagnostics.Stopwatch.Frequency / 125;
             return RuntimeBlocked(owner);
         }
-        return Plans.Start(steps, 0, true, "guarded-plan",
+        long gen = Plans.Start(steps, 0, true, "guarded-plan",
             () => PlanBlocked(owner, hwnd, null) ?? pointer(), monitor: MonitorPlan);
+        NotePlanBusy(steps, 0);
+        return gen;
     }
 
     public static long StartPlan(List<Step> steps, int delayMs, bool cancel, long guardHwnd,
-        string origin, string owner, string? title = null, long captured = 0) =>
-        Plans.Start(steps, delayMs, cancel, origin, () => PlanBlocked(owner, guardHwnd, title), captured);
+        string origin, string owner, string? title = null, long captured = 0)
+    {
+        long gen = Plans.Start(steps, delayMs, cancel, origin, () => PlanBlocked(owner, guardHwnd, title), captured);
+        NotePlanBusy(steps, delayMs);
+        return gen;
+    }
 
     public static JsonNode ReleaseAll(bool clearWatches)
     {
