@@ -4,8 +4,8 @@ using System.Text.Json.Nodes;
 namespace DesktopAgent;
 
 /// <summary>A SPEC-1 goal-run failure with a stable machine-readable code. The
-/// server boundary (GoalRuns) converts it to AgentError, the same pattern
-/// LiveWatch uses for LiveError. Messages name the offending key only;
+/// server boundary (GoalRuns) converts it to AgentError. Messages name
+/// the offending key only;
 /// submitted values are never echoed.</summary>
 internal sealed class GoalError : Exception
 {
@@ -198,7 +198,7 @@ internal sealed record DetSnap(bool Exists, string? Version, string State, bool 
 
 /// <summary>Environment-side validation of the three detectors, shared by the
 /// production manager and the unit tests so the rules live in exactly one
-/// place. Detector faults use the same codes watch-live uses.</summary>
+/// place. Detector faults use the shared detector error codes.</summary>
 internal static class GoalValidation
 {
     public static void CheckDetectors(GoalRunSpec spec, DetSnap trigger, DetSnap success, DetSnap? stop)

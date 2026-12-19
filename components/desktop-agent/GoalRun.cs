@@ -444,7 +444,6 @@ internal static class GoalRuns
         lock (SlotGate)
         {
             if (_slotTaken) return "another goal run is active";
-            if (LiveWatch.ActiveSession != null) return "a watch-live session is active";
             if (WatchOps.GoalConflict() is string conflict) return conflict;
             if (Server.DesktopBusyProbe()) return "a desktop operation is in progress";
             _slotTaken = true;
