@@ -23,6 +23,8 @@
     <Compile Include="..\desktop-agent\SequenceOutcome.cs" Link="SequenceOutcome.cs" />
     <Compile Include="..\desktop-agent\LinkCore.cs" Link="LinkCore.cs" />
     <Compile Include="..\desktop-agent\VerifyCore.cs" Link="VerifyCore.cs" />
+    <Compile Include="..\desktop-agent\RefCore.cs" Link="RefCore.cs" />
+    <Compile Include="..\desktop-agent\JournalCore.cs" Link="JournalCore.cs" />
   </ItemGroup>
 
 </Project>

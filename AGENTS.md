@@ -188,6 +188,19 @@ feature you do not know about is never the reason a task went slowly. Two meta-r
   unknown means "not proven", never success. L0 returns just the verdicts and the evidenceId;
   a non-pass verdict automatically includes L1 details (reason/expected/actual), and
   `--detail L2`/`L3` adds matched-element context / tree when you need to see why.
+- `links --refs`: every kept link is also stored server-side under a durable ref (`r1`, `r2`, ...)
+  and the reply omits the URLs. **When you will act on list items later, use refs, not transcribed
+  URLs or ids**: open one with `open-ref <ref>` (re-resolved by URL in the same window — it survives
+  re-renders and later links/snapshot calls), and confirm the landing with `verify` using the same
+  ref (`document-url` / `link-target` checks accept `"ref"`). A vanished or ambiguous target fails
+  with a `REF_*` error and clicks nothing — re-run `links --refs` instead of guessing. Store long
+  values you must reuse (draft bodies, URLs, file paths) with `ref-put` and enter them with
+  `paste --ref`; `ref-list` shows names/labels only, `ref-get` reads a payload back.
+- `journal`: the server records every operation and its result (ok / pass / fail / unknown /
+  error) itself, across restarts. **Give send-like operations an `operationId`**: a resend with
+  the same id is refused (`DUPLICATE_OPERATION`) once the journal shows it may have taken
+  effect. Before resuming interrupted work, read `journal` to see what already ran instead of
+  re-deriving it from the screen.
 - `pixel x y` / `histogram`: one point's color as numbers (about 5 ms), or a region's dominant
   colors and area ratios. Verify an eyedropper result, a fill, a status lamp — without an image.
 - `find-image --file t.png [--scales ...]`: template matching for elements UIA cannot see.
@@ -479,6 +492,13 @@ Generated from the code (`desktop-agent capabilities --code <CODE>` gives one en
 | `SETTLE_TIMEOUT` | A `sequence` step's settle wait ran out (the screen kept changing). | longer settle, or a smaller region to settle on | 1.5 |
 | `STEP_FAILED` | A `sequence` step threw an error. | read error; rerun from failedAt | 1.5 |
 | `BAD_ARGUMENT` | An option value is missing or invalid. | capabilities --command <name> (usage), or desktop-agent help | 1.6 |
+| `REF_UNKNOWN` | No ref with that name exists in this server session. Refs are memory-only: they die with the server, and names are never reused. | store it again: links --refs for a page link, ref-put for a value | dev |
+| `REF_EXPIRED` | The ref existed but its TTL has passed. An expired ref is never silently re-bound to another target. | store it again: links --refs for a page link, ref-put for a value (a longer --ttl if the work needs it) | dev |
+| `REF_KIND` | The ref holds a different kind of target than the operation needs (link vs value). | ref-list shows each ref's kind; store the right kind | dev |
+| `REF_WINDOW_GONE` | `open-ref`: the window the link ref was captured from no longer exists; nothing was clicked. | re-run links --refs in the current window | dev |
+| `REF_TARGET_GONE` | `open-ref`: no element in the window still points at the ref's URL (the list changed); nothing was clicked. | re-run links --refs and pick the target again | dev |
+| `REF_AMBIGUOUS` | `open-ref`: several elements match the ref's URL and text; refusing to guess, nothing was clicked. | re-run links and click the element id directly | dev |
+| `DUPLICATE_OPERATION` | An action with this operationId already has a journal entry showing it may have taken effect (ok / pass / fail / unknown); it was NOT executed again. | journal --operation <id> shows the recorded result; use a new operationId only for a genuinely new operation | dev |
 | `DETECTOR_NOT_FOUND` | No detector with that id. | detector list | 1.6 |
 | `DETECTOR_UNCALIBRATED` | The detector has no threshold yet (not calibrated, or calibration failed). | detector status <id> (says which samples are missing), then detector calibrate <id> | 1.6 |
 | `DETECTOR_NO_FIRE_RIGHTS` | The watch would press or release keys, but its detector failed calibration. `detail.calibration` has the scores and the reason. | fix the detector (tighter rect, key color, look-alike negatives) and calibrate again; never lower the margin to force it | 1.6 |

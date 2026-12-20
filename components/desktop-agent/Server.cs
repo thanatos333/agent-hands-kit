@@ -48,7 +48,7 @@ internal static class Server
     {
         "click", "drag", "scroll", "move", "path", "key", "keydown", "keyup", "hold",
         "raw", "program", "sequence", "step", "type", "setvalue", "scrollintoview", "paste", "focus", "launch",
-        "pen-down", "pen-move", "pen-up", "pen-stroke", "close", "mouse-stream",
+        "pen-down", "pen-move", "pen-up", "pen-stroke", "close", "mouse-stream", "open-ref",
         "plan", "guarded-plan", "watch", "goal-run", "release-all",   // watches press keys later, so arming one is input too
     };
     /// <summary>Actions where a --hwnd binding is enforced (focus/launch are
@@ -321,6 +321,24 @@ internal static class Server
                 HwndBindGate(req, action);
             }
 
+            // Phase 2 (journal): an operationId is an idempotency key. If
+            // the journal already shows this operation may have taken
+            // effect, it is NOT executed again — the caller gets the
+            // prior entry back and decides from the recorded result.
+            string? operationId = null;
+            if (req["operationId"] != null)
+            {
+                if (req["operationId"] is not JsonValue opv || !opv.TryGetValue<string>(out operationId) ||
+                    operationId.Length is 0 or > 64)
+                    throw new AgentError("BAD_ARGUMENT", "operationId must be a string of 1..64 characters");
+            }
+            if (operationId != null && JournalOps.Tracks(action) &&
+                JournalOps.FindBlocker(operationId) is { } prior)
+                throw new AgentError("DUPLICATE_OPERATION",
+                    $"operationId '{operationId}' already ran: seq {prior.Seq} at {prior.Ts}, action '{prior.Action}', result '{prior.Result}'; it was NOT executed again",
+                    "journal --operation <id> shows the recorded result; use a new operationId only for a genuinely new operation",
+                    JournalCore.ToJson(prior));
+
             JsonNode data;
             if (action is "ping" or "status" or "idle" or "stop-server")
             {
@@ -395,6 +413,7 @@ internal static class Server
             }
             bool loggable = action is not ("ping" or "status");
             if (loggable) Log(action, Summarize(req), true);
+            JournalOps.RecordSuccess(action, req, data);
             WriteJson(ctx, 200, new JsonObject { ["ok"] = true, ["data"] = data });
         }
         catch (Exception ex)
@@ -418,6 +437,7 @@ internal static class Server
                 // v1.7: uncoded errors (argument parsing, plain failures) still say where to look
                 err["next"] = action.Length > 0 ? $"capabilities --command \"{action.Replace('-', ' ')}\"" : "capabilities";
             }
+            JournalOps.RecordFailure(action, reqForLog, ex);
             try { WriteJson(ctx, 200, err); } catch { }
         }
     }
@@ -1019,7 +1039,10 @@ internal static class Server
                 int max = OptInt(req, "max", LinkCore.DefaultMax);
                 if (max < 1 || max > LinkCore.HardMax)
                     throw new AgentError("BAD_ARGUMENT", $"links max must be between 1 and {LinkCore.HardMax}");
-                return LinkOps.Links(hwnd, max, Opt(req, "contains"));
+                int ttlMs = OptInt(req, "ttlMs", 0);
+                if (ttlMs < 0 || ttlMs > RefCore.MaxTtlMs)
+                    throw new AgentError("BAD_ARGUMENT", $"links ttlMs must be 0 (default {RefCore.DefaultTtlMs}) or between {RefCore.MinTtlMs} and {RefCore.MaxTtlMs}");
+                return LinkOps.Links(hwnd, max, Opt(req, "contains"), OptBool(req, "storeRefs", false), ttlMs);
             }
             case "verify":
             {
@@ -1031,8 +1054,22 @@ internal static class Server
                     hwnd = NativeMethods.GetForegroundWindow();
                     if (hwnd == IntPtr.Zero) throw new InvalidOperationException("no foreground window");
                 }
+                RefOps.ResolveCheckRefs(req);
                 return VerifyOps.Verify(hwnd, req);
             }
+            case "open-ref":
+            {
+                EnsureUnlocked(action);
+                return RefOps.Open(req);
+            }
+            case "ref-put":
+                return RefOps.Put(req);
+            case "ref-list":
+                return RefOps.List(req);
+            case "ref-get":
+                return RefOps.Get(req);
+            case "journal":
+                return JournalOps.Query(req);
             case "focus":
             {
                 EnsureUnlocked(action);
@@ -1500,7 +1537,14 @@ internal static class Server
                 //             readback; a DIFFERENT text is still refused)
                 //   fallback = none (default) | type (on refusal, type the text instead)
                 EnsureUnlocked(action);
-                string text = Req(req, "text");
+                string text;
+                if (Opt(req, "ref") is string pasteRef)
+                {
+                    if (req.ContainsKey("text"))
+                        throw new AgentError("BAD_ARGUMENT", "paste takes either 'text' or 'ref', not both");
+                    text = RefOps.ResolveText(pasteRef);
+                }
+                else text = Req(req, "text");
                 string verify = (Opt(req, "verify") ?? "strict").ToLowerInvariant();
                 string fallback = (Opt(req, "fallback") ?? "none").ToLowerInvariant();
                 if (verify is not ("strict" or "lenient"))

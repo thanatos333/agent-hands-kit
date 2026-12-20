@@ -296,6 +296,41 @@ internal static class Program
                 else if (true) { try { req["window"] = p.Pos(0); } catch { /* foreground default */ } }
                 if (p.Flag("max") is string lmax) req["max"] = int.Parse(lmax);
                 if (p.Flag("contains") is string lcontains) req["contains"] = lcontains;
+                if (p.Switch("refs")) req["storeRefs"] = true;
+                if (p.Flag("ttl") is string lttl) req["ttlMs"] = int.Parse(lttl);
+                break;
+            }
+            case "open-ref":
+                req["action"] = "open-ref";
+                req["ref"] = p.Pos(0);
+                break;
+            case "ref-put":
+            {
+                req["action"] = "ref-put";
+                if (p.Flag("file") is string rpf) req["value"] = File.ReadAllText(rpf);
+                else if (p.Flag("value") is string rpv) req["value"] = rpv;
+                else throw new InvalidOperationException("ref-put needs --file <path> or --value <text>");
+                if (p.Flag("name") is string rpn) req["name"] = rpn;
+                if (p.Flag("label") is string rpl) req["label"] = rpl;
+                if (p.Flag("kind") is string rpk) req["kind"] = rpk;
+                if (p.Flag("ttl") is string rpt) req["ttlMs"] = int.Parse(rpt);
+                break;
+            }
+            case "ref-list":
+                req["action"] = "ref-list";
+                if (p.Switch("all")) req["includeExpired"] = true;
+                break;
+            case "ref-get":
+                req["action"] = "ref-get";
+                req["ref"] = p.Pos(0);
+                break;
+            case "journal":
+            {
+                req["action"] = "journal";
+                if (p.Flag("since") is string js) req["sinceSeq"] = long.Parse(js);
+                if (p.Flag("for-action") is string ja) req["forAction"] = ja;
+                if (p.Flag("operation") is string jo) req["operationId"] = jo;
+                if (p.Flag("limit") is string jl) req["limit"] = int.Parse(jl);
                 break;
             }
             case "verify":
@@ -852,7 +887,8 @@ internal static class Program
             }
             case "paste":
                 req["action"] = "paste";
-                req["text"] = p.Flag("file") is string pf ? File.ReadAllText(pf) : p.Rest(0);
+                if (p.Flag("ref") is string prf) req["ref"] = prf;
+                else req["text"] = p.Flag("file") is string pf ? File.ReadAllText(pf) : p.Rest(0);
                 if (p.Flag("verify") is string pv) req["verify"] = pv;
                 if (p.Flag("fallback") is string pfb) req["fallback"] = pfb;
                 if (p.Flag("settle-ms") is string psm) req["settleMs"] = int.Parse(psm);   // tuning: default 80, 0 = v1.3 behaviour
@@ -967,8 +1003,20 @@ internal static class Program
                      JPEG q80 at scale 0.5, inline Base64 in data.shot.image. For games
                      (always moving) use --settle-ms n or a static HUD --settle-rect.
           snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff | --delta SESSION | --baseline SESSION] [--full]
-          links [window] [--max n] [--contains text]   every hyperlink in the window with its URL and an element id (l1, l2, ...);
+          links [window] [--max n] [--contains text] [--refs [--ttl ms]]
+                     every hyperlink in the window with its URL and an element id (l1, l2, ...);
                      open one with click <id> — the element itself runs (Invoke), no coordinates; the standard way to open an item in a web list
+                     --refs also stores each link server-side under a durable ref (r1, r2, ...) and omits the URLs from the reply;
+                     open one later with open-ref <ref> (re-resolved by URL in the same window; survives re-renders and later links calls)
+          open-ref <ref>                               open a link ref stored by links --refs
+          ref-put --file f | --value t [--name n] [--label l] [--kind value|url|file] [--ttl ms]
+                     store a long value (draft body, URL, file path) server-side under a short ref:
+                     paste --ref enters it and verify checks can compare against it via "ref", so it is never re-typed
+          ref-list [--all] | ref-get <ref>             list stored refs (names/kinds/labels only) | read one payload back
+          journal [--since seq] [--for-action a] [--operation id] [--limit n]
+                     the server's own record of operations and results (ok/pass/fail/unknown/error);
+                     send an operation with operationId and a resend is refused (DUPLICATE_OPERATION)
+                     once the journal shows it may have taken effect — the safe way to resume
                      UIA tree pruned to interactive elements, compact fields, stable IDs.
                      --diff returns only added/changed/removed vs the previous snapshot.
                      --delta SESSION starts full, then returns changes for this session and scope.

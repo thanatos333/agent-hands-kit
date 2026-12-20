@@ -14,13 +14,17 @@ namespace DesktopAgent;
 /// clicks on a live forum listing, the identifier route landed 10/10 at
 /// an 8 s median where coordinates landed 4/10 at 27 s (2026-12-20
 /// trial). Depth and scan limits are server-side defaults on purpose —
-/// a first-time caller has nothing to tune.</summary>
+/// a first-time caller has nothing to tune. With storeRefs, the kept
+/// links additionally enter the Phase 2 ref store under durable names
+/// and the reply omits their URLs (the server holds them), so a later
+/// open-ref / verify can use them without the model ever transcribing
+/// a URL or id.</summary>
 internal static class LinkOps
 {
     private const int MaxDepth = 40;
     private const int RawCap = 20000;
 
-    public static JsonObject Links(IntPtr hwnd, int max, string? contains)
+    public static JsonObject Links(IntPtr hwnd, int max, string? contains, bool storeRefs = false, int ttlMs = 0)
     {
         var rootEl = AutomationElement.FromHandle(hwnd)
             ?? throw new InvalidOperationException("UI Automation could not attach to the window");
@@ -98,6 +102,15 @@ internal static class LinkOps
 
         var sel = LinkCore.Select(raw, max, contains);
         var ids = UiaOps.RegisterLinks(sel.Links.Select(k => elements[k.Index]).ToList());
+        string winName = "";
+        try { winName = rootEl.Current.Name ?? ""; } catch { }
+        // storeRefs (Phase 2): the kept links also enter the ref store
+        // under durable names, and the reply then omits the URLs — the
+        // server holds them, so they are never transcribed by the model.
+        List<string>? refNames = null;
+        if (storeRefs)
+            refNames = RefOps.StoreLinks(hwnd.ToInt64(), winName,
+                sel.Links.Select(k => (k.Link.Text.Trim(), k.Link.Href.Trim())).ToList(), ttlMs);
         var arr = new JsonArray();
         for (int i = 0; i < sel.Links.Count; i++)
         {
@@ -106,15 +119,14 @@ internal static class LinkOps
             {
                 ["id"] = ids[i],
                 ["text"] = link.Text.Trim(),
-                ["href"] = link.Href.Trim(),
             };
+            if (refNames != null) o["ref"] = refNames[i];
+            else o["href"] = link.Href.Trim();
             if (link.Rect != null) o["r"] = JsonNode.Parse(JsonSerializer.Serialize(link.Rect));
             if (link.Offscreen) o["off"] = 1;
             if (link.Disabled) o["en"] = 0;
             arr.Add(o);
         }
-        string winName = "";
-        try { winName = rootEl.Current.Name ?? ""; } catch { }
         var data = new JsonObject
         {
             ["window"] = new JsonObject { ["hwnd"] = hwnd.ToInt64(), ["name"] = winName },
@@ -123,9 +135,18 @@ internal static class LinkOps
             ["rawLinks"] = sel.RawCount,
             ["duplicatesRemoved"] = sel.Duplicates,
             ["truncated"] = sel.Truncated || walkTruncated,
-            ["legend"] = "id, text, href, r=[x,y,w,h], off=1 if offscreen, en=0 if disabled",
-            ["note"] = "Open one with click <id>: the click runs the element itself (Invoke) — no coordinates, so rows shifting cannot make it miss. Verify the landing with snapshot: the new page's Document name and the item's own id must both match (an id alone can also appear inside other items' pages). Ids are refreshed by each links call.",
+            ["legend"] = refNames != null
+                ? "id, text, ref, r=[x,y,w,h], off=1 if offscreen, en=0 if disabled"
+                : "id, text, href, r=[x,y,w,h], off=1 if offscreen, en=0 if disabled",
+            ["note"] = refNames != null
+                ? "Each link is also stored server-side under its ref: open one later with open-ref <ref> — the server re-resolves the element by its stored URL in this window and Invokes it, so refs survive later links/snapshot calls and list re-renders (the l-ids above are refreshed by each links call and do not). Verify the landing with verify: document-name, plus document-url with the same ref. A ref whose target vanished or became ambiguous fails with a REF_* error instead of opening something else."
+                : "Open one with click <id>: the click runs the element itself (Invoke) — no coordinates, so rows shifting cannot make it miss. Verify the landing with snapshot: the new page's Document name and the item's own id must both match (an id alone can also appear inside other items' pages). Ids are refreshed by each links call.",
         };
+        if (refNames != null)
+        {
+            data["refsStored"] = refNames.Count;
+            if (refNames.Count > 0) { data["refsFirst"] = refNames[0]; data["refsLast"] = refNames[^1]; }
+        }
         if (document.Length > 0) data["document"] = document;
         if (sel.Unusable > 0) data["unusableDropped"] = sel.Unusable;
         if (sel.Filtered > 0) data["filteredOut"] = sel.Filtered;
