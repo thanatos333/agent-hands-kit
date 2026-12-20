@@ -5,15 +5,17 @@ For people running coding agents (Claude Code, Codex, local LLMs with a shell) w
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![Platform: Windows | macOS](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-blue.svg)](#requirements) [![MCP server](https://img.shields.io/badge/MCP-server-8A2BE2.svg)](#integrations) [![Latest release](https://img.shields.io/github/v/release/thanatos333/agent-hands-kit)](https://github.com/thanatos333/agent-hands-kit/releases)
 
-<p align="center"><img src="docs/assets/demo-hinge.gif" alt="An AI agent modelling a hinge in a CAD app and producing its drawing through this kit" width="720"></p>
+[![Claude drawing an illustration in MediBang Paint with mouse and keyboard only - watch on YouTube](docs/assets/demo-drawing-en.jpg)](https://youtu.be/xSapT3aN2Sw)
 
-*An AI agent modelling a hinge in a CAD app and producing its drawing through this kit (screen recording, sped up, Japanese captions). More: [Claude drawing an illustration in MediBang Paint](https://youtu.be/xSapT3aN2Sw) (2-min video) · [the hinge video with narration](https://youtu.be/olbPBROgM3w).*
+*Claude drawing an illustration in MediBang Paint with mouse, pen and keyboard only, through this kit ([2-min video](https://youtu.be/xSapT3aN2Sw): real screen recording, sped up).*
 
-- **Sees the screen as text.** It reads the app's UI tree, and a second look returns only what changed (on a real app, 16,731 bytes down to 1,047). Screenshots only when they are needed.
-- **Clicks named elements, not guessed coordinates.** Type, drag, draw with pen pressure, and check the result after each step.
-- **Reacts without waking the model.** Reflexes press a key or follow a moving target in tens of milliseconds while the model spends no tokens.
+- **Clicks what it means, not where it guessed.** Links and refs open items by identity. On a real Reddit listing, coordinate clicks opened 4 of 10 target threads (27 s median); the kit opened 10 of 10 (3.6 s median).
+- **Checks the result on your PC, not in the model.** `verify` judges a landing or a form state server-side: on a set of practical tasks, confirmation tokens fell 86.5% and no confirmation screenshots were needed.
+- **Sends exactly once.** `transaction` runs a send or save as a checked contract: in its acceptance test, 100 of 100 confirmed with one effect each, and every blind resend refused.
+- **Reacts without waking the model.** Reflexes press a key or follow a moving target in tens of milliseconds, and event-driven waits notice a new window in 0.8 ms (p95) instead of about 155 ms of polling.
+- **Works with a local model too.** A local LLM on one RTX 3090 passed all 10 benchmark tasks, graded by the apps' own state, with one screenshot in total.
 
-Works with Claude Code, Codex, Claude Desktop and other MCP hosts, Microsoft Copilot Studio, and local LLMs. Free and open source (MIT).
+Works with Claude Code, Codex, Claude Desktop and other MCP hosts, Microsoft Copilot Studio, and local LLMs. Free and open source (MIT). Numbers are from the author's PC; each comes from the [release notes](https://github.com/thanatos333/agent-hands-kit/releases) or [the benchmark](components/desktop-mcp/bench/RESULTS.md).
 
 ## Quick start
 
@@ -64,7 +66,7 @@ Field numbers from daily use are in "What it can do" above; the design evidence 
 
 Free and open source (MIT).
 
-> Status: v0.21.0 (2026-12-20); desktop agent 1.15.0. Changelog: [Releases](https://github.com/thanatos333/agent-hands-kit/releases) · Site: https://thanatos333.github.io/agent-hands-kit/
+> Status: v0.22.0 (2026-12-21); desktop agent 1.15.0. Changelog: [Releases](https://github.com/thanatos333/agent-hands-kit/releases) · Site: https://thanatos333.github.io/agent-hands-kit/
 > Everything here is a sanitized copy of tools in daily use; personal paths, names and secrets have been removed.
 
 ## Safety
