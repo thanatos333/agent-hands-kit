@@ -19,10 +19,17 @@ internal static class VerifyCore
     /// root ("0/2/1"); Key adds type/aid/name so appeared-since can tell a
     /// genuinely new element from a re-walked one.</summary>
     public sealed record Element(string Path, string ParentPath, string Type, string Name, string Aid,
-        string? Value, string? Href, string? Toggle, bool? Selected, bool Enabled, string? ExpandCollapse)
+        string? Value, string? Href, string? Toggle, bool? Selected, bool Enabled, string? ExpandCollapse,
+        int Occurrence = 0)
     {
         public string EffectiveValue => Value ?? Name;
-        public string Key => $"{Path}|{Type}|{Aid}|{Name}";
+        // Identity for appeared-since: type/aid/name plus the occurrence
+        // index among elements sharing that triple, in walk order. The
+        // child-index path is deliberately NOT part of the key: a page
+        // that rebuilds its tree (inserting a sibling before this
+        // element) shifts every later path and would make unchanged
+        // elements look newly appeared.
+        public string Key => $"{Type}|{Aid}|{Name}|{Occurrence}";
     }
 
     public sealed record Selector(string? Name, string? NameEquals, string? Aid, string? Type)
@@ -242,9 +249,23 @@ internal static class VerifyCore
     }
 
     // ------------------------------------------------------------ helpers
-    public static bool IsLoading(IReadOnlyList<Element> els) =>
-        els.Any(e => e.Name.Contains("loading", StringComparison.OrdinalIgnoreCase)
-                  || e.Name.Contains("読み込み") || e.Name.Contains("読込中"));
+    public static bool IsLoading(IReadOnlyList<Element> els)
+    {
+        // Scope to the Document subtree when the window has one: browser
+        // chrome outside the document (background tab titles, toolbars --
+        // and the Japanese reload button, whose name contains a loading
+        // term as a substring) must not poison every absence verdict for
+        // the window. Without a Document element (native apps) the whole
+        // window is the content area. The bare Japanese term for
+        // "loading" is deliberately not used either: it is a substring of
+        // the reload button's name; only the "in progress" forms count.
+        var doc = els.FirstOrDefault(e => e.Type.Equals("Document", StringComparison.OrdinalIgnoreCase));
+        IEnumerable<Element> scope = doc == null || doc.Path.Length == 0
+            ? els
+            : els.Where(e => e.Path == doc.Path || e.Path.StartsWith(doc.Path + "/", StringComparison.Ordinal));
+        return scope.Any(e => e.Name.Contains("loading", StringComparison.OrdinalIgnoreCase)
+                  || e.Name.Contains("読み込み中") || e.Name.Contains("読込中"));
+    }
 
     private static bool TextMatch(string actual, JsonObject o, string eqKey = "equals", string containsKey = "contains")
     {
@@ -263,7 +284,8 @@ internal static class VerifyCore
     }
 
     private static bool IsUrl(string s) =>
-        s.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || s.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+        s.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || s.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+        || s.StartsWith("file://", StringComparison.OrdinalIgnoreCase);
 
     private static readonly HashSet<string> AddressBarAids = new(StringComparer.OrdinalIgnoreCase)
         { "address-bar", "urlbar", "omnibox", "addressbar", "address_bar", "url-bar" };
@@ -348,7 +370,10 @@ internal static class VerifyCore
             }
             case "link-target":
             {
-                var m = Matches();
+                // Only elements that actually expose a link target take
+                // part: a same-named text node is not a link and must not
+                // fail (or satisfy) a link check.
+                var m = Matches().Where(e => e.Href != null).ToList();
                 if (m.Count == 0) return AbsentGated(id, kind, scan, loading, "link element");
                 var bad = m.Where(e => !TextMatch(e.Href ?? "", o, "hrefEquals", "hrefContains")).ToList();
                 if (bad.Count == 0) return new(id, kind, Verdict.Pass, "all matching links point at the expected target", ExpectedOf(o, "hrefEquals", "hrefContains"), m[0].Href, m.Count, m);

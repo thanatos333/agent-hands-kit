@@ -143,6 +143,57 @@ internal static class VerifyCoreTests
             check("verify appeared-since incomplete unknown", V(Eval(after, false, chk, resolver)) == VerifyCore.Verdict.Unknown);
         }
 
+        // --- acceptance fixes (2026-12-20): loading scope, link href
+        // filter, file:// document URLs, occurrence identity keys
+        {
+            // A browser window whose reload button (its Japanese name
+            // contains a loading term as a substring) sits OUTSIDE the
+            // Document must not gate absence verdicts; a loading label
+            // INSIDE the document still must.
+            var page = new List<VerifyCore.Element>
+            {
+                E("0/0", "Button", "\u518d\u8aad\u307f\u8fbc\u307f"),
+                E("0/1", "Document", "Page"),
+                E("0/1/0", "Text", "hello"),
+            };
+            check("verify loading gate ignores browser chrome outside document",
+                V(Eval(page, true, "[{\"id\":\"a\",\"kind\":\"no-error\",\"anyOf\":[\"Error\"]}]")) == VerifyCore.Verdict.Pass);
+            var loadingPage = new List<VerifyCore.Element>
+            {
+                E("0/0", "Button", "\u518d\u8aad\u307f\u8fbc\u307f"),
+                E("0/1", "Document", "Page"),
+                E("0/1/0", "Text", "Loading..."),
+            };
+            check("verify loading gate still applies inside document",
+                V(Eval(loadingPage, true, "[{\"id\":\"a\",\"kind\":\"no-error\",\"anyOf\":[\"Error\"]}]")) == VerifyCore.Verdict.Unknown);
+            check("verify reload button name alone is not a loading indicator",
+                V(Eval(new List<VerifyCore.Element> { E("0", "Button", "\u518d\u8aad\u307f\u8fbc\u307f") }, true,
+                    "[{\"id\":\"a\",\"kind\":\"no-error\",\"anyOf\":[\"Error\"]}]")) == VerifyCore.Verdict.Pass);
+            // link-target: a same-named text node is not a link.
+            var links = new List<VerifyCore.Element>
+            {
+                E("0", "Hyperlink", "264 comments", "", null, href: "https://x/1"),
+                E("1", "Text", "264 comments"),
+            };
+            check("verify link-target ignores same-named text nodes",
+                V(Eval(links, true, "[{\"id\":\"a\",\"kind\":\"link-target\",\"nameEquals\":\"264 comments\",\"hrefContains\":\"x/1\"}]")) == VerifyCore.Verdict.Pass);
+            // document-url: file:// pages are verifiable.
+            var fileDoc = new List<VerifyCore.Element> { E("0", "Document", "T", "", "file:///C:/pages/a.html") };
+            check("verify document-url accepts file URLs",
+                V(Eval(fileDoc, true, "[{\"id\":\"a\",\"kind\":\"document-url\",\"pathId\":\"a\"}]")) == VerifyCore.Verdict.Pass);
+            // appeared-since: identity keys ignore tree position; a second
+            // element with the same type/aid/name is a new occurrence.
+            var before = new List<VerifyCore.Element> { E("0", "Text", "item-1") };
+            var keys = before.Select(e => e.Key).ToHashSet();
+            Func<string, HashSet<string>?> res = id => id == "v1" ? keys : null;
+            var shifted = new List<VerifyCore.Element> { E("0", "Group", "comment"), E("1", "Text", "item-1") };
+            check("verify appeared-since path shift is not an appearance",
+                V(Eval(shifted, true, "[{\"id\":\"a\",\"kind\":\"appeared-since\",\"baseline\":\"v1\",\"name\":\"item-1\"}]", res)) == VerifyCore.Verdict.Fail);
+            var duplicated = new List<VerifyCore.Element> { E("0", "Text", "item-1"), E("1", "Text", "item-1") with { Occurrence = 1 } };
+            check("verify appeared-since new occurrence passes",
+                V(Eval(duplicated, true, "[{\"id\":\"a\",\"kind\":\"appeared-since\",\"baseline\":\"v1\",\"name\":\"item-1\"}]", res)) == VerifyCore.Verdict.Pass);
+        }
+
         // --- file-result (real temp file)
         {
             string tmp = Path.Combine(Path.GetTempPath(), "verifycore-test.txt");

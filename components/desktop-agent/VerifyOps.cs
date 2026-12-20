@@ -156,6 +156,16 @@ internal static class VerifyOps
             }
         }
         WalkEl(rootEl, 0, "", "");
+        // Assign occurrence indexes (identity keys for appeared-since).
+        var seen = new Dictionary<string, int>();
+        for (int i = 0; i < elements.Count; i++)
+        {
+            var e = elements[i];
+            string k = e.Type + "|" + e.Aid + "|" + e.Name;
+            seen.TryGetValue(k, out int n);
+            if (n > 0) elements[i] = e with { Occurrence = n };
+            seen[k] = n + 1;
+        }
         string winName = "";
         try { winName = rootEl.Current.Name ?? ""; } catch { }
         return new WalkResult(elements, live, new VerifyCore.Scan(incomplete == null, incomplete), winName);
