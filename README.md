@@ -3,23 +3,17 @@
 **Let AI agents use real Windows and Mac apps the way you do — look at the screen, click, type, check the result.**
 For people running coding agents (Claude Code, Codex, local LLMs with a shell) who want them to work in GUI apps that have no API.
 
-[![Claude drawing an illustration in MediBang Paint with mouse and keyboard only - watch on YouTube](docs/assets/demo-drawing-en.jpg)](https://youtu.be/xSapT3aN2Sw)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![Platform: Windows | macOS](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-blue.svg)](#requirements) [![MCP server](https://img.shields.io/badge/MCP-server-8A2BE2.svg)](#integrations) [![Latest release](https://img.shields.io/github/v/release/thanatos333/agent-hands-kit)](https://github.com/thanatos333/agent-hands-kit/releases)
 
-*Claude drawing an illustration in MediBang Paint with mouse and keyboard only, through this kit ([2-min video](https://youtu.be/xSapT3aN2Sw): real screen recording, sped up). Also: [an AI agent modelling a hinge in a CAD app](https://youtu.be/olbPBROgM3w) (full video with narration).*
+<p align="center"><img src="docs/assets/demo-hinge.gif" alt="An AI agent modelling a hinge in a CAD app and producing its drawing through this kit" width="720"></p>
 
-## The veteran, not the newcomer — faster, and far lighter on tokens
+*An AI agent modelling a hinge in a CAD app and producing its drawing through this kit (screen recording, sped up, Japanese captions). More: [Claude drawing an illustration in MediBang Paint](https://youtu.be/xSapT3aN2Sw) (2-min video) · [the hinge video with narration](https://youtu.be/olbPBROgM3w).*
 
-Computer use is suddenly crowded: OpenAI's Skydive, Freefall, and a wave of similar launches. Agent Hands Kit predates all of them. It has been in **daily, real-world operation since October 2026**. But the real difference is architectural: the newcomers stream your screen to a cloud model and let it drive every step, frame by frame. This kit observes in text, reacts locally, and calls the model in only where judgement is needed — which is why it reacts faster, and why it costs a fraction of the tokens. The operating know-how is written down where agents can read it — [AGENTS.md](AGENTS.md) (including the complete feature map in section 3c) and the design notes.
+- **Sees the screen as text.** It reads the app's UI tree, and a second look returns only what changed (on a real app, 16,731 bytes down to 1,047). Screenshots only when they are needed.
+- **Clicks named elements, not guessed coordinates.** Type, drag, draw with pen pressure, and check the result after each step.
+- **Reacts without waking the model.** Reflexes press a key or follow a moving target in tens of milliseconds while the model spends no tokens.
 
-It is also built to spend far fewer tokens than screenshot-streaming computer use:
-
-- **Text first, pixels on demand.** The default observation is the UI tree, and a session delta returns only what changed: on a real application tree, 16,731 bytes shrank to 1,047 (about 94% less). A "what is in front?" check costs about 150–470 characters of text instead of a full-screen image.
-- **A spinal cord under the cerebrum.** The kit splits the work the way a body does. Fast, fixed reactions — tracking a moving target, pressing a key the instant a prompt appears — run inside the agent as reflexes: detectors judge a frame in about a millisecond, without waking the model. The model is the cerebrum: it sets the goal, arms the reflex, and reads the outcome afterwards. Judgement is never spent on what a reflex can do.
-- **Watching is free.** Detectors, watches, follow and local programs run inside the agent on your PC. The screen can be monitored continuously and reacted to in milliseconds while the model spends **zero** tokens — no frame stream is sent anywhere.
-- **Images only when they earn their place.** A changed-region screenshot returns just the box that changed (and nothing when nothing changed); when a check fails, the answer includes a small crop of the checked area (about 6 image tokens) instead of a full screenshot.
-- **Any brain, including a local one.** The kit is a tool layer, not a tied cloud service: Claude, Codex, Copilot Studio agents and local LLMs all drive the same machine through it, so the model budget goes to judgement, not to watching pixels move.
-
-Field numbers from daily use are in "What it can do" below; the design evidence is in `design/` and the component READMEs.
+Works with Claude Code, Codex, Claude Desktop and other MCP hosts, Microsoft Copilot Studio, and local LLMs. Free and open source (MIT).
 
 ## Quick start
 
@@ -29,7 +23,7 @@ There is exactly one way to install this kit: **let an AI agent do it.** Paste t
 Set yourself up to operate this PC. Apply https://github.com/thanatos333/agent-hands-kit.
 ```
 
-That's all — the agent reads this repository and follows [SETUP.md](SETUP.md) on its own. Any language works; write it in yours if you prefer. Expect a few minutes and possibly a few approval prompts; it is done when the agent shows you the self-check line `DOCTOR_OK`. There is no manual install path: the kit is designed to be set up by the agent that will use it, and SETUP.md is written as that agent's procedure.
+That's all — the agent reads this repository and follows [SETUP.md](SETUP.md) on its own. Any language works; write it in yours if you prefer. **Expect a few minutes and possibly a few approval prompts; it is done when the agent shows you the self-check line `DOCTOR_OK`.** There is no manual install path: the kit is designed to be set up by the agent that will use it, and SETUP.md is written as that agent's procedure.
 
 The same one line works on a Mac (Apple silicon or Intel): the agent downloads `desktop-agent-macos.zip` from the [latest release](https://github.com/thanatos333/agent-hands-kit/releases) and follows [`desktop-agent-macos/README.md`](desktop-agent-macos/README.md). The Mac agent speaks the same protocol as the Windows one, so the same MCP wrapper and bridges work against either.
 
@@ -46,6 +40,18 @@ The same one line works on a Mac (Apple silicon or Intel): the agent downloads `
 - **Work on Windows and macOS** — two native agents, one protocol: the same clients drive either machine.
 
 Measured in daily use on the author's machine: 492 UI operations at an 87.2% success rate, about 1.1 s median per operation.
+
+## Why it is fast and light on tokens
+
+Most computer-use setups stream your screen to a cloud model and let it drive every step, frame by frame. This kit observes in text, reacts locally, and calls the model in only where judgement is needed, which is why it reacts faster and costs a fraction of the tokens. It has been in daily, real-world operation since October 2026. The operating know-how is written down where agents can read it: [AGENTS.md](AGENTS.md) (including the complete feature map in section 3c) and the design notes.
+
+- **Text first, pixels on demand.** The default observation is the UI tree, and a session delta returns only what changed: on a real application tree, 16,731 bytes shrank to 1,047 (about 94% less). A "what is in front?" check costs about 150–470 characters of text instead of a full-screen image.
+- **A spinal cord under the cerebrum.** The kit splits the work the way a body does. Fast, fixed reactions — tracking a moving target, pressing a key the instant a prompt appears — run inside the agent as reflexes: detectors judge a frame in about a millisecond, without waking the model. The model is the cerebrum: it sets the goal, arms the reflex, and reads the outcome afterwards. Judgement is never spent on what a reflex can do.
+- **Watching is free.** Detectors, watches, follow and local programs run inside the agent on your PC. The screen can be monitored continuously and reacted to in milliseconds while the model spends **zero** tokens — no frame stream is sent anywhere.
+- **Images only when they earn their place.** A changed-region screenshot returns just the box that changed (and nothing when nothing changed); when a check fails, the answer includes a small crop of the checked area (about 6 image tokens) instead of a full screenshot.
+- **Any brain, including a local one.** The kit is a tool layer, not a tied cloud service: Claude, Codex, Copilot Studio agents and local LLMs all drive the same machine through it, so the model budget goes to judgement, not to watching pixels move.
+
+Field numbers from daily use are in "What it can do" above; the design evidence is in `design/` and the component READMEs.
 
 ## What's inside
 
