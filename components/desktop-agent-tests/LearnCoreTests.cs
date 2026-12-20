@@ -157,6 +157,34 @@ internal static class LearnCoreTests
         });
         check("recovery unresolved closed by terminal", eps.Count == 1 && eps[0].Factor == "unresolved" && eps[0].Closed);
 
+        // regression (live-trial finding): an observation recorded under
+        // the SAME step is an intervention, not the closing success.
+        eps = RecoveryCore.Classify(new List<JournalCore.Entry>
+        {
+            E(1, "verify", "fail", trial: "R1", step: "s1", target: "win:M checks:1"),
+            E(2, "snapshot", "ok", trial: "R1", step: "s1"),
+            E(3, "verify", "pass", trial: "R1", step: "s1", target: "win:M checks:1"),
+        });
+        check("recovery same-step snapshot is research, not the success",
+            eps.Count == 1 && eps[0].Factor == "research-same-target");
+        eps = RecoveryCore.Classify(new List<JournalCore.Entry>
+        {
+            E(1, "verify", "fail", trial: "R2", step: "s1", target: "win:M checks:1"),
+            E(2, "snapshot", "ok", trial: "R2", step: "s1"),
+            E(3, "launch", "unknown", trial: "R2", step: "s1"),
+            E(4, "verify", "pass", trial: "R2", step: "s1", target: "win:M checks:1"),
+        });
+        check("recovery same-step snapshot+launch is unclassified",
+            eps.Count == 1 && eps[0].Factor == "unclassified");
+        eps = RecoveryCore.Classify(new List<JournalCore.Entry>
+        {
+            E(1, "verify", "fail", trial: "R3", step: "s1", target: "win:M checks:1"),
+            E(2, "windows", "ok", trial: "R3", step: "s1"),
+            E(3, "verify", "pass", trial: "R3", step: "s1", target: "win:M checks:1"),
+        });
+        check("recovery other-action ok does not close the episode",
+            eps.Count == 1 && eps[0].Factor == "time-only" && eps[0].SuccessSeq == 3);
+
         // a pre-execution refusal opens nothing.
         eps = RecoveryCore.Classify(new List<JournalCore.Entry>
         {

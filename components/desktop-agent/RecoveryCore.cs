@@ -7,8 +7,10 @@ namespace DesktopAgent;
 /// auto-tuned, the journal must be able to say WHAT made a failed
 /// operation recover — otherwise tuning optimises blind. An EPISODE is
 /// one step (ctx trial + step) inside one procedure run: it opens at
-/// the first attempt that did not succeed and closes at the step's
-/// next success in the same trial. The factor is read off ONLY from
+/// the first attempt that did not succeed and closes at the next
+/// success of the SAME action in the same trial (an intervening
+/// observation or a different action under the same step is an
+/// intervention, never the recovery itself). The factor is read off ONLY from
 /// what the journal itself records between the failure and the
 /// success:
 ///
@@ -90,8 +92,15 @@ internal static class RecoveryCore
                 var fail = steps[i];
                 int failCount = 1;
                 JournalCore.Entry? success = null;
+                // Only a success of the SAME action closes the episode:
+                // an intervening observation (snapshot / links) or any
+                // other action recorded under the same step is an
+                // intervention, not the step succeeding — otherwise a
+                // re-search would masquerade as the recovery itself and
+                // every researched recovery would read as time-only.
                 for (int j = i + 1; j < steps.Count; j++)
                 {
+                    if (steps[j].Action != fail.Action) continue;
                     if (IsSuccess(steps[j])) { success = steps[j]; break; }
                     if (IsAttemptFailure(steps[j])) failCount++;
                 }
