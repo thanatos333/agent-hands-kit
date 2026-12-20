@@ -292,6 +292,7 @@ internal static class Server
     {
         string action = "";
         JsonObject? reqForLog = null;
+        System.Diagnostics.Stopwatch? handleSw = null;
         try
         {
             string? token = ctx.Request.Headers["X-Token"];
@@ -305,6 +306,11 @@ internal static class Server
             var req = JsonNode.Parse(body)?.AsObject() ?? new JsonObject();
             action = req["action"]?.GetValue<string>() ?? "";
             reqForLog = req;
+            // Server-measured call duration for the journal (learning
+            // context): the caller's own round-trip includes network
+            // and queueing the server never sees, so the journal's
+            // elapsedMs is measured here, from body-read to recorded.
+            handleSw = System.Diagnostics.Stopwatch.StartNew();
 
             bool readOnly = action is "ping" or "status" or "idle";
             if (!readOnly && File.Exists(StopPath))
@@ -413,7 +419,7 @@ internal static class Server
             }
             bool loggable = action is not ("ping" or "status");
             if (loggable) Log(action, Summarize(req), true);
-            JournalOps.RecordSuccess(action, req, data);
+            JournalOps.RecordSuccess(action, req, data, handleSw?.ElapsedMilliseconds);
             WriteJson(ctx, 200, new JsonObject { ["ok"] = true, ["data"] = data });
         }
         catch (Exception ex)
@@ -437,7 +443,7 @@ internal static class Server
                 // v1.7: uncoded errors (argument parsing, plain failures) still say where to look
                 err["next"] = action.Length > 0 ? $"capabilities --command \"{action.Replace('-', ' ')}\"" : "capabilities";
             }
-            JournalOps.RecordFailure(action, reqForLog, ex);
+            JournalOps.RecordFailure(action, reqForLog, ex, handleSw?.ElapsedMilliseconds);
             try { WriteJson(ctx, 200, err); } catch { }
         }
     }

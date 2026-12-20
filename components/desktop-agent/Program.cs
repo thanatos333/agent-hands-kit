@@ -331,6 +331,7 @@ internal static class Program
                 if (p.Flag("for-action") is string ja) req["forAction"] = ja;
                 if (p.Flag("operation") is string jo) req["operationId"] = jo;
                 if (p.Flag("limit") is string jl) req["limit"] = int.Parse(jl);
+                if (p.Switch("recovery")) req["recovery"] = true;
                 break;
             }
             case "transaction":
@@ -350,7 +351,14 @@ internal static class Program
                 string vfile = p.Flag("file") ?? throw new InvalidOperationException("verify needs --file <checks.json>");
                 var vdoc = JsonNode.Parse(File.ReadAllText(vfile)) ?? throw new InvalidOperationException("verify --file: empty JSON");
                 if (vdoc is JsonArray varr) req["checks"] = varr.DeepClone();
-                else if (vdoc is JsonObject vobj && vobj["checks"] is JsonArray vchecks) req["checks"] = vchecks.DeepClone();
+                else if (vdoc is JsonObject vobj && vobj["checks"] is JsonArray vchecks)
+                {
+                    req["checks"] = vchecks.DeepClone();
+                    // A request object may also carry the re-observation
+                    // strategy and the journal context labels.
+                    if (vobj["reobs"] is JsonObject vreobs) req["reobs"] = vreobs.DeepClone();
+                    if (vobj["ctx"] is JsonObject vctx) req["ctx"] = vctx.DeepClone();
+                }
                 else throw new InvalidOperationException("verify --file: expected a checks array or an object with a 'checks' array");
                 if (p.Flag("window") is string vw) req["window"] = vw;
                 if (p.Flag("detail") is string vdetail) req["detail"] = vdetail;

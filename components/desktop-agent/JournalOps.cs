@@ -107,29 +107,44 @@ internal static class JournalOps
         catch { return 0; /* best-effort */ }
     }
 
-    public static void RecordSuccess(string action, JsonObject req, JsonNode? data)
+    public static void RecordSuccess(string action, JsonObject req, JsonNode? data, long? elapsedMs = null)
     {
         if (!Tracks(action)) return;
         try
         {
             var (result, evidenceId) = JournalCore.ClassifySuccess(action, data);
+            var ctx = JournalCore.CtxOf(req);
+            // Learning context: the caller's ctx wins; for verify, the
+            // run registry fills in the strategy actually used (the
+            // request alone cannot prove which interval history picked).
+            string? applied = ctx.Applied;
+            string? env = ctx.Env;
+            if (action == "verify")
+            {
+                VerifyOps.RunInfo? run = evidenceId != null ? VerifyOps.TryRunInfo(evidenceId) : null;
+                applied ??= run?.Applied ?? "reobs:current/250";
+                env ??= run?.Env;
+            }
             lock (Gate)
             {
                 AppendLocked(new JournalCore.Entry(0, Ts(), action, OperationIdOf(req),
                     JournalCore.DeriveTarget(req, data), result, null, true, evidenceId,
-                    RefOf(req), JournalCore.DeriveNote(action, req, data)));
+                    RefOf(req), JournalCore.DeriveNote(action, req, data),
+                    ctx.Proc, ctx.Step, ctx.Trial, env, applied,
+                    elapsedMs, JournalCore.DeriveReason(action, data), ctx.Terminal));
             }
         }
         catch { /* best-effort */ }
     }
 
-    public static void RecordFailure(string action, JsonObject? req, Exception ex)
+    public static void RecordFailure(string action, JsonObject? req, Exception ex, long? elapsedMs = null)
     {
         if (!Tracks(action)) return;
         try
         {
             string? code = (ex as AgentError)?.Code;
             var (result, executed) = JournalCore.ClassifyFailure(code, ex.Message);
+            var ctx = req != null ? JournalCore.CtxOf(req) : new JournalCore.Ctx(null, null, null, null, null, false);
             lock (Gate)
             {
                 AppendLocked(new JournalCore.Entry(0, Ts(), action,
@@ -137,10 +152,38 @@ internal static class JournalOps
                     req != null ? JournalCore.DeriveTarget(req, null) : "",
                     result, code, executed, null,
                     req != null ? RefOf(req) : null,
-                    JournalCore.Truncate(ex.Message, JournalCore.MaxNoteChars)));
+                    JournalCore.Truncate(ex.Message, JournalCore.MaxNoteChars),
+                    ctx.Proc, ctx.Step, ctx.Trial, ctx.Env, ctx.Applied,
+                    elapsedMs, code, ctx.Terminal));
             }
         }
         catch { /* best-effort */ }
+    }
+
+    /// <summary>The history strategy's samples: elapsed times of past
+    /// verify calls that PASSED after needing real time (an instant
+    /// pass teaches nothing about re-observation timing, so the
+    /// floor is 250 ms — the standing re-check period). When an
+    /// environment class is given and has at least 5 samples of its
+    /// own, only those are used; otherwise all verify samples are
+    /// (a new environment starts from the global evidence, not from
+    /// nothing).</summary>
+    public static List<long> VerifyPassSamples(string? env)
+    {
+        lock (Gate)
+        {
+            var all = Entries()
+                .Where(e => e.Action == "verify" && e.Result == "pass" &&
+                            e.ElapsedMs is > 250)
+                .Select(e => (e.Env, Elapsed: e.ElapsedMs!.Value))
+                .ToList();
+            if (env != null)
+            {
+                var own = all.Where(x => x.Env == env).Select(x => x.Elapsed).TakeLast(200).ToList();
+                if (own.Count >= 5) return own;
+            }
+            return all.Select(x => x.Elapsed).TakeLast(200).ToList();
+        }
     }
 
     /// <summary>The duplicate guard: the earliest journal entry that
@@ -156,9 +199,17 @@ internal static class JournalOps
         string? forAction = req["forAction"] is JsonValue av && av.TryGetValue<string>(out var a) ? a : null;
         string? opId = req["operationId"] is JsonValue ov && ov.TryGetValue<string>(out var op) ? op : null;
         int limit = req["limit"] is JsonValue lv && lv.TryGetValue<int>(out var l) ? l : JournalCore.DefaultLimit;
+        bool recovery = req["recovery"] is JsonValue rv2 && rv2.TryGetValue<bool>(out var rb) && rb;
         lock (Gate)
         {
             var all = Entries();
+            if (recovery)
+            {
+                var summary = RecoveryCore.Summarize(all);
+                summary["total"] = all.Count;
+                summary["lastSeq"] = all.Count == 0 ? 0 : all[^1].Seq;
+                return summary;
+            }
             var filtered = JournalCore.Filter(all, since, forAction, opId, limit);
             var arr = new JsonArray();
             foreach (var e in filtered) arr.Add(JournalCore.ToJson(e));

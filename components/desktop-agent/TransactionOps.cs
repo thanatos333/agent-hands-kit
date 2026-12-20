@@ -80,7 +80,7 @@ internal static class TransactionOps
         string? preEvidence = null;
         if (preReq != null)
         {
-            var preData = VerifyOps.Verify(hwnd, preReq);
+            var preData = VerifyOps.VerifyPinned(hwnd, preReq);
             preSummary = TransactionCore.SummarizePhase(preData, p.ReceiptFull);
             preEvidence = Str(preData["evidenceId"]);
             var verdict = VerdictOf(preData);
@@ -173,7 +173,7 @@ internal static class TransactionOps
         {
             try
             {
-                var postData = VerifyOps.Verify(hwnd, postReq);
+                var postData = VerifyOps.VerifyPinned(hwnd, postReq);
                 postSummary = TransactionCore.SummarizePhase(postData, p.ReceiptFull);
                 postEvidence = Str(postData["evidenceId"]);
                 postVerdict = VerdictOf(postData);

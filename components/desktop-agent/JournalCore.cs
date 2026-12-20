@@ -27,9 +27,83 @@ internal static class JournalCore
     /// taken effect but the outcome could not be confirmed — it blocks
     /// re-execution exactly like a success, because resending on an
     /// unknown outcome is how duplicates happen.</summary>
+    /// <summary>An entry. The trailing fields are the learning-and-
+    /// adjustment context (v1): Proc/Step/Trial identify the procedure
+    /// run and the step inside it (caller-supplied via the request's
+    /// "ctx" object), Env is the caller's environment class, Applied
+    /// names the constants in force (for verify: the re-observation
+    /// strategy actually used), ElapsedMs is the server-measured call
+    /// duration, Reason is the server-generated outcome reason (verify
+    /// check reasons, transaction state, error codes — never payload
+    /// text), and Terminal marks a procedure run's last entry. All are
+    /// optional and absent from older journal lines, which FromJson
+    /// reads back with nulls. Phase is derived, never stored: it keeps
+    /// the three states the recovery rules care about apart — nothing
+    /// ran yet ("pre"), input may have been sent and the outcome is
+    /// unconfirmed ("maybe-sent"), or the outcome is confirmed
+    /// ("confirmed").</summary>
     public sealed record Entry(long Seq, string Ts, string Action, string? OperationId,
         string Target, string Result, string? Code, bool Executed, string? EvidenceId,
-        string? Ref, string? Note);
+        string? Ref, string? Note,
+        string? Proc = null, string? Step = null, string? Trial = null, string? Env = null,
+        string? Applied = null, long? ElapsedMs = null, string? Reason = null, bool Terminal = false)
+    {
+        public string Phase => !Executed ? "pre" : Result == "unknown" ? "maybe-sent" : "confirmed";
+    }
+
+    /// <summary>The caller-supplied procedure context of a request
+    /// ("ctx" object). Metadata only: malformed members are ignored,
+    /// never an error, and every string is truncated to label size.
+    /// Nothing here can carry a payload — the keys are a fixed set of
+    /// short labels, and DeriveTarget's whitelist is unaffected.</summary>
+    public sealed record Ctx(string? Proc, string? Step, string? Trial, string? Env,
+        string? Applied, bool Terminal);
+
+    public static Ctx CtxOf(JsonObject req)
+    {
+        string? S(JsonObject o, string k, int max) =>
+            o[k] is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0
+                ? Truncate(s, max) : null;
+        try
+        {
+            if (req["ctx"] is not JsonObject o) return new Ctx(null, null, null, null, null, false);
+            bool term = o["terminal"] is JsonValue tv && tv.TryGetValue<bool>(out var b) && b;
+            return new Ctx(S(o, "proc", 40), S(o, "step", 40), S(o, "trial", 40),
+                S(o, "env", 60), S(o, "applied", 90), term);
+        }
+        catch { return new Ctx(null, null, null, null, null, false); }
+    }
+
+    /// <summary>The outcome reason for a successful call, from the
+    /// response data alone: for verify, the first non-passing check's
+    /// server-generated reason (details ride along on every non-pass
+    /// verdict), or the verdict itself when details are absent (an L0
+    /// pass); for transaction, its state. Reasons are template strings
+    /// built by VerifyCore/TransactionCore — they name check ids and
+    /// verdicts, never typed content.</summary>
+    public static string? DeriveReason(string action, JsonNode? data)
+    {
+        try
+        {
+            if (data is not JsonObject d) return null;
+            if (action == "verify")
+            {
+                if (d["details"] is JsonObject det)
+                    foreach (var kv in det)
+                        if (kv.Value is JsonObject cd &&
+                            cd["verdict"] is JsonValue vv && vv.TryGetValue<string>(out var v) && v != "pass" &&
+                            cd["reason"] is JsonValue rv && rv.TryGetValue<string>(out var r))
+                            return Truncate(r, MaxNoteChars);
+                if (d["verdict"] is JsonValue dv && dv.TryGetValue<string>(out var verdict))
+                    return verdict == "pass" ? "all checks passed" : verdict;
+                return null;
+            }
+            if (action == "transaction" && d["state"] is JsonValue sv && sv.TryGetValue<string>(out var st))
+                return st;
+            return null;
+        }
+        catch { return null; }
+    }
 
     /// <summary>Error codes that prove nothing was executed (the request
     /// was refused before any input ran). A failure carrying one of
@@ -216,6 +290,15 @@ internal static class JournalCore
         if (e.EvidenceId != null) o["evidenceId"] = e.EvidenceId;
         if (e.Ref != null) o["ref"] = e.Ref;
         if (e.Note != null) o["note"] = e.Note;
+        o["phase"] = e.Phase;
+        if (e.Proc != null) o["proc"] = e.Proc;
+        if (e.Step != null) o["step"] = e.Step;
+        if (e.Trial != null) o["trial"] = e.Trial;
+        if (e.Env != null) o["env"] = e.Env;
+        if (e.Applied != null) o["applied"] = e.Applied;
+        if (e.ElapsedMs != null) o["elapsedMs"] = e.ElapsedMs.Value;
+        if (e.Reason != null) o["reason"] = e.Reason;
+        if (e.Terminal) o["terminal"] = true;
         return o;
     }
 
@@ -231,8 +314,12 @@ internal static class JournalCore
             if (o["result"] is not JsonValue rv || !rv.TryGetValue<string>(out var result)) return null;
             string? Str(string k) => o[k] is JsonValue jv && jv.TryGetValue<string>(out var s) ? s : null;
             bool executed = o["executed"] is JsonValue bv && bv.TryGetValue<bool>(out var b) && b;
+            long? elapsed = o["elapsedMs"] is JsonValue ev2 && ev2.TryGetValue<long>(out var el) ? el : null;
+            bool terminal = o["terminal"] is JsonValue tv2 && tv2.TryGetValue<bool>(out var tb) && tb;
             return new Entry(seq, ts, action, Str("operationId"), Str("target") ?? "", result,
-                Str("code"), executed, Str("evidenceId"), Str("ref"), Str("note"));
+                Str("code"), executed, Str("evidenceId"), Str("ref"), Str("note"),
+                Str("proc"), Str("step"), Str("trial"), Str("env"), Str("applied"),
+                elapsed, Str("reason"), terminal);
         }
         catch { return null; }
     }

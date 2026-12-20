@@ -50,7 +50,11 @@ internal static class VerifyCore
     }
 
     public sealed record CheckDef(string Id, string Kind, JsonObject Raw, Selector? Sel);
-    public sealed record Parsed(List<CheckDef> Checks, string Detail, int TimeoutMs);
+    /// <summary>A parsed verify request. The Reobs fields carry the
+    /// re-observation strategy (ReobsCore): defaults are exactly the
+    /// standing behaviour, so a request without "reobs" is unchanged.</summary>
+    public sealed record Parsed(List<CheckDef> Checks, string Detail, int TimeoutMs,
+        string ReobsStrategy = "current", int ReobsIntervalMs = 250, bool ReobsPresent = false);
     public sealed record CheckResult(string Id, string Kind, Verdict Verdict, string Reason,
         string? Expected, string? Actual, int MatchCount, List<Element> Matches);
     public sealed record Scan(bool Complete, string? IncompleteReason);
@@ -212,7 +216,7 @@ internal static class VerifyCore
             if (timeoutMs < 0 || timeoutMs > 10000) return (null, "timeoutMs must be 0..10000");
         }
         foreach (var kv in req)
-            if (kv.Key is not ("action" or "window" or "checks" or "detail" or "timeoutMs" or "owner" or "operationId"))
+            if (kv.Key is not ("action" or "window" or "checks" or "detail" or "timeoutMs" or "owner" or "operationId" or "ctx" or "reobs"))
                 return (null, $"unknown key '{kv.Key}' in verify request");
         if (req["checks"] is not JsonArray arr) return (null, "verify needs a 'checks' array");
         if (arr.Count < 1 || arr.Count > 16) return (null, "checks must contain 1..16 entries");
@@ -245,7 +249,16 @@ internal static class VerifyCore
             }
             checks.Add(def with { Sel = sel });
         }
-        return (new Parsed(checks, detail, timeoutMs), null);
+        // Re-observation strategy (learning-and-adjustment v1). The
+        // exclusion is explicit: a persisted check that may Invoke a
+        // reload can ACT, so its re-check timing stays the standing
+        // one — a strategy never reaches an acting check.
+        var (strategy, intervalMs, present, reobsErr) = ReobsCore.Parse(req);
+        if (reobsErr != null) return (null, reobsErr);
+        if (present && strategy != "current" &&
+            checks.Any(c => c.Kind == "persisted" && c.Raw["reload"] != null))
+            return (null, "reobs strategies do not apply to a persisted check with 'reload' (excluded in v1); omit 'reobs'");
+        return (new Parsed(checks, detail, timeoutMs, strategy, intervalMs, present), null);
     }
 
     // ------------------------------------------------------------ helpers
