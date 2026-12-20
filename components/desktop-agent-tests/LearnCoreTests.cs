@@ -2,10 +2,9 @@ using System.Text.Json.Nodes;
 
 namespace DesktopAgent;
 
-/// <summary>Learning-and-adjustment v1 tests: re-observation strategy
-/// parsing and interval picking (ReobsCore), the journal's learning
+/// <summary>Learning-and-adjustment v1 tests: the journal's learning
 /// context (ctx extraction, reason derivation, phase, JSON round-trip
-/// of the new fields and of legacy lines), and recovery-factor
+/// of the new fields and of legacy lines) and recovery-factor
 /// classification (RecoveryCore). All offline: entries are hand-built
 /// records, requests are parsed JSON.</summary>
 internal static class LearnCoreTests
@@ -21,48 +20,6 @@ internal static class LearnCoreTests
 
     internal static void Run(Action<string, bool> check)
     {
-        // ------------------------------------------------ ReobsCore.Parse
-        var absent = ReobsCore.Parse(Req("{}"));
-        check("reobs absent is current/250/not-present",
-            absent == ("current", 250, false, null));
-        var cur = ReobsCore.Parse(Req("""{"reobs":{"strategy":"current"}}"""));
-        check("reobs current explicit", cur.Strategy == "current" && cur.Present && cur.Error == null);
-        check("reobs current with 150 refused",
-            ReobsCore.Parse(Req("""{"reobs":{"strategy":"current","intervalMs":150}}""")).Error != null);
-        var fx = ReobsCore.Parse(Req("""{"reobs":{"strategy":"fixed","intervalMs":80}}"""));
-        check("reobs fixed 80", fx == ("fixed", 80, true, null));
-        check("reobs fixed without interval refused",
-            ReobsCore.Parse(Req("""{"reobs":{"strategy":"fixed"}}""")).Error != null);
-        check("reobs interval outside candidates refused",
-            ReobsCore.Parse(Req("""{"reobs":{"strategy":"fixed","intervalMs":100}}""")).Error != null);
-        var sig = ReobsCore.Parse(Req("""{"reobs":{"strategy":"signal"}}"""));
-        check("reobs signal defaults to 150 fallback", sig == ("signal", 150, true, null));
-        var sig2 = ReobsCore.Parse(Req("""{"reobs":{"strategy":"signal","intervalMs":250}}"""));
-        check("reobs signal with 250 fallback", sig2 == ("signal", 250, true, null));
-        var his = ReobsCore.Parse(Req("""{"reobs":{"strategy":"history"}}"""));
-        check("reobs history defaults to 150 fallback", his == ("history", 150, true, null));
-        check("reobs unknown strategy refused",
-            ReobsCore.Parse(Req("""{"reobs":{"strategy":"psychic"}}""")).Error != null);
-        check("reobs unknown key refused",
-            ReobsCore.Parse(Req("""{"reobs":{"strategy":"fixed","intervalMs":80,"x":1}}""")).Error != null);
-        check("reobs non-object refused",
-            ReobsCore.Parse(Req("""{"reobs":"fixed"}""")).Error != null);
-
-        // ------------------------------------------------ ReobsCore.PickInterval
-        check("pick interval: no samples -> 150", ReobsCore.PickInterval(new List<long>()) == 150);
-        check("pick interval: fast median -> 80",
-            ReobsCore.PickInterval(new List<long> { 260, 300, 340 }) == 80);
-        check("pick interval: mid median -> 150",
-            ReobsCore.PickInterval(new List<long> { 500, 600, 700 }) == 150);
-        check("pick interval: slow median -> 250",
-            ReobsCore.PickInterval(new List<long> { 900, 1200, 2000 }) == 250);
-        check("pick interval: boundary 350 -> 80, 351 -> 150",
-            ReobsCore.PickInterval(new List<long> { 350 }) == 80 &&
-            ReobsCore.PickInterval(new List<long> { 351 }) == 150);
-        check("pick interval: boundary 800 -> 150, 801 -> 250",
-            ReobsCore.PickInterval(new List<long> { 800 }) == 150 &&
-            ReobsCore.PickInterval(new List<long> { 801 }) == 250);
-
         // ------------------------------------------------ JournalCore.CtxOf
         var ctx = JournalCore.CtxOf(Req("""{"ctx":{"proc":"p/1","step":"s1","trial":"t1","env":"mock/steady","applied":"x=1","terminal":true}}"""));
         check("ctx full parse", ctx == new JournalCore.Ctx("p/1", "s1", "t1", "mock/steady", "x=1", true));
@@ -93,7 +50,7 @@ internal static class LearnCoreTests
         // ------------------------------------------------ entry JSON round-trip
         var full = new JournalCore.Entry(7, "2026-12-20T10:00:00.000+09:00", "verify", "op1",
             "win:M checks:2", "pass", null, true, "v3", null, null,
-            "proc/1", "step-a", "trial-9", "mock/reobs", "reobs:signal/150 scans:3", 812, "all checks passed", true);
+            "proc/1", "step-a", "trial-9", "mock/steady", "mode:standard", 812, "all checks passed", true);
         var rt = JournalCore.FromJson(JournalCore.ToJson(full));
         check("entry round-trip keeps learning fields", rt == full);
         var legacy = JournalCore.FromJson(Req("""{"seq":3,"ts":"2026-12-20T09:00:00.000+09:00","action":"click","result":"ok","executed":true,"target":"el:e1"}"""));

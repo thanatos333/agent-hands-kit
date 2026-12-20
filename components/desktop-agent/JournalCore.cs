@@ -31,8 +31,7 @@ internal static class JournalCore
     /// adjustment context (v1): Proc/Step/Trial identify the procedure
     /// run and the step inside it (caller-supplied via the request's
     /// "ctx" object), Env is the caller's environment class, Applied
-    /// names the constants in force (for verify: the re-observation
-    /// strategy actually used), ElapsedMs is the server-measured call
+    /// names the constants in force (caller-declared via ctx), ElapsedMs is the server-measured call
     /// duration, Reason is the server-generated outcome reason (verify
     /// check reasons, transaction state, error codes — never payload
     /// text), and Terminal marks a procedure run's last entry. All are

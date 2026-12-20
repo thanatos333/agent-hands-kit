@@ -114,17 +114,8 @@ internal static class JournalOps
         {
             var (result, evidenceId) = JournalCore.ClassifySuccess(action, data);
             var ctx = JournalCore.CtxOf(req);
-            // Learning context: the caller's ctx wins; for verify, the
-            // run registry fills in the strategy actually used (the
-            // request alone cannot prove which interval history picked).
             string? applied = ctx.Applied;
             string? env = ctx.Env;
-            if (action == "verify")
-            {
-                VerifyOps.RunInfo? run = evidenceId != null ? VerifyOps.TryRunInfo(evidenceId) : null;
-                applied ??= run?.Applied ?? "reobs:current/250";
-                env ??= run?.Env;
-            }
             lock (Gate)
             {
                 AppendLocked(new JournalCore.Entry(0, Ts(), action, OperationIdOf(req),
@@ -158,32 +149,6 @@ internal static class JournalOps
             }
         }
         catch { /* best-effort */ }
-    }
-
-    /// <summary>The history strategy's samples: elapsed times of past
-    /// verify calls that PASSED after needing real time (an instant
-    /// pass teaches nothing about re-observation timing, so the
-    /// floor is 250 ms — the standing re-check period). When an
-    /// environment class is given and has at least 5 samples of its
-    /// own, only those are used; otherwise all verify samples are
-    /// (a new environment starts from the global evidence, not from
-    /// nothing).</summary>
-    public static List<long> VerifyPassSamples(string? env)
-    {
-        lock (Gate)
-        {
-            var all = Entries()
-                .Where(e => e.Action == "verify" && e.Result == "pass" &&
-                            e.ElapsedMs is > 250)
-                .Select(e => (e.Env, Elapsed: e.ElapsedMs!.Value))
-                .ToList();
-            if (env != null)
-            {
-                var own = all.Where(x => x.Env == env).Select(x => x.Elapsed).TakeLast(200).ToList();
-                if (own.Count >= 5) return own;
-            }
-            return all.Select(x => x.Elapsed).TakeLast(200).ToList();
-        }
     }
 
     /// <summary>The duplicate guard: the earliest journal entry that

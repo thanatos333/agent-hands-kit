@@ -354,9 +354,8 @@ internal static class Program
                 else if (vdoc is JsonObject vobj && vobj["checks"] is JsonArray vchecks)
                 {
                     req["checks"] = vchecks.DeepClone();
-                    // A request object may also carry the re-observation
-                    // strategy and the journal context labels.
-                    if (vobj["reobs"] is JsonObject vreobs) req["reobs"] = vreobs.DeepClone();
+                    // A request object may also carry the journal
+                    // context labels.
                     if (vobj["ctx"] is JsonObject vctx) req["ctx"] = vctx.DeepClone();
                 }
                 else throw new InvalidOperationException("verify --file: expected a checks array or an object with a 'checks' array");
