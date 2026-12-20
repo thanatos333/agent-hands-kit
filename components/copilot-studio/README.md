@@ -117,3 +117,23 @@ precision tools; `control-stop.ps1` refuses every tool call (above); **Ctrl+Alt+
 holds ≤ 15 s, sequences ≤ 30 s, everything released in `finally`. `run_powershell` and `write_file` are powerful —
 keep the agent instructions' rule: send / post / publish / delete / purchase / pay / credentials only when the user
 asked in this conversation.
+
+## Bridge v2 (2026-12-21)
+
+Production now runs the second-generation gateways in **`bridge-v2/`** (pure
+Python standard library; the v1 folders above are kept for rollback):
+
+- **Namespaced names** — `win_*` on the PC Bridge, `mac_*` on the Mac Bridge,
+  `sc_*` for SolidCraft. No cross-bridge collisions in one agent.
+- **Reference-based actions** — `win_observe` returns opaque target refs;
+  bare item numbers are refused. `win_click` / `win_type` take `after`
+  (`verify` / `delta` / `none`) so a result is confirmed without a separate
+  observation call.
+- **Newly exposed** — `win_links`, `win_verify`, `win_ref_put` /
+  `win_open_ref`, `win_commit` / `win_result`.
+- **PC Bridge exposes 45 tools** (18 core + 4 management + 15 precision +
+  8 SolidCraft). The Mac Bridge v2 (17 `mac_*` tools) is staged on the Mac;
+  its LaunchAgent restart is pending a shell path there, so the Mac still
+  serves the v1 names until then.
+- Switching is collated and reversible: see `bridge-v2/README.md`
+  (`bridge_switch.py`, `bridge_check.py`). The Funnel target never changes.

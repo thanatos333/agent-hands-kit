@@ -116,13 +116,13 @@
       "id": "copilot-studio",
       "kind": "mcp-gateway",
       "optional": true,
-      "summary": "PC Bridge: Streamable-HTTP MCP gateway for Microsoft Copilot Studio (Authorization: Bearer <key>, exact match). Proxies desktop-mcp, adds 15 precision input/recognition tools (click_at, capture, find_on_screen, input_sequence ...) for screens where numbered items fail, PC tools (run_powershell, files), and a user stop switch: while control.json says stop, every tool call except control_status is refused before it runs (control-stop.ps1 / control-run.ps1).",
+      "summary": "PC Bridge v2 (production since 2026-12-21, components/copilot-studio/bridge-v2/): Streamable-HTTP MCP gateway for Microsoft Copilot Studio (Authorization: Bearer <key>, exact match), pure Python standard library. 45 tools with win_ names: 18 core (observe with persistent target refs - bare numbers refused; click/type with after=verify|delta|none result tiers; links, verify, ref_put/open_ref, commit/result transactions), 4 management (win_powershell, files), 15 precision (win_click_at, win_capture, win_find_on_screen, win_input_sequence ...), 8 SolidCraft (sc_*). User stop switch: while control.json says stop, every tool call except win_control_status is refused before it runs (the gate judges internal ids, not names). Mac Bridge v2 (17 mac_* tools) is staged on the Mac, switchover pending. The v1 gateway (gateway/, bridge-gate7/) is kept for rollback.",
       "source": "components/copilot-studio/",
-      "installedAt": "%USERPROFILE%/tools/copilot-bridge/",
-      "requires": ["desktop-agent (task AronaDesktopAgent)", "Python 3.12 + fastmcp 4.2.7 + uvicorn", "desktop-mcp (optional, experimental: components/desktop-mcp)", "a public HTTPS route (setup uses Tailscale Funnel)"],
+      "installedAt": "%USERPROFILE%/tools/copilot-bridge-v2/ (v2); v1 remains in %USERPROFILE%/tools/copilot-bridge/ for rollback",
+      "requires": ["desktop-agent (task AronaDesktopAgent)", "Python 3.12 (v2: standard library only; v1 needed fastmcp 4.2.7 + uvicorn)", "desktop-mcp (optional, experimental: components/desktop-mcp)", "a public HTTPS route (setup uses Tailscale Funnel)"],
       "install": "components/copilot-studio/setup/build-package.ps1 -> PCBridge-Setup.zip -> setup.cmd on the target PC",
-      "startTask": "CopilotPCBridge (at logon, pythonw gateway.py --log)",
-      "verify": ["python check_gateway.py --names  -> health=200, 401 without/with wrong key, tool list, last line CHECK_OK"],
+      "startTask": "AronaCopilotBridge (python.exe gateway_v2.py, working dir copilot-bridge-v2)",
+      "verify": ["python bridge-v2/bridge_check.py <manifest.json> -> health, 401 without/with wrong key, exact 45-tool list, control gate, downstream probe; production fixture tests/candidate_fixture.py 11/11"],
       "backup": "gateway/backup-bridge-state.ps1 before re-creating the connection or connector",
       "docs": "components/copilot-studio/README.md; components/copilot-studio/docs/copilot-studio-registration.ja.md"
     }
