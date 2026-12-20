@@ -200,7 +200,23 @@ feature you do not know about is never the reason a task went slowly. Two meta-r
   error) itself, across restarts. **Give send-like operations an `operationId`**: a resend with
   the same id is refused (`DUPLICATE_OPERATION`) once the journal shows it may have taken
   effect. Before resuming interrupted work, read `journal` to see what already ran instead of
-  re-deriving it from the screen.
+  re-deriving it from the screen. Entries also carry the server-measured `elapsedMs`, a
+  derived `phase` (`pre` = nothing ran, `maybe-sent` = input may have been sent and the
+  outcome is unconfirmed, `confirmed` = the outcome is known), and, for verify and
+  transaction, a server-generated `reason`. Any call may carry
+  `"ctx": {proc, step, trial, env, applied, terminal}` labels (procedure version, step id,
+  trial id, environment class, constants in force, last-entry marker); they are recorded
+  as-is and never carry payloads. `journal --recovery` reads the labelled entries back as
+  recovery episodes: each failed step of a trial is classified by what the journal itself
+  shows made it recover - `time-only` (the retry simply came true later),
+  `research-same-target` (a fresh observation intervened and the success hit the same
+  target), `env-change` (the environment class changed first), `unresolved` (no success
+  recorded; `closed` when the trial left a terminal entry), or `unclassified`
+  (interventions overlap, or the re-search landed elsewhere). Failures without ctx cannot
+  form episodes and are counted as `contextlessFailures`, never silently dropped. Use the
+  classification to see where a procedure actually loses time and what fixes it; it is an
+  analysis of the record, not a resend permission - the duplicate guard above still
+  decides that.
 - `transaction --file txn.json`: run ONE effectful operation (send / save / submit /
   approve) as a verified contract in a single call, instead of operating first and
   confirming in separate calls. The file holds `{operationId, window?, targetRef?,
