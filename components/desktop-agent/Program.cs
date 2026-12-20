@@ -333,6 +333,17 @@ internal static class Program
                 if (p.Flag("limit") is string jl) req["limit"] = int.Parse(jl);
                 break;
             }
+            case "transaction":
+            {
+                req["action"] = "transaction";
+                string tfile = p.Flag("file") ?? throw new InvalidOperationException("transaction needs --file <txn.json> (an object with operationId, operation, and optional preconditions/postconditions)");
+                var tdoc = JsonNode.Parse(File.ReadAllText(tfile)) ?? throw new InvalidOperationException("transaction --file: empty JSON");
+                if (tdoc is not JsonObject tobj) throw new InvalidOperationException("transaction --file: expected a JSON object");
+                foreach (var kv in tobj)
+                    if (kv.Key != "action") req[kv.Key] = kv.Value?.DeepClone();
+                if (p.Flag("window") is string tw) req["window"] = tw;
+                break;
+            }
             case "verify":
             {
                 req["action"] = "verify";

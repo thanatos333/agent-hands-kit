@@ -48,7 +48,7 @@ internal static class Server
     {
         "click", "drag", "scroll", "move", "path", "key", "keydown", "keyup", "hold",
         "raw", "program", "sequence", "step", "type", "setvalue", "scrollintoview", "paste", "focus", "launch",
-        "pen-down", "pen-move", "pen-up", "pen-stroke", "close", "mouse-stream", "open-ref",
+        "pen-down", "pen-move", "pen-up", "pen-stroke", "close", "mouse-stream", "open-ref", "transaction",
         "plan", "guarded-plan", "watch", "goal-run", "release-all",   // watches press keys later, so arming one is input too
     };
     /// <summary>Actions where a --hwnd binding is enforced (focus/launch are
@@ -620,7 +620,7 @@ internal static class Server
         InlineImage.AddTo(o, data, shot.Format);
     }
 
-    private static JsonNode DispatchDesktop(string action, JsonObject req, SnapshotWait? snapshotWait = null)
+    internal static JsonNode DispatchDesktop(string action, JsonObject req, SnapshotWait? snapshotWait = null)
     {
         switch (action)
         {
@@ -1056,6 +1056,15 @@ internal static class Server
                 }
                 RefOps.ResolveCheckRefs(req);
                 return VerifyOps.Verify(hwnd, req);
+            }
+            case "transaction":
+            {
+                // Phase 3: one effectful operation as a verified
+                // contract (preconditions -> write-ahead journal marker
+                // -> execute once -> postconditions arbitrate). The
+                // nested operation dispatches back into DispatchDesktop.
+                EnsureUnlocked(action);
+                return TransactionOps.Execute(req);
             }
             case "open-ref":
             {

@@ -67,7 +67,7 @@ internal static class JournalOps
     /// Entries() has loaded the persisted file (loading sets _nextSeq
     /// from the file's maximum — assigning before the first load would
     /// hand out seq 1 twice).</summary>
-    private static void AppendLocked(JournalCore.Entry e)
+    private static long AppendLocked(JournalCore.Entry e)
     {
         var list = Entries();
         e = e with { Seq = _nextSeq++ };
@@ -78,6 +78,33 @@ internal static class JournalOps
             File.AppendAllText(FilePath, JournalCore.ToJson(e).ToJsonString() + Environment.NewLine);
         }
         catch { /* best-effort: see class summary */ }
+        return e.Seq;
+    }
+
+    /// <summary>Phase 3 (transaction): the write-ahead marker, appended
+    /// after the preconditions pass and BEFORE the operation is
+    /// dispatched. It is recorded as unknown + executed on purpose: if
+    /// the process dies before the transaction's final entry exists,
+    /// this marker is what a resubmission collides with, so the
+    /// operation is never silently run twice (see
+    /// JournalCore.FindBlocker for how a concluding pre-execution
+    /// error supersedes it). Returns the assigned seq (0 if the
+    /// append failed — recording stays best-effort).</summary>
+    public static long RecordTransactionStarted(string operationId, string target,
+        string operationAction, string? evidenceId, string? targetRef)
+    {
+        try
+        {
+            lock (Gate)
+            {
+                return AppendLocked(new JournalCore.Entry(0, Ts(), "transaction", operationId,
+                    target, "unknown", "TXN_STARTED", true, evidenceId, targetRef,
+                    JournalCore.Truncate(
+                        $"operation '{operationAction}' dispatched; outcome not yet recorded — if no final entry follows, the outcome is unknown and resending is refused",
+                        JournalCore.MaxNoteChars)));
+            }
+        }
+        catch { return 0; /* best-effort */ }
     }
 
     public static void RecordSuccess(string action, JsonObject req, JsonNode? data)

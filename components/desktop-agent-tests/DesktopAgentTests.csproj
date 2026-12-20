@@ -25,6 +25,7 @@
     <Compile Include="..\desktop-agent\VerifyCore.cs" Link="VerifyCore.cs" />
     <Compile Include="..\desktop-agent\RefCore.cs" Link="RefCore.cs" />
     <Compile Include="..\desktop-agent\JournalCore.cs" Link="JournalCore.cs" />
+    <Compile Include="..\desktop-agent\TransactionCore.cs" Link="TransactionCore.cs" />
   </ItemGroup>
 
 </Project>

@@ -171,6 +171,7 @@ LinkCoreTests.Run((name, ok) => Check(name, ok));
 VerifyCoreTests.Run((name, ok) => Check(name, ok));
 RefCoreTests.Run((name, ok) => Check(name, ok));
 JournalCoreTests.Run((name, ok) => Check(name, ok));
+TransactionCoreTests.Run((name, ok) => Check(name, ok));
 Console.WriteLine($"{passed} passed, {failed} failed");
 Console.WriteLine(failed == 0 ? "UNITTESTS_OK" : $"UNITTESTS_FAILED {failed}");
 return failed == 0 ? 0 : 1;

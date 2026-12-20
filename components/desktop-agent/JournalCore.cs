@@ -39,7 +39,7 @@ internal static class JournalCore
     {
         "BAD_ARGUMENT", "DESKTOP_LEASED", "WINDOW_NOT_FOREGROUND", "WINDOW_NOT_FOUND",
         "WINDOW_AMBIGUOUS", "WINDOW_MISMATCH", "GOAL_BUSY", "LIVE_BUSY", "FOCUS_FAILED",
-        "DUPLICATE_OPERATION",
+        "DUPLICATE_OPERATION", "TXN_PRECONDITION_FAILED", "TXN_PRECONDITION_UNKNOWN",
         "REF_UNKNOWN", "REF_EXPIRED", "REF_KIND", "REF_WINDOW_GONE", "REF_TARGET_GONE", "REF_AMBIGUOUS",
         "PASTE_CLIPBOARD_BUSY", "PASTE_READBACK_UNREADABLE", "PASTE_CLIPBOARD_OVERWRITTEN", "PASTE_READBACK_MISMATCH",
     };
@@ -64,9 +64,24 @@ internal static class JournalCore
     }
 
     /// <summary>A successful call: verify contributes its three-valued
-    /// verdict (and evidence id); everything else is "ok".</summary>
+    /// verdict (and evidence id); a transaction contributes its state
+    /// (confirmed -> ok, postcondition-failed -> fail, outcome-unknown
+    /// -> unknown; all executed, all blocking a resend); everything
+    /// else is "ok".</summary>
     public static (string Result, string? EvidenceId) ClassifySuccess(string action, JsonNode? data)
     {
+        if (action == "transaction" && data is JsonObject td &&
+            td["state"] is JsonValue sv && sv.TryGetValue<string>(out var st) &&
+            st is "confirmed" or "postcondition-failed" or "outcome-unknown")
+        {
+            string? ev = td["evidenceId"] is JsonValue evv && evv.TryGetValue<string>(out var es) ? es : null;
+            return (st switch
+            {
+                "confirmed" => "ok",
+                "postcondition-failed" => "fail",
+                _ => "unknown",
+            }, ev);
+        }
         if (action == "verify" && data is JsonObject d &&
             d["verdict"] is JsonValue v && v.TryGetValue<string>(out var verdict) &&
             verdict is "pass" or "fail" or "unknown")
@@ -83,15 +98,44 @@ internal static class JournalCore
     public static bool Blocks(Entry e) =>
         e.Executed && e.Result is "ok" or "pass" or "fail" or "unknown";
 
+    /// <summary>FindBlocker with the transaction write-ahead rule
+    /// (Phase 3): a TXN_STARTED marker blocks like an unknown outcome
+    /// — the operation may have run and no conclusion was recorded
+    /// (e.g. the server died mid-transaction). A LATER entry that
+    /// concludes the same operationId without execution (result
+    /// "error", not executed, and not itself a DUPLICATE_OPERATION
+    /// refusal) supersedes the marker: it proves the operation was
+    /// refused before any input ran, so a corrected retry stays legal.
+    /// A conclusive blocking entry always wins over a marker, so the
+    /// duplicate report cites the final result. Non-transaction
+    /// actions never carry markers and behave exactly as before (the
+    /// earliest blocking entry).</summary>
     public static Entry? FindBlocker(IEnumerable<Entry> entries, string operationId)
     {
-        Entry? best = null;
+        Entry? conclusive = null;
+        Entry? started = null;
+        long notExecutedAt = -1;
         foreach (var e in entries)
         {
-            if (e.OperationId != operationId || !Blocks(e)) continue;
-            if (best == null || e.Seq < best.Seq) best = e;
+            if (e.OperationId != operationId) continue;
+            if (e.Code == "TXN_STARTED")
+            {
+                if (started == null || e.Seq > started.Seq) started = e;
+                continue;
+            }
+            if (Blocks(e))
+            {
+                if (conclusive == null || e.Seq < conclusive.Seq) conclusive = e;
+            }
+            else if (e.Result == "error" && !e.Executed && e.Code != "DUPLICATE_OPERATION" &&
+                     e.Seq > notExecutedAt)
+            {
+                notExecutedAt = e.Seq;
+            }
         }
-        return best;
+        if (conclusive != null) return conclusive;
+        if (started != null && notExecutedAt < started.Seq) return started;
+        return null;
     }
 
     /// <summary>A short, payload-free description of what an action
@@ -112,6 +156,12 @@ internal static class JournalCore
             if (action == "links" && data is JsonObject d &&
                 d["count"] is JsonValue cv && cv.TryGetValue<int>(out var c)) parts.Add("links:" + c);
             if (action == "verify" && req["checks"] is JsonArray arr) parts.Add("checks:" + arr.Count);
+            if (action == "transaction")
+            {
+                if (req["targetRef"] is JsonValue tv && tv.TryGetValue<string>(out var tr)) parts.Add("ref:" + tr);
+                if (req["operation"] is JsonObject opj &&
+                    opj["action"] is JsonValue oav && oav.TryGetValue<string>(out var oa)) parts.Add("op:" + oa);
+            }
         }
         catch { /* target derivation must never break recording */ }
         return Truncate(string.Join(" ", parts), MaxTargetChars);
