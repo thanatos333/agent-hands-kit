@@ -1021,6 +1021,18 @@ internal static class Server
                     throw new AgentError("BAD_ARGUMENT", $"links max must be between 1 and {LinkCore.HardMax}");
                 return LinkOps.Links(hwnd, max, Opt(req, "contains"));
             }
+            case "verify":
+            {
+                EnsureUnlocked(action);
+                IntPtr hwnd;
+                if (Opt(req, "window") is string vsel) hwnd = new IntPtr(DesktopOps.ResolveWindow(vsel).Hwnd);
+                else
+                {
+                    hwnd = NativeMethods.GetForegroundWindow();
+                    if (hwnd == IntPtr.Zero) throw new InvalidOperationException("no foreground window");
+                }
+                return VerifyOps.Verify(hwnd, req);
+            }
             case "focus":
             {
                 EnsureUnlocked(action);

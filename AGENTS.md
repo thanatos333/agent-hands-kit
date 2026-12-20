@@ -176,6 +176,18 @@ feature you do not know about is never the reason a task went slowly. Two meta-r
   element id (`l1`, `l2`, ...), in one call. The server walks as deep as the links sit (page links
   live at depth 12-14, below snapshot's default depth of 10), so there is nothing to tune. This is
   the standard way to open an item in a list of links — see Pointing and clicking.
+- `verify --file checks.json [--window w] [--detail L0|L1|L2|L3] [--timeout ms]`: semantic checks
+  judged on the server in one call, instead of reading a whole snapshot back. **Confirm a landing
+  with `verify`: a `document-name` check plus the target id in a `document-url` (`pathId`) check.**
+  **After filling a form, confirm with `verify`: one `element-value` check per field.** Kinds:
+  element-value, element-state, document-name, document-url, link-target, related-elements
+  (author and body inside the *same* container), count, appeared-since (baseline = an earlier
+  verify response's `evidenceId`), persisted (optionally Invokes a reload element first),
+  file-result, no-error. Verdicts are three-valued — pass / fail / **unknown**: a verdict that
+  rests on absence is only definite when the scan was complete and nothing was loading, so
+  unknown means "not proven", never success. L0 returns just the verdicts and the evidenceId;
+  a non-pass verdict automatically includes L1 details (reason/expected/actual), and
+  `--detail L2`/`L3` adds matched-element context / tree when you need to see why.
 - `pixel x y` / `histogram`: one point's color as numbers (about 5 ms), or a region's dominant
   colors and area ratios. Verify an eyedropper result, a fill, a status lamp — without an image.
 - `find-image --file t.png [--scales ...]`: template matching for elements UIA cannot see.

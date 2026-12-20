@@ -1,0 +1,163 @@
+using System.Text.Json.Nodes;
+using System.Windows.Automation;
+
+namespace DesktopAgent;
+
+/// <summary>The `verify` action's UIA layer: a deep walk in the LinkOps
+/// style (CacheRequest + ControlViewWalker, depth 40, 20,000-node cap,
+/// Current reads for pattern values) that records a flat element list
+/// plus scan completeness, the optional persisted-reload Invoke, the
+/// timeout re-evaluation loop, and the evidence store (last 8 walks,
+/// keyed by evidenceId, for appeared-since baselines). All judgement
+/// lives in VerifyCore.</summary>
+internal static class VerifyOps
+{
+    private const int MaxDepth = 40;
+    private const int NodeCap = 20000;
+
+    private static readonly object Gate = new();
+    private static int counter;
+    private static readonly Queue<string> Order = new();
+    private static readonly Dictionary<string, HashSet<string>> Evidence = new();
+
+    private sealed record WalkResult(List<VerifyCore.Element> Elements, List<AutomationElement> Live,
+        VerifyCore.Scan Scan, string WindowName);
+
+    public static JsonObject Verify(IntPtr hwnd, JsonObject req)
+    {
+        var (parsed, err) = VerifyCore.Parse(req);
+        if (err != null) throw new AgentError("BAD_ARGUMENT", err, "capabilities --command verify");
+        var p = parsed!;
+        bool reloadDone = false;
+        var deadline = DateTime.UtcNow.AddMilliseconds(p.TimeoutMs);
+        while (true)
+        {
+            var walk = Walk(hwnd);
+            // persisted: at most one reload Invoke per request, then a fresh walk.
+            var reloadChecks = p.Checks.Where(c => c.Kind == "persisted" && c.Raw["reload"] != null).ToList();
+            if (!reloadDone && reloadChecks.Count > 0)
+            {
+                reloadDone = true;
+                bool invoked = false;
+                foreach (var c in reloadChecks)
+                {
+                    VerifyCore.ParseNestedSelector(c.Raw["reload"], out var sel, "reload");
+                    int idx = walk.Elements.FindIndex(e => sel.Matches(e));
+                    if (idx >= 0)
+                    {
+                        try
+                        {
+                            if (walk.Live[idx].TryGetCurrentPattern(InvokePattern.Pattern, out var ip))
+                            { ((InvokePattern)ip).Invoke(); invoked = true; }
+                        }
+                        catch { /* a failed Invoke leaves the re-walk to judge the old value */ }
+                    }
+                }
+                if (invoked) { Thread.Sleep(300); walk = Walk(hwnd); }
+            }
+            string evidenceId = StoreEvidence(walk.Elements);
+            var results = VerifyCore.Evaluate(walk.Elements, walk.Scan, p.Checks, LookupBaseline, walk.WindowName);
+            var overall = VerifyCore.Overall(results);
+            bool timedOut = false;
+            if (overall == VerifyCore.Verdict.Pass || p.TimeoutMs == 0) { /* done */ }
+            else if (DateTime.UtcNow >= deadline) timedOut = p.TimeoutMs > 0;
+            else { Thread.Sleep(250); continue; }
+            if (timedOut && overall == VerifyCore.Verdict.Pass) timedOut = false;
+            var data = VerifyCore.BuildResponse(walk.Elements, results, p.Detail, evidenceId, timedOut && p.TimeoutMs > 0 && overall != VerifyCore.Verdict.Pass);
+            return data;
+        }
+    }
+
+    private static HashSet<string>? LookupBaseline(string id)
+    {
+        lock (Gate) return Evidence.TryGetValue(id, out var s) ? s : null;
+    }
+
+    private static string StoreEvidence(List<VerifyCore.Element> els)
+    {
+        lock (Gate)
+        {
+            string id = "v" + (++counter);
+            Evidence[id] = els.Select(e => e.Key).ToHashSet();
+            Order.Enqueue(id);
+            while (Order.Count > 8) Evidence.Remove(Order.Dequeue());
+            return id;
+        }
+    }
+
+    private static WalkResult Walk(IntPtr hwnd)
+    {
+        var rootEl = AutomationElement.FromHandle(hwnd)
+            ?? throw new InvalidOperationException("UI Automation could not attach to the window");
+        var cache = new CacheRequest { TreeScope = TreeScope.Element };
+        foreach (var prop in new[]
+        {
+            AutomationElement.ControlTypeProperty, AutomationElement.NameProperty,
+            AutomationElement.AutomationIdProperty, AutomationElement.IsEnabledProperty,
+        }) cache.Add(prop);
+        using var activation = cache.Activate();
+
+        var elements = new List<VerifyCore.Element>();
+        var live = new List<AutomationElement>();
+        int visited = 0;
+        string? incomplete = null;
+
+        void WalkEl(AutomationElement el, int depth, string path, string parentPath)
+        {
+            if (visited >= NodeCap) { incomplete ??= "node-limit"; return; }
+            visited++;
+            string type = "", name = "", aid = "";
+            bool enabled = true;
+            try { type = el.Cached.ControlType.ProgrammaticName.Replace("ControlType.", ""); } catch { }
+            try { name = el.Cached.Name ?? ""; } catch { }
+            try { aid = el.Cached.AutomationId ?? ""; } catch { }
+            try { enabled = el.Cached.IsEnabled; } catch { }
+            string? value = null, href = null, toggle = null, expand = null;
+            bool? selected = null;
+            try
+            {
+                if (el.TryGetCurrentPattern(ValuePattern.Pattern, out var vp)) value = ((ValuePattern)vp).Current.Value;
+            }
+            catch { }
+            if (type.Equals("Hyperlink", StringComparison.OrdinalIgnoreCase)) href = value;
+            try
+            {
+                if (el.TryGetCurrentPattern(TogglePattern.Pattern, out var tp)) toggle = ((TogglePattern)tp).Current.ToggleState.ToString();
+            }
+            catch { }
+            try
+            {
+                if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var sp)) selected = ((SelectionItemPattern)sp).Current.IsSelected;
+            }
+            catch { }
+            try
+            {
+                if (el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out var ep)) expand = ((ExpandCollapsePattern)ep).Current.ExpandCollapseState.ToString();
+            }
+            catch { }
+            elements.Add(new VerifyCore.Element(path, parentPath, type, name, aid, value, href, toggle, selected, enabled, expand));
+            live.Add(el);
+
+            var walker = TreeWalker.ControlViewWalker;
+            AutomationElement? child = null;
+            try { child = walker.GetFirstChild(el, cache); }
+            catch { incomplete ??= "enumeration-error"; }
+            if (child == null) return;
+            if (depth >= MaxDepth) { incomplete ??= "depth-limit"; return; }
+            int idx = 0;
+            while (child != null)
+            {
+                WalkEl(child, depth + 1, path.Length == 0 ? idx.ToString() : $"{path}/{idx}", path);
+                if (visited >= NodeCap) { incomplete ??= "node-limit"; return; }
+                AutomationElement? next = null;
+                try { next = walker.GetNextSibling(child, cache); }
+                catch { incomplete ??= "enumeration-error"; }
+                child = next; idx++;
+            }
+        }
+        WalkEl(rootEl, 0, "", "");
+        string winName = "";
+        try { winName = rootEl.Current.Name ?? ""; } catch { }
+        return new WalkResult(elements, live, new VerifyCore.Scan(incomplete == null, incomplete), winName);
+    }
+}

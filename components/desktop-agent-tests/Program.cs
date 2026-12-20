@@ -168,6 +168,7 @@ GoalCoreTests.Run((name, ok) => Check(name, ok));
 WaitCoreTests.Run((name, ok) => Check(name, ok));
 SequenceOutcomeTests.Run((name, ok) => Check(name, ok));
 LinkCoreTests.Run((name, ok) => Check(name, ok));
+VerifyCoreTests.Run((name, ok) => Check(name, ok));
 Console.WriteLine($"{passed} passed, {failed} failed");
 Console.WriteLine(failed == 0 ? "UNITTESTS_OK" : $"UNITTESTS_FAILED {failed}");
 return failed == 0 ? 0 : 1;

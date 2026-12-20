@@ -298,6 +298,19 @@ internal static class Program
                 if (p.Flag("contains") is string lcontains) req["contains"] = lcontains;
                 break;
             }
+            case "verify":
+            {
+                req["action"] = "verify";
+                string vfile = p.Flag("file") ?? throw new InvalidOperationException("verify needs --file <checks.json>");
+                var vdoc = JsonNode.Parse(File.ReadAllText(vfile)) ?? throw new InvalidOperationException("verify --file: empty JSON");
+                if (vdoc is JsonArray varr) req["checks"] = varr.DeepClone();
+                else if (vdoc is JsonObject vobj && vobj["checks"] is JsonArray vchecks) req["checks"] = vchecks.DeepClone();
+                else throw new InvalidOperationException("verify --file: expected a checks array or an object with a 'checks' array");
+                if (p.Flag("window") is string vw) req["window"] = vw;
+                if (p.Flag("detail") is string vdetail) req["detail"] = vdetail;
+                if (p.Flag("timeout") is string vtimeout) req["timeoutMs"] = int.Parse(vtimeout);
+                break;
+            }
             case "focus":
                 req["action"] = "focus";
                 req["window"] = p.Pos(0);
