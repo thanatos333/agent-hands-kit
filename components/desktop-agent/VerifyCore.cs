@@ -212,7 +212,7 @@ internal static class VerifyCore
             if (timeoutMs < 0 || timeoutMs > 10000) return (null, "timeoutMs must be 0..10000");
         }
         foreach (var kv in req)
-            if (kv.Key is not ("action" or "window" or "checks" or "detail" or "timeoutMs" or "owner"))
+            if (kv.Key is not ("action" or "window" or "checks" or "detail" or "timeoutMs" or "owner" or "operationId"))
                 return (null, $"unknown key '{kv.Key}' in verify request");
         if (req["checks"] is not JsonArray arr) return (null, "verify needs a 'checks' array");
         if (arr.Count < 1 || arr.Count > 16) return (null, "checks must contain 1..16 entries");

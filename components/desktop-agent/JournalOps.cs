@@ -63,9 +63,15 @@ internal static class JournalOps
     private static string? RefOf(JsonObject req) =>
         req["ref"] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 
+    /// <summary>Assign the seq here, inside the lock and only after
+    /// Entries() has loaded the persisted file (loading sets _nextSeq
+    /// from the file's maximum — assigning before the first load would
+    /// hand out seq 1 twice).</summary>
     private static void AppendLocked(JournalCore.Entry e)
     {
-        Entries().Add(e);
+        var list = Entries();
+        e = e with { Seq = _nextSeq++ };
+        list.Add(e);
         try
         {
             Directory.CreateDirectory(Server.BaseDir);
@@ -82,7 +88,7 @@ internal static class JournalOps
             var (result, evidenceId) = JournalCore.ClassifySuccess(action, data);
             lock (Gate)
             {
-                AppendLocked(new JournalCore.Entry(_nextSeq++, Ts(), action, OperationIdOf(req),
+                AppendLocked(new JournalCore.Entry(0, Ts(), action, OperationIdOf(req),
                     JournalCore.DeriveTarget(req, data), result, null, true, evidenceId,
                     RefOf(req), JournalCore.DeriveNote(action, req, data)));
             }
@@ -99,7 +105,7 @@ internal static class JournalOps
             var (result, executed) = JournalCore.ClassifyFailure(code, ex.Message);
             lock (Gate)
             {
-                AppendLocked(new JournalCore.Entry(_nextSeq++, Ts(), action,
+                AppendLocked(new JournalCore.Entry(0, Ts(), action,
                     req != null ? OperationIdOf(req) : null,
                     req != null ? JournalCore.DeriveTarget(req, null) : "",
                     result, code, executed, null,
