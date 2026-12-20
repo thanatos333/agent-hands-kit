@@ -172,6 +172,10 @@ feature you do not know about is never the reason a task went slowly. Two meta-r
   a `--delta SESSION` returns only what changed since `--since REV` (a real app tree went from
   16,731 to 1,047 bytes, about 94% less), and `--wait-change MS` waits for the next change instead
   of polling. `--baseline SESSION` resets. Prefer element ids over coordinates whenever they exist.
+- `links [window] [--max n] [--contains text]`: every hyperlink in the window with its URL and an
+  element id (`l1`, `l2`, ...), in one call. The server walks as deep as the links sit (page links
+  live at depth 12-14, below snapshot's default depth of 10), so there is nothing to tune. This is
+  the standard way to open an item in a list of links — see Pointing and clicking.
 - `pixel x y` / `histogram`: one point's color as numbers (about 5 ms), or a region's dominant
   colors and area ratios. Verify an eyedropper result, a fill, a status lamp — without an image.
 - `find-image --file t.png [--scales ...]`: template matching for elements UIA cannot see.
@@ -190,6 +194,15 @@ feature you do not know about is never the reason a task went slowly. Two meta-r
   edge — stays on target when panels move), or by `--ixy x,y --img WxH` (coordinates read off a
   downscaled screenshot; the server converts). `--button` and `--count` cover right/middle and
   double clicks.
+- **Opening an item in a list of links: `links`, then `click <id>` — not coordinates.** The click
+  runs the element itself (Invoke), so a dense list whose rows keep shifting (a live forum index)
+  cannot make it miss the way a coordinate click does. Measured on a real forum listing
+  (old.reddit, 10 targets): coordinate clicks landed 4/10 at a 27 s median; the links route
+  landed 10/10 at a 3.6 s median. Verify the landing with `snapshot`: the new page must carry the
+  item's own id (its comments URL) and its Document name must be the item's title (a trailing
+  " : <community>" is part of the page title) — an id alone can also appear inside other items'
+  pages. If `links` finds nothing, the surface is not UIA-backed (custom-drawn UI): fall back to
+  pixels.
 - `move x y` / `move dx dy --rel`: absolute, or a raw relative delta (game camera look, works
   with a hidden cursor). `--steps n --interval-ms ms` splits a relative move into n parts for
   smooth, even turns; games damp large single moves, so split at about 300 counts and verify the

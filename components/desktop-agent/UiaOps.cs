@@ -14,6 +14,7 @@ internal static class UiaOps
     private static readonly object Gate = new();
     private static readonly SnapshotDelta Deltas = new();
     private static Dictionary<string, AutomationElement> _cache = new();
+    private static Dictionary<string, AutomationElement> _linkCache = new();
     private static long _cacheHwnd;
     // Per-window last snapshot for diff: pathKey -> (id, signature)
     private static readonly Dictionary<long, Dictionary<string, (string id, string sig)>> _lastByWindow = new();
@@ -434,13 +435,33 @@ internal static class UiaOps
         try { return f(); } catch { return fallback; }
     }
 
+    /// <summary>Register the elements a `links` call kept under fresh
+    /// l-ids (l1, l2, ...), replacing the previous links result. Links ids
+    /// live in their own cache, so a snapshot does not invalidate them and
+    /// a links call does not invalidate snapshot ids; each set is refreshed
+    /// by repeating its own call.</summary>
+    public static IReadOnlyList<string> RegisterLinks(IReadOnlyList<AutomationElement> elements)
+    {
+        var ids = new List<string>(elements.Count);
+        var cache = new Dictionary<string, AutomationElement>(elements.Count);
+        for (int i = 0; i < elements.Count; i++)
+        {
+            string id = "l" + (i + 1);
+            cache[id] = elements[i];
+            ids.Add(id);
+        }
+        lock (Gate) { _linkCache = cache; }
+        return ids;
+    }
+
     public static AutomationElement GetElement(string id)
     {
         lock (Gate)
         {
             if (_cache.TryGetValue(id, out var el)) return el;
+            if (_linkCache.TryGetValue(id, out var lel)) return lel;
         }
-        throw new InvalidOperationException($"unknown element id '{id}' — take a snapshot first (IDs are refreshed by each snapshot)");
+        throw new InvalidOperationException($"unknown element id '{id}' — take a snapshot or run links first (IDs are refreshed by each snapshot / links call)");
     }
 
     /// <summary>Click an element: prefer semantic patterns, fall back to a

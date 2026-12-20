@@ -21,6 +21,7 @@
     <Compile Include="..\desktop-agent\GoalCore.cs" Link="GoalCore.cs" />
     <Compile Include="..\desktop-agent\WaitCore.cs" Link="WaitCore.cs" />
     <Compile Include="..\desktop-agent\SequenceOutcome.cs" Link="SequenceOutcome.cs" />
+    <Compile Include="..\desktop-agent\LinkCore.cs" Link="LinkCore.cs" />
   </ItemGroup>
 
 </Project>

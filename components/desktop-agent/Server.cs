@@ -1006,6 +1006,21 @@ internal static class Server
                 if (snap.Removed != null) data["removed"] = ToJsonArr(snap.Removed);
                 return data;
             }
+            case "links":
+            {
+                EnsureUnlocked(action);
+                IntPtr hwnd;
+                if (Opt(req, "window") is string lsel) hwnd = new IntPtr(DesktopOps.ResolveWindow(lsel).Hwnd);
+                else
+                {
+                    hwnd = NativeMethods.GetForegroundWindow();
+                    if (hwnd == IntPtr.Zero) throw new InvalidOperationException("no foreground window");
+                }
+                int max = OptInt(req, "max", LinkCore.DefaultMax);
+                if (max < 1 || max > LinkCore.HardMax)
+                    throw new AgentError("BAD_ARGUMENT", $"links max must be between 1 and {LinkCore.HardMax}");
+                return LinkOps.Links(hwnd, max, Opt(req, "contains"));
+            }
             case "focus":
             {
                 EnsureUnlocked(action);

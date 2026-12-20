@@ -289,6 +289,15 @@ internal static class Program
                 }
                 break;
             }
+            case "links":
+            {
+                req["action"] = "links";
+                if (p.Flag("window") is string lw) req["window"] = lw;
+                else if (true) { try { req["window"] = p.Pos(0); } catch { /* foreground default */ } }
+                if (p.Flag("max") is string lmax) req["max"] = int.Parse(lmax);
+                if (p.Flag("contains") is string lcontains) req["contains"] = lcontains;
+                break;
+            }
             case "focus":
                 req["action"] = "focus";
                 req["window"] = p.Pos(0);
@@ -945,6 +954,8 @@ internal static class Program
                      JPEG q80 at scale 0.5, inline Base64 in data.shot.image. For games
                      (always moving) use --settle-ms n or a static HUD --settle-rect.
           snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff | --delta SESSION | --baseline SESSION] [--full]
+          links [window] [--max n] [--contains text]   every hyperlink in the window with its URL and an element id (l1, l2, ...);
+                     open one with click <id> — the element itself runs (Invoke), no coordinates; the standard way to open an item in a web list
                      UIA tree pruned to interactive elements, compact fields, stable IDs.
                      --diff returns only added/changed/removed vs the previous snapshot.
                      --delta SESSION starts full, then returns changes for this session and scope.
