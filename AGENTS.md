@@ -201,6 +201,23 @@ feature you do not know about is never the reason a task went slowly. Two meta-r
   the same id is refused (`DUPLICATE_OPERATION`) once the journal shows it may have taken
   effect. Before resuming interrupted work, read `journal` to see what already ran instead of
   re-deriving it from the screen.
+- `transaction --file txn.json`: run ONE effectful operation (send / save / submit /
+  approve) as a verified contract in a single call, instead of operating first and
+  confirming in separate calls. The file holds `{operationId, window?, targetRef?,
+  preconditions?, preTimeoutMs?, operation, postconditions?, postTimeoutMs?, receipt?}`;
+  `operation` is any single action body (click / paste / step / open-ref / setvalue ...).
+  Preconditions (verify checks) are judged first: on fail the call returns
+  `TXN_PRECONDITION_FAILED`, on unknown `TXN_PRECONDITION_UNKNOWN` — in both cases
+  **nothing ran**, the attempt is journaled as not-executed, and you may fix the cause
+  and resend with the SAME operationId. Once the preconditions pass, a write-ahead
+  journal marker is written and the operation executes exactly once; postconditions
+  then arbitrate the outcome as `confirmed`, `postcondition-failed`, or
+  `outcome-unknown`. Executed outcomes always carry `retryAllowed: false` and are never
+  retried automatically: for `outcome-unknown`, read `journal` and the real state and
+  decide yourself — resending the same operationId is refused (`DUPLICATE_OPERATION`).
+  Nested transactions and meta/async actions (journal, goal-run, program, ...) cannot
+  be the operation. The server handles calls serially, so a long postcondition wait
+  (postTimeoutMs, max 10000) queues other calls behind it.
 - `pixel x y` / `histogram`: one point's color as numbers (about 5 ms), or a region's dominant
   colors and area ratios. Verify an eyedropper result, a fill, a status lamp — without an image.
 - `find-image --file t.png [--scales ...]`: template matching for elements UIA cannot see.
@@ -499,6 +516,8 @@ Generated from the code (`desktop-agent capabilities --code <CODE>` gives one en
 | `REF_TARGET_GONE` | `open-ref`: no element in the window still points at the ref's URL (the list changed); nothing was clicked. | re-run links --refs and pick the target again | dev |
 | `REF_AMBIGUOUS` | `open-ref`: several elements match the ref's URL and text; refusing to guess, nothing was clicked. | re-run links and click the element id directly | dev |
 | `DUPLICATE_OPERATION` | An action with this operationId already has a journal entry showing it may have taken effect (ok / pass / fail / unknown); it was NOT executed again. | journal --operation <id> shows the recorded result; use a new operationId only for a genuinely new operation | dev |
+| `TXN_PRECONDITION_FAILED` | `transaction`: a precondition definitively does not hold; the operation was NOT executed. `detail.preconditions` says which check failed and why. | fix the state (or the checks), then resend with the SAME operationId — nothing ran, so the retry cannot duplicate | dev |
+| `TXN_PRECONDITION_UNKNOWN` | `transaction`: a precondition could not be observed well enough to judge (incomplete scan, loading, missing source); the operation was NOT executed. | observe the target read-only (snapshot / verify), restore observability, then resend with the SAME operationId | dev |
 | `DETECTOR_NOT_FOUND` | No detector with that id. | detector list | 1.6 |
 | `DETECTOR_UNCALIBRATED` | The detector has no threshold yet (not calibrated, or calibration failed). | detector status <id> (says which samples are missing), then detector calibrate <id> | 1.6 |
 | `DETECTOR_NO_FIRE_RIGHTS` | The watch would press or release keys, but its detector failed calibration. `detail.calibration` has the scores and the reason. | fix the detector (tighter rect, key color, look-alike negatives) and calibrate again; never lower the margin to force it | 1.6 |
