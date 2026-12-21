@@ -3,9 +3,9 @@
 **Let AI agents use real Windows and Mac apps the way you do — look at the screen, click, type, check the result.**
 For people running coding agents (Claude Code, Codex, local LLMs with a shell) who want them to work in GUI apps that have no API.
 
-![Agent Hands Kit at work: the kit launches Notepad, types three lines, and reads the text back to verify](docs/assets/demo-notepad.gif)
+![Agent Hands Kit at work: the kit drives Paint to draw and color a cat-eared robot](docs/assets/demo-paint.gif)
 
-*A few seconds of the kit driving a real app: launch Notepad, type, and read the result back to verify.*
+*The kit driving a real app end to end: drawing in Paint with mouse control alone - lines, color fills, and a finishing smile (real screen recording).*
 
 [![Claude drawing an illustration in MediBang Paint with mouse and keyboard only - watch on YouTube](docs/assets/demo-drawing-en.jpg)](https://youtu.be/xSapT3aN2Sw)
 
