@@ -393,6 +393,12 @@ def handle(msg):
         }}
     if method == "ping":
         return {"jsonrpc": "2.0", "id": mid, "result": {}}
+    if method == "resources/list":
+        # No resources are exposed; answer so directory introspection
+        # (which probes resources/list and prompts/list) succeeds.
+        return {"jsonrpc": "2.0", "id": mid, "result": {"resources": []}}
+    if method == "prompts/list":
+        return {"jsonrpc": "2.0", "id": mid, "result": {"prompts": []}}
     if method == "tools/list":
         tools = [{"name": t["name"], "description": t["description"],
                   "inputSchema": t["inputSchema"]} for t in TOOLS]
