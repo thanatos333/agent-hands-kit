@@ -5,9 +5,11 @@ For people running coding agents (Claude Code, Codex, local LLMs with a shell) w
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE) [![Platform: Windows | macOS](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-blue.svg)](#requirements) [![MCP server](https://img.shields.io/badge/MCP-server-8A2BE2.svg)](#integrations) [![Latest release](https://img.shields.io/github/v/release/thanatos333/agent-hands-kit)](https://github.com/thanatos333/agent-hands-kit/releases)
 
-[![Claude drawing an illustration in MediBang Paint with mouse and keyboard only - watch on YouTube](docs/assets/demo-drawing-en.jpg)](https://youtu.be/xSapT3aN2Sw)
+![Agent Hands Kit at work: the kit drives Paint to draw and color a cat-eared robot](docs/assets/demo-paint.gif)
 
-*Claude drawing an illustration in MediBang Paint with mouse, pen and keyboard only, through this kit ([2-min video](https://youtu.be/xSapT3aN2Sw): real screen recording, sped up).*
+*The kit driving a real app end to end: drawing in Paint with mouse control alone - lines, color fills, and a finishing smile (real screen recording).*
+
+More: [Claude drawing an illustration in MediBang Paint](https://youtu.be/xSapT3aN2Sw) (2-min video).
 
 - **Clicks what it means, not where it guessed.** Links and refs open items by identity. On a real Reddit listing, coordinate clicks opened 4 of 10 target threads (27 s median); the kit opened 10 of 10 (3.6 s median).
 - **Checks the result on your PC, not in the model.** `verify` judges a landing or a form state server-side: on a set of practical tasks, confirmation tokens fell 86.5% and no confirmation screenshots were needed.
