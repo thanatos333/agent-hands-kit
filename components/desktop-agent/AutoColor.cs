@@ -37,7 +37,7 @@ internal sealed class AutoColor
     private BlobSet? _reference;
     private bool _verificationPending;
     internal long CpuScores, GpuScores, Checks, Avoided, Overflows;
-    private long _timeouts;
+    private long _timeouts, _momentHits, _momentFallbacks;
 
     internal bool UseGpu => _error == null && (_remaining > 0 ? _preferGpu : _index % 2 == 1);
 
@@ -106,6 +106,8 @@ internal sealed class AutoColor
                 if (track)
                 {
                     if (gpu is not IColorTracker tracker) throw new NotSupportedException();
+                    var capture = gpu as DxgiCapture;
+                    long summaries = capture?.MomentHits ?? 0, fallbacks = capture?.MomentFallbacks ?? 0;
                     if (deadline == 0) value = tracker.TrackScore(rect, d.Color!, d.Tol, out blob, objects);
                     else
                     {
@@ -119,6 +121,11 @@ internal sealed class AutoColor
                             blob = null;
                             return null;
                         }
+                    }
+                    if (capture != null)
+                    {
+                        Interlocked.Add(ref _momentHits, capture.MomentHits - summaries);
+                        Interlocked.Add(ref _momentFallbacks, capture.MomentFallbacks - fallbacks);
                     }
                 }
                 else value = gpu.ColorScore(rect, d.Color!, d.Tol);
@@ -178,6 +185,8 @@ internal sealed class AutoColor
     internal JsonObject Status() => new()
     {
         ["mode"] = _mode, ["error"] = _error,
+        ["momentHits"] = Interlocked.Read(ref _momentHits),
+        ["momentFallbacks"] = Interlocked.Read(ref _momentFallbacks),
         ["pointOverflows"] = Interlocked.Read(ref Overflows),
         ["gpuTimeouts"] = Interlocked.Read(ref _timeouts),
         ["cpuScores"] = Interlocked.Read(ref CpuScores), ["gpuScores"] = Interlocked.Read(ref GpuScores),

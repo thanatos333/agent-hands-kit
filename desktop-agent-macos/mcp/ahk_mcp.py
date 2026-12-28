@@ -409,6 +409,32 @@ TOOLS = [
 ]
 
 if ADAPTIVE:
+    def tool_vision(args):
+        try:
+            if __package__:
+                from .ahk_vision import vision
+            else:
+                from ahk_vision import vision
+        except ImportError:
+            return text_result("Install numpy and Pillow in the MCP interpreter; see ADAPTIVE.md", True)
+        return vision(ADAPTIVE, args)
+
+    _BOX = {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4}
+    TOOLS.append({
+        "name": "vision",
+        "description": ("Start here with guide. Windows read-only scan: one screen rect [x,y,w,h], "
+                        "1-4 relative target boxes or local ONNX classId. Parallel, no input. "
+                        "shadow: calibrated color detector for 5s. status: GPU counters. report: local metrics."),
+        "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
+            "op": {"type": "string", "enum": ["guide", "scan", "shadow", "status", "report"]},
+            "hwnd": {"type": "integer"}, "rect": _BOX,
+            "targets": {"type": "array", "maxItems": 4, "items": _BOX},
+            "classId": {"type": "integer", "minimum": 0},
+            "frames": {"type": "integer", "minimum": 1, "maximum": 60},
+            "hz": {"type": "integer", "minimum": 1, "maximum": 30},
+            "workers": {"type": "integer", "enum": [1, 2]},
+            "detector": {"type": "string"}}}, "handler": tool_vision,
+    })
     for tool in TOOLS:
         if tool["name"] == "screenshot":
             tool["inputSchema"]["properties"]["full"] = {"type": "boolean"}
@@ -440,6 +466,8 @@ def handle(msg):
         return {"jsonrpc": "2.0", "id": mid, "result": {
             "protocolVersion": version,
             "capabilities": {"tools": {}},
+            **({"instructions": "Call vision with op=guide once for adaptive navigation, vision and metrics."}
+               if ADAPTIVE else {}),
             "serverInfo": {"name": "agent-hands-kit", "version": "1.0.0"},
         }}
     if method == "ping":

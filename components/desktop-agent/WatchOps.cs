@@ -1091,11 +1091,16 @@ internal static class WatchOps
     private static readonly ShadowPacing Pacing = new();
     private static volatile int _intervalMs = 15;
     private static readonly bool PeriodicWatch = Environment.GetEnvironmentVariable("AHK_WATCH_PERIODIC") == "1";
-    private static readonly bool DxgiShadow = Environment.GetEnvironmentVariable("AHK_WATCH_DXGI_SHADOW") == "1";
+    // The optional installer enables only shadow recognition. Explicit
+    // environment overrides (including 0) still take precedence.
+    private static readonly bool VisionProfile = File.Exists(Path.Combine(Server.BaseDir, "vision.enabled"));
+    internal static bool VisionFlag(string name) =>
+        (Environment.GetEnvironmentVariable(name) ?? (VisionProfile ? "1" : "0")) == "1";
+    private static readonly bool DxgiShadow = VisionFlag("AHK_WATCH_DXGI_SHADOW");
     private static readonly bool DxgiEvents = Environment.GetEnvironmentVariable("AHK_WATCH_DXGI_EVENTS") == "1";
     private static readonly bool DxgiAsync = Environment.GetEnvironmentVariable("AHK_WATCH_DXGI_ASYNC") == "1";
     private static readonly bool AutoGpuColor = Environment.GetEnvironmentVariable("AHK_WATCH_AUTO_COLOR") == "1";
-    private static readonly bool AutoGpuTrack = Environment.GetEnvironmentVariable("AHK_WATCH_AUTO_TRACK") == "1";
+    private static readonly bool AutoGpuTrack = VisionFlag("AHK_WATCH_AUTO_TRACK");
     internal static bool UseEvents(bool enabled, int interval, List<Watch> watches) =>
         interval == 4 && UseDxgi(enabled, watches) && watches.All(w => w.Edge);
     private static bool EventMode(List<Watch> watches) =>
@@ -1270,6 +1275,12 @@ internal static class WatchOps
                     ["expiresInMs"] = w.Expires is DateTime e ? (int)(e - now).TotalMilliseconds : null,
                 }).ToArray()),
                 ["adaptive"] = Adaptive, ["backoffMs"] = Pacing.ExtraMs, ["intervalMs"] = _intervalMs, ["ticks"] = _ticks,
+                ["vision"] = new JsonObject
+                {
+                    ["shadowConfigured"] = DxgiShadow, ["trackConfigured"] = AutoGpuTrack,
+                    ["momentsConfigured"] = VisionFlag("AHK_WATCH_GPU_MOMENTS"),
+                    ["dllPresent"] = File.Exists(Path.Combine(AppContext.BaseDirectory, "ahk_dxgi.dll"))
+                },
                 ["dxgiShadow"] = UseDxgi(DxgiShadow, _watches),
                 ["autoColor"] = _watches.Count == 1 && !(DxgiAsync && EventMode(_watches))
                     ? _watches[0].ColorRoute?.Status() : null,

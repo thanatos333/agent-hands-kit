@@ -8,10 +8,10 @@ wrapper process per user and desktop.
 ## Start and compare
 
 From the repository root with Python 3.10+ on Windows, use the same Python
-interpreter for the optional dependency and your MCP host.
+interpreter for the optional dependencies and your MCP host.
 
 ```powershell
-python -m pip install "Pillow>=10"
+python -m pip install "Pillow>=10" "numpy>=1.24"
 $env:AHK_ADAPTIVE = "1"
 python desktop-agent-macos/mcp/ahk_mcp.py
 ```
@@ -110,3 +110,99 @@ of model calls. Pixel reduction compares only received images to delivered
 images. A skipped capture counts separately. Use the model host's actual usage
 records for billed tokens. Local decoding and resizing can add CPU time.
 `python desktop-agent-macos/mcp/test_adaptive.py` runs the small mock test.
+
+## Local vision, GPU tracking and parallel recognition
+
+Windows の標準インストール済み環境では、作業中の AHK ジョブを終了し、
+信頼できるリポジトリのルートで以下を実行します。PC の Codex にこの作業を
+依頼する場合も同じです。カスタム環境は下の手動設定を使ってください。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-Vision.ps1 -Codex
+```
+
+Python 3.10 以降の 64 ビット版、.NET 10、Visual Studio C++ x64、
+Windows SDK の fxc が必要です。Codex CLI を使わない場合は -Codex を外し、
+表示された Python とスクリプトを MCP ホストに登録します。既存の MCP 設定は
+自動削除しません。同じデスクトップを操作するホストは一つに絞ってください。
+インストール後はホストを再起動し、次の順で確認します。
+
+1. `vision` に `{"op":"guide"}` を渡し、操作例を取得します。
+2. `vision` の `status` で GPU の設定を確認します。設定済みと実動作は別々に確認します。
+3. `windows` で前面の hwnd を調べます。必要なら `screenshot` に
+   `{"full":true,"scale":1}` を渡します。表示座標から物理座標への変換には
+   応答の origin と pixelScale を使います。
+4. 位置を見たいだけなら scan、校正済みの色検出器を高速追跡するなら shadow、
+   繰り返しの画面操作には adaptive を使います。結果は report で比較します。
+
+### Scan recipe
+
+Example MCP arguments for `vision`. Substitute observed numbers. This is a read-only burst.
+
+```json
+{"op":"scan","hwnd":12345,"rect":[100,100,320,180],"targets":[[30,20,12,12],[150,40,16,16]],"frames":12,"hz":30,"workers":2}
+```
+
+- The rect is in physical screen pixels. Each target is a tight [x,y,width,height]
+  **relative to the rect** and present in frame one. Re-teach on each call.
+  The built-in statistical classifier learns a 4096-bin foreground/background
+  RGB likelihood table per target. It needs contrasting, visually distinctive
+  patches of fairly stable size. The score is a response, not a calibrated probability.
+  It will not recognize arbitrary object names. Similar backgrounds, duplicate
+  objects, scaling or occlusion can cause loss or a wrong match.
+- Each iteration captures once. Up to four patch searches and one optional
+  model share the frame. Two workers by default, one when only one job exists.
+  `workers:1` forces serial execution. The wrapper waits for this frame's jobs
+  before capturing another. It never parallelizes desktop inputs or submits guesses.
+- Whole-region detection is capped at 15 Hz. Between detections the patch tracker
+  searches near the last position. The target sample rate is 1–30 Hz, 1–60 frames,
+  with a 4 s scheduling cutoff. A pending capture/inference can run longer.
+  This is the local observation layer. Native watches have an independent tick.
+- Only final boxes and counters reach the host. Add origin to each box's x and y.
+  A null slot means no confident match. Do not act on a missing box. A failed
+  observation should prompt checking window focus or shrinking the rect.
+- Optional neural detector: pass `-Model C:\models\yolo11n.onnx` during install or
+  set `AHK_VISION_ONNX` on the MCP host and install onnxruntime-directml in its
+  venv. Use a trusted local raw YOLO11 detection export (batch 1, FP32 RGB,
+  640 square, nms=False). No weights are downloaded by this kit.
+  Set `classId` to the zero-based class of that export. Slot zero holds the
+  highest scoring detection (minimum 0.5) or an interim patch track.
+  `modelSampled` distinguishes them. The provider reports session preference,
+  not proof that every operator ran on the GPU. ONNX preprocessing is on CPU.
+
+### Native watch recipe
+
+Use the detector lifecycle in AGENTS.md first. With no other active watch, call
+`vision` with `{"op":"shadow","detector":"my-calibrated-color"}` then
+`{"op":"status"}` within 5 seconds. It adds a short-lived shadow watch without
+sending input. It does not replace other watches or set the server tick.
+This route uses a calibrated detector, never a scan box as authorization.
+
+The GPU counts hits, x/y sums and component roots. Every 4-connected component
+has at least one pixel without a north or west neighbour. One root certifies a
+single component. Multiple roots, possible overflow or multiple-object mode
+retain the original point and CPU path. The host reads 16 bytes on the fast
+path and divides sums by area. Look for increasing autoColor.momentHits.
+The existing CPU sampler may select the CPU, cross-check frames or turn off
+GPU scoring. A configured DLL alone proves nothing about performance.
+Check dxgiErrors, momentFallbacks, checks and gpuTimeouts. Use a single
+edge-triggered shadow color watch on the primary display with async readback off.
+
+### Manual setup, comparison and rollback
+
+For a custom installation, publish the Windows agent with its matching rebuilt
+DLL as in SETUP.md. Enable AHK_WATCH_DXGI_SHADOW, AHK_WATCH_AUTO_TRACK and
+AHK_WATCH_GPU_MOMENTS with value 1 in the server environment and restart.
+The installer uses a vision.enabled marker in the agent directory for those
+three defaults. Explicit environment values override it. Remove that marker
+and restart to restore the stock defaults. Use the same Python setup as above,
+including numpy. The native watch features are independent of MCP.
+
+Compare the same burst at workers 1 and 2. JSONL frameP95ms covers capture,
+decode and inference, excluding pacing. The report's p95ms covers a whole
+tool call including pacing. lost counts missing box slots. Snapshot GPU counters
+are cumulative within the watch. The log does not contain frame pixels or labels.
+To revert a standard upgrade, stop an idle server, restore the previous exe and
+DLL from the printed backup, restore the previous marker state, then start
+AronaDesktopAgent and run doctor.ps1 -Deep. Remove only the new ahk-vision
+MCP registration if it was added.

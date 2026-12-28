@@ -371,10 +371,14 @@ def report(path):
                 continue
             if not isinstance(row, dict) or not all(k in row for k in ("mode", "op", "ms", "ok")):
                 continue
-            key = row["mode"], row["op"], row.get("steps", 0)
+            key = row["mode"], row["op"], row.get("steps", 0), row.get("workers"), row.get("provider")
             group = groups.setdefault(key, dict(mode=key[0], op=key[1], steps=key[2], timings=[],
                                                 successes=0, hits=0, misses=0, skippedShots=0,
                                                 recordedCallDelta=0))
+            if key[1] == "vision":
+                group.update(workers=key[3], provider=key[4])
+                for field in ("frames", "lost", "wideScans", "modelRuns", "capturePx"):
+                    group[field] = group.get(field, 0) + row.get(field, 0)
             group["timings"].append(row["ms"])
             group["successes"] += int(row["ok"])
             group["hits"] += row.get("prediction") == "hit"

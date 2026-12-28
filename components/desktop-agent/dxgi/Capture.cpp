@@ -33,6 +33,7 @@ struct Session {
     ColorRegion input;
     ColorCounter counter{input};
     ColorCounter tracker{input, 4096};
+    ColorCounter summary{input, 3, true};
     RECT bounds{};
     RECT staged{};
     UINT width = 0, height = 0;
@@ -117,10 +118,48 @@ API HRESULT ahkPrepareTrack(Session* s) {
     return hits[0] == 1 && hits[1] == 0 ? S_OK : E_FAIL;
 }
 
+// Installation smoke check. No desktop capture. A 2x2 block spans two
+// thread groups, then an isolated pixel makes the fast path ambiguous.
+API HRESULT ahkCheckMoments() {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> ctx;
+    TRY(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
+        D3D11_SDK_VERSION, &device, nullptr, &ctx));
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = 17;
+    desc.Height = 3;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    UINT pixels[51]{};
+    pixels[15] = pixels[16] = pixels[32] = pixels[33] = 0xff00ff00;
+    ColorRegion region;
+    ColorCounter summary{region, 3, true};
+    for (UINT extra = 0; extra <= 1; ++extra) {
+        if (extra) pixels[34] = 0xff00ff00;
+        D3D11_SUBRESOURCE_DATA data{pixels, 17 * sizeof(UINT), 0};
+        ComPtr<ID3D11Texture2D> texture;
+        TRY(device->CreateTexture2D(&desc, &data, &texture));
+        UINT result[4]{};
+        TRY(summary.score(device.Get(), ctx.Get(), texture.Get(), 0, 0, 17, 3, 0x00ff00, 0, result));
+        if (result[0] != 4 + extra || result[1] != 62 || result[2] != 2 + 2 * extra ||
+            result[3] != 1 + extra) return E_FAIL;
+    }
+    return S_OK;
+}
+
 API HRESULT ahkColor(Session* s, int x, int y, int w, int h, int rgb, int tol, UINT* hits) {
     if (!s->frame || !hits || x < 0 || y < 0 || w <= 0 || h <= 0 ||
         w > s->bounds.right - x || h > s->bounds.bottom - y) return E_INVALIDARG;
     return s->counter.score(s->device.Get(), s->context.Get(), s->frame.Get(), x, y, w, h, rgb, tol, hits);
+}
+
+// Four uints: area, sumX, sumY, component root count. Never use
+// the sums until the caller has checked the worst-case overflow bound.
+API HRESULT ahkMoments(Session* s, int x, int y, int w, int h, int rgb, int tol,
+                       UINT* output, UINT length, LONGLONG deadline) {
+    if (!s || !s->frame || !output || length != 4 || x < 0 || y < 0 ||
+        w <= 0 || h <= 0 || w > s->bounds.right - x || h > s->bounds.bottom - y) return E_INVALIDARG;
+    return s->summary.score(s->device.Get(), s->context.Get(), s->frame.Get(), x, y, w, h, rgb, tol, output, deadline);
 }
 
 API HRESULT ahkTrackUntil(Session* s, int x, int y, int w, int h, int rgb, int tol, UINT* output, UINT length, LONGLONG deadline) {

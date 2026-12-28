@@ -1,6 +1,7 @@
 #pragma once
 #include <ColorCount.generated.h>
 #include <ColorTrack.generated.h>
+#include <ColorMoments.generated.h>
 
 // Count and tracking dispatches share one input texture on the session's
 // immediate context. Output buffers and pending readbacks remain independent.
@@ -39,7 +40,9 @@ struct ColorRegion {
 struct ColorCounter {
     const UINT capacity;
     ColorRegion& input;
-    explicit ColorCounter(ColorRegion& shared, UINT points = 0) : capacity(points), input(shared) {}
+    const bool moments;
+    explicit ColorCounter(ColorRegion& shared, UINT points = 0, bool summary = false)
+        : capacity(points), input(shared), moments(summary) {}
     ComPtr<ID3D11ComputeShader> shader;
     ComPtr<ID3D11Buffer> options, result, staging;
     ComPtr<ID3D11UnorderedAccessView> uav;
@@ -87,6 +90,7 @@ struct ColorCounter {
         b.Usage = D3D11_USAGE_STAGING;
         b.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         TRY(device->CreateBuffer(&b, nullptr, &staging));
+        if (moments) return device->CreateComputeShader(momentCode, sizeof(momentCode), nullptr, &shader);
         if (capacity) return device->CreateComputeShader(trackCode, sizeof(trackCode), nullptr, &shader);
         return device->CreateComputeShader(colorCode, sizeof(colorCode), nullptr, &shader);
     }
@@ -153,7 +157,7 @@ struct ColorCounter {
         }
         TRY(mapped);
         const UINT total = *static_cast<const UINT*>(map.pData);
-        std::memcpy(hits, map.pData, (1 + (total <= capacity ? total : 0)) * sizeof(UINT));
+        std::memcpy(hits, map.pData, (1 + (moments ? capacity : (total <= capacity ? total : 0))) * sizeof(UINT));
         ctx->Unmap(staging.Get(), 0);
         return deadline && now() >= deadline ? S_FALSE : S_OK;
     }

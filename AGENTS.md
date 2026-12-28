@@ -14,6 +14,22 @@ A user may only say something like "Set yourself up to operate this PC. Apply <t
    on `DOCTOR_FAILED`, act on its `next:` and run it again.
 4. Tell the user in two or three lines what was installed and where (the home folder, the Desktop Agent path, the task name).
 
+## Windows MCP quick routing
+
+If the MCP host exposes `vision`, first call it with `{"op":"guide"}`.
+The Python wrapper is shared by both platforms. This extension needs the Windows
+1.16.0 server. [Setup and recipes](desktop-agent-macos/mcp/ADAPTIVE.md).
+If missing, see SETUP.md for the opt-in profile. Keep the existing CLI available.
+
+| Goal | Use | Next |
+|---|---|---|
+| Repeat navigation | `adaptive` run with numeric hwnd and precond/expect on each supported step | inspect skill/chain, then explicitly replay its ID from the same start. Never replay sends, saves, submissions or deletes. |
+| Verify with less context | Predictions skip an optional image only after two consistent outcomes. Checks remain mandatory. | On error inspect actual state, never auto-retry. Use list or forget to manage memory. |
+| See a change | Named screenshot and step tools return a crop, full view or unchanged | Map with origin + displayed × pixelScale. Request full=true, scale=1 for detail. |
+| Find one or several targets | `vision` scan with a foreground hwnd, screen rect and tight relative target boxes, or configured classId | Up to two workers share a frame. Use workers=1 to compare. Null is not a target. |
+| Follow a calibrated colour locally | `vision` shadow with detector ID, then status within 5 s | Check momentHits, fallbacks and GPU timeouts. For real input use the normal calibration, review and armed watch steps below. |
+| Compare results | `vision` report | Compare same tasks, successes, p95 and pixels. Raw JSONL includes per-burst timing. |
+
 ## 1. First five minutes
 
 1. **Read the manifest, not the folder names.** `ahk-manifest.json` (repository root, or `<home>\tools\` after install)
