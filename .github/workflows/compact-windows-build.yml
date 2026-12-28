@@ -1,0 +1,21 @@
+name: Compact Windows build
+on:
+  push:
+    branches: [codex/ahk-windows-smoke-1fb46bc]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - shell: pwsh
+        run: |
+          dotnet publish components/desktop-agent -c Release -o "$env:RUNNER_TEMP/ahk" -v:q
+          if ($LASTEXITCODE -or !(Test-Path "$env:RUNNER_TEMP/ahk/ahk_dxgi.dll")) {throw "build failed"}

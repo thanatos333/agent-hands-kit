@@ -84,6 +84,9 @@ internal static class UiaOps
     /// conditions. Read-only; capped so it stays cheap on large trees.</summary>
     public static bool ContainsText(IntPtr hwnd, string text)
     {
+        var names = new CacheRequest { TreeScope = TreeScope.Element };
+        names.Add(AutomationElement.NameProperty);
+        using var active = names.Activate();
         var root = AutomationElement.FromHandle(hwnd);
         if (root == null) return false;
         var queue = new Queue<(AutomationElement el, int depth)>();
@@ -94,16 +97,16 @@ internal static class UiaOps
             var (el, depth) = queue.Dequeue();
             if (++seen > 800) break;
             string name = "";
-            try { name = el.Current.Name ?? ""; } catch { }
+            try { name = el.Cached.Name ?? ""; } catch { try { name = el.Current.Name ?? ""; } catch { } }
             if (name.Length > 0 && name.Contains(text, StringComparison.OrdinalIgnoreCase)) return true;
             if (depth >= 12) continue;
             try
             {
-                var child = TreeWalker.ControlViewWalker.GetFirstChild(el);
-                while (child != null)
+                var child = TreeWalker.ControlViewWalker.GetFirstChild(el, names);
+                while (child != null && queue.Count + seen < 800)
                 {
                     queue.Enqueue((child, depth + 1));
-                    child = TreeWalker.ControlViewWalker.GetNextSibling(child);
+                    child = TreeWalker.ControlViewWalker.GetNextSibling(child, names);
                 }
             }
             catch { }
@@ -179,7 +182,7 @@ internal static class UiaOps
             if (delta ? el.TryGetCachedPattern(TextPattern.Pattern, out _) :
                 el.TryGetCurrentPattern(TextPattern.Pattern, out _)) node.Patterns.Add("text");
             // Value is deliberately absent from the cache to skip password fields.
-            if (!delta) el.TryGetCurrentPattern(ValuePattern.Pattern, out valuePattern);
+            if (!delta && hasCur && !Safe(() => cur.IsPassword, true)) el.TryGetCurrentPattern(ValuePattern.Pattern, out valuePattern);
             if (valuePattern is ValuePattern value)
             {
                 string v = Safe(() => value.Current.Value, "") ?? "";
@@ -302,9 +305,12 @@ internal static class UiaOps
     }
 
     public static SnapshotResult Snapshot(IntPtr hwnd, int maxDepth = 10, int maxElements = 300,
-                                          int[]? region = null, bool diff = false)
+                                          int[]? region = null, bool diff = false, bool batchProperties = false)
     {
-        var (root, rawCount, truncated) = Collect(hwnd, maxDepth, region, false);
+        (Node Root, int Count, bool Truncated) tree;
+        try { tree = Collect(hwnd, maxDepth, region, batchProperties); }
+        catch (Exception) when (batchProperties) { tree = Collect(hwnd, maxDepth, region, false); }
+        var (root, rawCount, truncated) = tree;
         var rootEl = root.El;
 
         // Previous snapshot map for this window (IDs are kept stable per path key,
@@ -476,6 +482,33 @@ internal static class UiaOps
 
     /// <summary>Click an element: prefer semantic patterns, fall back to a
     /// coordinate click at its clickable point / rectangle center.</summary>
+    // Select only a unique visible tab in a fresh, bounded traversal.
+    // No cached element ID, InvokePattern or coordinate fallback.
+    internal static JsonObject SelectTab(long hwnd, string name)
+    {
+        if (hwnd <= 0 || NativeMethods.GetForegroundWindow().ToInt64() != hwnd ||
+            string.IsNullOrWhiteSpace(name) || name.Length > 200)
+            throw new AgentError("BAD_ARGUMENT", "selectTab needs foreground tabHwnd and exact name");
+        var (root, _, truncated) = Collect((nint)hwnd, 12, null, true);
+        var matches = new List<AutomationElement>();
+        void Visit(Node node)
+        {
+            if (node.Type == "TabItem" && node.Enabled && !node.Offscreen && node.Name == name)
+                matches.Add(node.El);
+            foreach (var child in node.Children) Visit(child);
+        }
+        Visit(root);
+        if (truncated || matches.Count != 1)
+            throw new AgentError("BAD_ARGUMENT", "expected one visible tab in a complete snapshot");
+        var el = matches[0];
+        if (!el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var pattern) ||
+            el.Current.ControlType != ControlType.TabItem || el.Current.Name != name ||
+            el.Current.IsOffscreen || !el.Current.IsEnabled || NativeMethods.GetForegroundWindow().ToInt64() != hwnd)
+            throw new AgentError("WINDOW_MISMATCH", "tab changed");
+        ((SelectionItemPattern)pattern).Select();
+        return new JsonObject { ["how"] = "selectTab" };
+    }
+
     public static Dictionary<string, object> ClickElement(string id, string button, int count)
     {
         var el = GetElement(id);

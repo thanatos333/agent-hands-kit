@@ -21,7 +21,7 @@ struct Slot {
 // All D3D calls stay on the watcher thread.
 struct Session {
     LARGE_INTEGER present{};
-    UINT accumulated = 0;
+    UINT accumulated = 0, metadata = 0;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext4> asyncContext;
     ComPtr<ID3D11Fence> fence;
@@ -185,9 +185,38 @@ API HRESULT ahkAcquire(Session* s, UINT waitMs) {
         if (!info.LastPresentTime.QuadPart) { s->lastAcquire = 2; return S_FALSE; }
         if (info.ProtectedContentMaskedOut) { s->lastAcquire = 3; return S_FALSE; }
         s->lastAcquire = 0;
+    s->metadata = info.TotalMetadataBufferSize;
     s->present = info.LastPresentTime;
     s->accumulated = info.AccumulatedFrames;
     return resource.As(&s->frame);
+}
+
+// Return S_OK only with affirmative evidence of an untouched region.
+// A capped stack buffer avoids allocation. Missing/large metadata forces scoring.
+API HRESULT ahkUnchanged(Session* s, int x, int y, int w, int h) {
+    if (!s || !s->frame || !s->metadata || s->accumulated != 1 || x < 0 || y < 0 ||
+        w <= 0 || h <= 0 || w > s->bounds.right - x || h > s->bounds.bottom - y) return S_FALSE;
+    DXGI_OUTDUPL_MOVE_RECT moves[128];
+    RECT dirty[192];
+    UINT m = 0, d = 0;
+    if (s->metadata > sizeof(moves)+sizeof(dirty)) return S_FALSE;
+    TRY(s->duplication->GetFrameMoveRects(static_cast<UINT>(sizeof(moves)), moves, &m));
+    TRY(s->duplication->GetFrameDirtyRects(static_cast<UINT>(sizeof(dirty)), dirty, &d));
+    if (m > sizeof(moves) || d > sizeof(dirty) || m % sizeof(moves[0]) ||
+        d % sizeof(dirty[0]) || m+d != s->metadata) return S_FALSE;
+    auto touches = [=](const RECT& r) {
+        return r.right <= r.left || r.bottom <= r.top ||
+            (r.left < x+w && x < r.right && r.top < y+h && y < r.bottom);
+    };
+    for (size_t i = 0; i < m/sizeof(moves[0]); ++i) {
+        const auto& r = moves[i].DestinationRect;
+        const auto& p = moves[i].SourcePoint;
+        if (touches(r) || touches(RECT{p.x,p.y,p.x+(r.right-r.left),p.y+(r.bottom-r.top)}))
+            return S_FALSE;
+    }
+    for (size_t i = 0; i < d/sizeof(dirty[0]); ++i)
+        if (touches(dirty[i])) return S_FALSE;
+    return S_OK;
 }
 
 API HRESULT ahkAcquireKind(Session* s, int* kind) {

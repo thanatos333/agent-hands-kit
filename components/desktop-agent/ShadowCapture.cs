@@ -60,6 +60,30 @@ internal sealed class ShadowCapture(Func<IDesktopFrame> open, Func<int, int, int
         catch (Exception e) { Fail(e); }
     }
 
+    private object? _priorWatch;
+    private Rectangle _priorRect;
+    private long _priorAt;
+    internal long CleanRegions;
+    internal bool Clean(object watch, int[] r)
+    {
+        var rect = new Rectangle(r[0], r[1], r[2], r[3]);
+        if (ReferenceEquals(watch, _priorWatch) && rect == _priorRect && Now - _priorAt < 100 &&
+            Owns(r) && _device is DxgiCapture capture && capture.Unchanged(r))
+        {
+            Interlocked.Increment(ref CleanRegions);
+            Interlocked.Increment(ref Skipped);
+            return true;
+        }
+        return false;
+    }
+    internal void Scored(object watch, int[] r)
+    {
+        _priorWatch = watch;
+        _priorRect = new Rectangle(r[0], r[1], r[2], r[3]);
+        _priorAt = Now;
+    }
+    internal void InvalidateRegion() => _priorWatch = null;
+
     internal bool ShouldScore(int[] r)
     {
         if (_stream != null && _device is IReadback gpu)
@@ -138,5 +162,6 @@ internal sealed class ShadowCapture(Func<IDesktopFrame> open, Func<int, int, int
         _device?.Dispose();
         _device = null;
         _refreshAt = 0;
+        InvalidateRegion();
     }
 }
