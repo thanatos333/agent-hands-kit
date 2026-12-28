@@ -142,8 +142,14 @@ From a trusted checkout, close active AHK jobs and use the following upgrade
 when the user requests local AI, parallel vision, GPU tracking or adaptive MCP.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-Vision.ps1 -Codex
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-Vision.ps1 -Codex -Compact
 ```
+
+Use the current main checkout for this upgrade. Close the MCP server before
+upgrading. A recognized ahk-vision entry from this installer keeps its venv,
+model settings and registration. Omit -Model when upgrading that entry.
+-Compact writes compact.enabled beside the wrapper. AHK_MCP_COMPACT=0
+overrides the marker. Custom registrations need the manual procedure below.
 
 Needs Python 3.10+ x64, .NET 10, Visual Studio C++ x64 tools and Windows SDK
 with fxc. Omit -Codex for other MCP hosts. -CpuOnly skips native GPU enablement.

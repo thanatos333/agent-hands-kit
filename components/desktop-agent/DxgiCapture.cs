@@ -59,6 +59,16 @@ internal sealed class DxgiCapture : IDesktopFrame, IReadback, IDeadlineTracker
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Library)] private static extern int ahkPrefetch(nint session, int x, int y, int w, int h);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
+    [DllImport(Library)] private static extern int ahkUnchanged(nint session, int x, int y, int w, int h);
+    private bool _legacyMetadata;
+    internal bool Unchanged(int[] r)
+    {
+        if (_session == 0 || _legacyMetadata) return false;
+        try { return ahkUnchanged(_session, r[0], r[1], r[2], r[3]) == 0; }
+        catch (EntryPointNotFoundException) { _legacyMetadata = true; return false; }
+    }
+
     private bool _legacyCopy;
     public void Prefetch(int[] rect)
     {

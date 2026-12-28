@@ -6,9 +6,15 @@ import math
 import os
 import re
 import secrets
+import sqlite3
 import time
 from collections import OrderedDict
 from pathlib import Path
+
+if __package__:
+    from .ahk_library import Library, short
+else:
+    from ahk_library import Library, short
 
 from PIL import Image, ImageChops
 
@@ -123,7 +129,7 @@ def compile_steps(steps, window):
     for step in steps:
         require(isinstance(step, dict), "expected step object")
         kind = step.get("do")
-        args = {"key": {"chord"}, "click": {"x", "y"}, "scroll": {"x", "y", "delta"}}
+        args = {"key": {"chord"}, "select": {"name"}, "click": {"x", "y"}, "scroll": {"x", "y", "delta"}}
         require(kind in args and set(step) == args[kind] | {"do", "precond", "expect"},
                 "use key/chord, click/x/y or scroll/x/y/delta, with precond and expect")
         before, after = step["precond"], step["expect"]
@@ -132,6 +138,9 @@ def compile_steps(steps, window):
         require(before != after, "expect must describe a transition")
         if kind == "key":
             require(step["chord"] in NAV, "unsupported navigation chord")
+        elif kind == "select":
+            require(isinstance(step["name"], str) and step["name"].strip() and len(step["name"]) <= 200,
+                    "supply exact tab name")
         else:
             require(inside(window, step["x"], step["y"]) and
                     before.get("pixel", [])[:2] == [step["x"], step["y"]],
@@ -144,6 +153,8 @@ def compile_steps(steps, window):
         # A postcondition already true cannot prove this input changed anything.
         result.append({"do": "checkpoint", **before, "process": process, "not": after})
         action = {k: v for k, v in step.items() if k != "precond"}
+        if kind == "select":
+            action = dict(do="click", selectTab=step["name"], tabHwnd=window["hwnd"])
         action.update(expect={**after, "process": process}, waitPolicy={"mode": "signal"})
         result.append(action)
     return result
@@ -211,6 +222,10 @@ class Adaptive:
             return reply({"ok": not failed, **info}, image, failed)
         return self.measure(body["action"], run)
 
+    @property
+    def library(self):
+        return Library(self.path.with_suffix(".sqlite3") if self.path.suffix.lower() != ".sqlite3" else self.path.with_suffix(".skills.sqlite3"))
+
     def tool(self, args):
         op = args.get("op")
         if op in ("list", "inspect"):
@@ -226,8 +241,19 @@ class Adaptive:
         if op == "forget":
             self.clear()
             return reply({"cleared": True})
-        if op not in ("run", "replay"):
-            return reply({"error": "use run, replay, inspect, list or forget"}, error=True)
+        if op in ("library", "purge"):
+            self.tail = None
+            def manage(m):
+                sid = args.get("template")
+                if op == "library":
+                    return reply(self.library.lookup(sid)[1] if sid else {"templates": self.library.lookup()})
+                require(isinstance(sid, str) and sid, "supply template ID or all")
+                self.library.purge(sid)
+                self.clear()
+                return reply({"cleared": True})
+            return self.measure(op, manage)
+        if op not in ("run", "replay", "short", "route", "bind"):
+            return reply({"error": "see vision guide"}, error=True)
         return self.measure(op, lambda m: self.execute(args, m))
 
     def remember(self, key, steps, title, calls):
@@ -252,7 +278,10 @@ class Adaptive:
 
     def execute(self, args, m):
         replay = args["op"] == "replay"
-        require(set(args) == {"op", "hwnd", "skill" if replay else "steps"}, "unexpected or missing field")
+        op = args["op"]
+        fields = {"short": {"code"}, "replay": {"skill"}, "route": {"options"},
+                  "bind": {"template", "values"}, "run": {"steps"}}
+        require(set(args) == {"op", "hwnd"} | fields[op], "unexpected or missing field")
         hwnd = args["hwnd"]
         require(type(hwnd) is int and hwnd > 0, "bind a numeric hwnd")
         old = self.tail
@@ -276,7 +305,34 @@ class Adaptive:
         require(window and window.get("process") and window.get("pid"), "target not in front")
         key = tuple(window[k] for k in ("hwnd", "pid", "process", "className", "x", "y",
                                          "width", "height", "title"))
-        if replay:
+        route_id = None
+        if op == "bind":
+            steps = self.library.bind(key, args["template"], args["values"])
+            compile_steps(steps, window)
+            sid = self.find(key, steps)
+            if not sid:
+                sid = self.remember(key, steps, None, 1)
+                self.skills[sid]["streak"] = 0
+            return reply({"ok": True, "skill": sid, "steps": steps, "input": False,
+                          "next": "Verify labels, coordinates and intent, then replay explicitly."})
+        if op == "short":
+            steps = short(args["code"])
+            m.update(shortBytes=len(args["code"].encode()), expandedBytes=len(compact(steps).encode()))
+        elif op == "route":
+            choices = args["options"]
+            require(isinstance(choices, list) and 2 <= len(choices) <= 4, "use 2..4 equivalent routes")
+            choices = [short(option) if isinstance(option, str) else [option] for option in choices]
+            require(all(len(option) == 1 for option in choices), "one action per route")
+            choices = [option[0] for option in choices]
+            for option in choices:
+                compile_steps([option], window)
+                require(all(option[k] == choices[0][k] for k in ("precond", "expect")),
+                        "routes need identical precond and expect")
+            require(os.getenv("AHK_PERSIST") != "0", "route needs local history enabled")
+            index, route_id, learned = self.library.choose(key, choices)
+            steps = [choices[index]]
+            m.update(route=steps[0]["do"], learned=learned, choice=index)
+        elif replay:
             require(skill["key"] == key, "unknown skill or changed target; inspect before acting")
             steps = skill["steps"]
         else:
@@ -292,8 +348,20 @@ class Adaptive:
         prior_streak = previous["streak"] if previous else 0
         if previous:
             previous["streak"] = 0  # even a lost reply invalidates trust
-        res = self.call({"action": "sequence", "hwnd": hwnd, "steps": compiled,
-                         "receipt": False, "quiet": True}, m)
+        start = time.perf_counter()
+        def record(ok):
+            if route_id:
+                m["routeMs"] = round((time.perf_counter()-start)*1000, 2)
+                try:
+                    self.library.record(route_id, m["routeMs"], ok)
+                except (OSError, sqlite3.Error):
+                    m["dbError"] = True
+        try:
+            res = self.call({"action": "sequence", "hwnd": hwnd, "steps": compiled,
+                             "receipt": False, "quiet": True}, m)
+        except Exception:
+            record(False)
+            raise
         data = res.get("data") or {}
         fg = data.get("fg") or {}
         detail = res.get("detail") or {}
@@ -305,12 +373,14 @@ class Adaptive:
                 or fg.get("hwnd") != hwnd or fg.get("process") != window["process"]
                 or not isinstance(fg.get("title"), str)):
             self.vision.previous = None
+            record(False)
             if predict:
                 m["prediction"] = "miss"
             m["failedAt"] = detail.get("failedAt")
             return reply({"ok": False, "code": res.get("code", "UNCONFIRMED"),
                           "failedAt": detail.get("failedAt"), "executed": detail.get("executed"),
                           "retryAllowed": False, "inputMayHaveRun": True}, error=True)
+        record(True)
         title = fg["title"]
         hit = predict and previous["title"] == title
         if predict:
@@ -320,6 +390,8 @@ class Adaptive:
         sid = self.remember(key, steps, title, 1)
         m["skill"] = sid
         out = {"ok": True, "skill": sid, "verified": len(steps), "prediction": m["prediction"]}
+        if route_id:
+            out.update(choice=index, route=m["route"], learned=learned)
         if replay:
             m["recordedCalls"] = previous["calls"]
         else:
@@ -333,6 +405,15 @@ class Adaptive:
                 out["chain"] = self.remember(start, chain, title, calls)
                 out["chainSteps"] = len(chain)
             self.tail = (now, key[:-1]+(title,), chain, start, calls)
+        for field in ("skill", "chain"):
+            item = self.skills.get(out.get(field))
+            if item and item["streak"] == 2 and os.getenv("AHK_PERSIST") != "0":
+                try:
+                    name = "template" if field == "skill" else "chainTemplate"
+                    out[name] = self.library.save(item["key"], item["steps"])
+                    m["saved"] = m.get("saved", 0) + 1
+                except (OSError, sqlite3.Error):
+                    m["dbError"] = True
         # Every expectation still ran. Suppress only the extra visual read.
         if hit and self.mode == "on":
             m["view"] = "skipped"
@@ -371,13 +452,34 @@ def report(path):
                 continue
             if not isinstance(row, dict) or not all(k in row for k in ("mode", "op", "ms", "ok")):
                 continue
-            key = row["mode"], row["op"], row.get("steps", 0), row.get("workers"), row.get("provider")
+            key = (row["mode"], row["op"], row.get("steps", 0), row.get("workers"),
+                   row.get("provider"), row.get("transport"), row.get("route"), row.get("autoPace"),
+                   row.get("toolCount"), row.get("hz"))
             group = groups.setdefault(key, dict(mode=key[0], op=key[1], steps=key[2], timings=[],
                                                 successes=0, hits=0, misses=0, skippedShots=0,
                                                 recordedCallDelta=0))
+            if row.get("dbError"):
+                group["dbErrors"] = group.get("dbErrors", 0) + 1
+            if row.get("saved"):
+                group["saved"] = group.get("saved", 0) + row["saved"]
+            if key[1] == "tools/list":
+                group.update(toolCount=key[8], schemaBytes=row.get("schemaBytes"))
+            if key[1] == "status":
+                group["latest"] = {k: row[k] for k in ("momentHits", "momentFallbacks", "gpuTimeouts",
+                                                      "cleanRegions", "lanes") if k in row}
+            if key[1] == "route":
+                group["route"] = key[6]
+                group["learned"] = group.get("learned", 0) + int(row.get("learned", False))
+                group["routeMs"] = round(group.get("routeMs", 0) + row.get("routeMs", 0), 2)
+            if key[1] == "short":
+                for field in ("shortBytes", "expandedBytes"):
+                    group[field] = group.get(field, 0) + row.get(field, 0)
             if key[1] == "vision":
+                group.update(transport=key[5], autoPace=key[7], hz=key[9])
+                if "frameP95ms" in row:
+                    group.setdefault("bursts", []).append(row["frameP95ms"])
                 group.update(workers=key[3], provider=key[4])
-                for field in ("frames", "lost", "wideScans", "modelRuns", "capturePx"):
+                for field in ("frames", "lost", "wideScans", "modelRuns", "capturePx", "sharedFrames", "pngB64Bytes", "pacedFrames"):
                     group[field] = group.get(field, 0) + row.get(field, 0)
             group["timings"].append(row["ms"])
             group["successes"] += int(row["ok"])
@@ -394,6 +496,9 @@ def report(path):
                 group[field] = group.get(field, 0) + row.get(field, 0)
     for group in groups.values():
         times = sorted(group.pop("timings"))
+        if "bursts" in group:
+            bursts = sorted(group.pop("bursts"))
+            group["medianBurstFrameP95ms"] = bursts[(len(bursts)-1)//2]
         if group["sourcePx"]:
             group["capturedPixelReductionPct"] = round(100*(1-group["sentPx"]/group["sourcePx"]), 2)
         group.update(calls=len(times), p50ms=times[(len(times)-1)//2],

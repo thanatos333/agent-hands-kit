@@ -23,6 +23,11 @@ If missing, see SETUP.md for the opt-in profile. Keep the existing CLI available
 
 | Goal | Use | Next |
 |---|---|---|
+| Compact MCP | `describe {}` lists names. Use `describe {"name":"snapshot"}` for the schema. | `call {"name":"windows","args":{}}` lists windows. Call vision and adaptive directly. |
+| Short navigation | `adaptive {"op":"short","hwnd":12345,"code":"Home panel\|ctrl+f\|Find box"}` | Replace all examples with observed values. Use only real state transitions. |
+| Choose a route | `adaptive route` takes 2–4 equivalent, authorized alternatives with identical guards | One action per task. Never resubmit an uncertain outcome. |
+| Reuse after restart | `adaptive library`, then library with template ID, then bind with hwnd and fresh values | Inspect preview before explicit replay. purge clears persistent entries. |
+| Fast follow | Read the [live watch rules](desktop-agent-macos/mcp/ADAPTIVE.md#guarded-follow) first | Require authorization, armed detector, matched anchor and foreground. Check lanes in vision status. |
 | Repeat navigation | `adaptive` run with numeric hwnd and precond/expect on each supported step | inspect skill/chain, then explicitly replay its ID from the same start. Never replay sends, saves, submissions or deletes. |
 | Verify with less context | Predictions skip an optional image only after two consistent outcomes. Checks remain mandatory. | On error inspect actual state, never auto-retry. Use list or forget to manage memory. |
 | See a change | Named screenshot and step tools return a crop, full view or unchanged | Map with origin + displayed × pixelScale. Request full=true, scale=1 for detail. |

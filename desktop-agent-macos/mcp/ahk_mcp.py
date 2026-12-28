@@ -161,6 +161,8 @@ def tool_screenshot(args):
 
 def tool_snapshot(args):
     body = {"action": "snapshot"}
+    if ADAPTIVE and ADAPTIVE.mode == "on":
+        body["batchProperties"] = True
     if args.get("window"):
         body["window"] = args["window"]
     # Narrowed search and skip-if-unchanged polling (Windows desktop-agent).
@@ -433,6 +435,7 @@ if ADAPTIVE:
             "frames": {"type": "integer", "minimum": 1, "maximum": 60},
             "hz": {"type": "integer", "minimum": 1, "maximum": 30},
             "workers": {"type": "integer", "enum": [1, 2]},
+            "autoPace": {"type": "boolean"},
             "detector": {"type": "string"}}}, "handler": tool_vision,
     })
     for tool in TOOLS:
@@ -445,14 +448,69 @@ if ADAPTIVE:
         "description": ("Guarded Windows navigation only. run learns 1-8 key/chord, click/x/y or scroll/x/y/delta "
                         "steps with precond and expect (window, uiaText or pixel). Guard pointer with pixel at x,y. "
                         "Re-use skill or chain via replay with same hwnd and skill ID. inspect by skill before replay if unsure. list or forget session skills. "
+                        "short uses Before|ctrl+f|After. route chooses one equivalent guarded option. "
+                        "library lists templates, bind previews with fresh values. purge deletes a template or all. "
                         "Never send, save, delete or submit. Never retry on uncertainty."),
         "inputSchema": {"type": "object", "required": ["op"], "additionalProperties": False,
-                        "properties": {"op": {"enum": ["run", "replay", "inspect", "list", "forget"], "type": "string"},
+                        "properties": {"op": {"enum": ["run", "short", "route", "replay", "inspect", "list", "forget", "library", "bind", "purge"], "type": "string"},
                                        "hwnd": {"type": "integer"}, "skill": {"type": "string"},
+                                       "code": {"type": "string", "maxLength": 4096},
+                                       "options": {"type": "array", "minItems": 2, "maxItems": 4,
+                                                   "items": {"anyOf": [{"type": "string"}, {"type": "object"}]}},
+                                       "template": {"type": "string"},
+                                       "values": {"type": "array", "items": {"type": "string"}},
                                        "steps": {"type": "array", "minItems": 1, "maxItems": 8,
                                                  "items": {"type": "object"}}}},
         "handler": ADAPTIVE.tool,
     })
+
+CATALOG = {t["name"]: t for t in TOOLS}
+COMPACT = ADAPTIVE is not None and (_env("AHK_MCP_COMPACT") or
+    ("1" if os.path.isfile(os.path.join(os.path.dirname(__file__), "compact.enabled")) else "0")) == "1"
+
+
+def describe(args):
+    name = args.get("name")
+    if not name:
+        return text_result(json.dumps(list(CATALOG)))
+    if name not in CATALOG:
+        return text_result("unknown tool", True)
+    return text_result(json.dumps({k: v for k, v in CATALOG[name].items() if k != "handler"},
+                                  ensure_ascii=False, separators=(",", ":")))
+
+
+def dispatch(args):
+    name = args.get("name")
+    params = args.get("args", {})
+    if name not in CATALOG or not isinstance(params, dict):
+        return text_result("Use describe for names and schemas", True)
+    return CATALOG[name]["handler"](params)
+
+
+if COMPACT:
+    # Keep the two most useful schemas directly invocable. Resolve everything
+    # else by name without advertising their full descriptions every turn.
+    TOOLS = [
+        {"name": "describe", "description": "List tools or fetch one schema by name.",
+         "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}},
+         "handler": describe},
+        {"name": "call", "description": "Invoke a tool by name, e.g. windows. May send input. Check describe first.",
+         "inputSchema": {"type": "object", "required": ["name"],
+                         "properties": {"name": {"type": "string"}, "args": {"type": "object"}}},
+         "handler": dispatch},
+    ]
+    for name, desc in (("vision", "Start with op=guide. Scan, shadow, status or report."),
+                       ("adaptive", "Guarded navigation only. No sends, saves, deletes or blind retries. See describe.")):
+        tool = CATALOG[name]
+        props = tool["inputSchema"]["properties"]
+        schema = {"type": "object", "properties": {k: {"type": v["type"]} for k, v in props.items()}}
+        for key, val in props.items():
+            if "items" in val:
+                schema["properties"][key]["items"] = val["items"]
+        schema["properties"]["op"] = props["op"]
+        if name == "adaptive":
+            schema["required"] = ["op"]
+        TOOLS.append(dict(tool, description=desc, inputSchema=schema))
 
 HANDLERS = {t["name"]: t["handler"] for t in TOOLS}
 
@@ -481,19 +539,32 @@ def handle(msg):
     if method == "tools/list":
         tools = [{"name": t["name"], "description": t["description"],
                   "inputSchema": t["inputSchema"]} for t in TOOLS]
+        if ADAPTIVE:
+            def catalog_metrics(m):
+                m.update(toolCount=len(tools), schemaBytes=len(json.dumps(tools, ensure_ascii=False,
+                                                                          separators=(",", ":")).encode()))
+                return text_result("")
+            ADAPTIVE.measure("tools/list", catalog_metrics)
         return {"jsonrpc": "2.0", "id": mid, "result": {"tools": tools}}
     if method == "tools/call":
         params = msg.get("params") or {}
         name = params.get("name", "")
         args = params.get("arguments") or {}
-        if ADAPTIVE and name != "adaptive":
+        actual = args.get("name") if name == "call" and isinstance(args, dict) else name
+        if ADAPTIVE and actual != "adaptive":
             ADAPTIVE.tail = None
         handler = HANDLERS.get(name)
         if handler is None:
             return {"jsonrpc": "2.0", "id": mid, "result":
                     text_result(f"unknown tool: {name}", is_error=True)}
         try:
-            result = handler(args)
+            if ADAPTIVE and actual == "snapshot":
+                def snapshot(m):
+                    m.update(http=1, batchRequested=ADAPTIVE.mode == "on")
+                    return handler(args)
+                result = ADAPTIVE.measure("snapshot", snapshot)
+            else:
+                result = handler(args)
         except Exception as e:  # noqa: BLE001
             log(f"tool {name} error: {e}")
             result = text_result(f"tool error: {e}", is_error=True)

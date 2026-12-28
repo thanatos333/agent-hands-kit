@@ -2,7 +2,7 @@
 
 This opt-in mode runs in the Python stdio MCP wrapper against Windows desktop-agent
 1.16.0 (kit v0.23.0). The folder name is historical. Keep the agent running.
-No changes to native reflexes, raw request, the CLI or PC Bridge. Use a separate
+Use the matching Windows build from main for the speed profile. Use a separate
 wrapper process per user and desktop.
 
 ## Start and compare
@@ -74,7 +74,7 @@ before continuing. Never automatically resubmit a partial or uncertain run.
 `failedAt` indexes the compiled sequence (checkpoint, action pairs, zero-based).
 
 Use `{"op":"list"}` or `{"op":"forget"}`. Up to 64 skill definitions live
-only in wrapper memory. Restarting the wrapper clears them. A changed server
+in wrapper memory. Restarting clears session IDs. Repeated successes can also create persistent templates as described below. A changed server
 instance invalidates them at the next run or replay. Unchecked actions are
 never learned. The agent's normal logging and failure screenshots still apply.
 
@@ -118,7 +118,7 @@ Windows の標準インストール済み環境では、作業中の AHK ジョ�
 依頼する場合も同じです。カスタム環境は下の手動設定を使ってください。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-Vision.ps1 -Codex
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-Vision.ps1 -Codex -Compact
 ```
 
 Python 3.10 以降の 64 ビット版、.NET 10、Visual Studio C++ x64、
@@ -194,7 +194,7 @@ For a custom installation, publish the Windows agent with its matching rebuilt
 DLL as in SETUP.md. Enable AHK_WATCH_DXGI_SHADOW, AHK_WATCH_AUTO_TRACK and
 AHK_WATCH_GPU_MOMENTS with value 1 in the server environment and restart.
 The installer uses a vision.enabled marker in the agent directory for those
-three defaults. Explicit environment values override it. Remove that marker
+defaults plus AHK_WATCH_REGIONS and AHK_WATCH_ADAPTIVE. Explicit environment values override it. Remove that marker
 and restart to restore the stock defaults. Use the same Python setup as above,
 including numpy. The native watch features are independent of MCP.
 
@@ -206,3 +206,151 @@ To revert a standard upgrade, stop an idle server, restore the previous exe and
 DLL from the printed backup, restore the previous marker state, then start
 AronaDesktopAgent and run doctor.ps1 -Deep. Remove only the new ahk-vision
 MCP registration if it was added.
+
+## Speed profile
+
+Use the source installer above on an idle standard Windows setup. Close the
+wrapper first. Repeating the command recognizes a generated ahk-vision Codex
+registration and keeps its interpreter and settings. Omit -Model on upgrade.
+The backup then includes the replaced wrapper files. For manual installations
+copy all four ahk_*.py modules together, rebuild the agent and DLL, and enable
+AHK_ADAPTIVE=1. Restart the host and check that vision status contains a
+non-null lanes object, even when empty. Older builds share the same 1.16.0
+version number, so version alone cannot prove support for these flags.
+
+### First minute
+
+1. Call `vision {"op":"guide"}`. With -Compact or AHK_MCP_COMPACT=1 only
+   vision, adaptive, describe and call are advertised. Use `describe {}` to
+   list names, `describe {"name":"snapshot"}` for a schema, then
+   `call {"name":"snapshot","args":{"query":"Details","limit":3}}`.
+   All existing handlers retain their authority. The generic call tool can
+   send input, so keep host approval controls. AHK_MCP_COMPACT=0 forces full
+   discovery. Hosts with per-tool policies should retain full discovery.
+2. Get the foreground hwnd with `call {"name":"windows","args":{}}`.
+   Use a narrow snapshot. The on profile batches properties for each UIA
+   element while keeping traversal limits and live references. A provider
+   exception can fall back to the ordinary traversal.
+3. For navigation choose short or route below. For read-only detection start
+   with the scan example. Call `vision {"op":"report"}` for local measurements.
+
+### Short form and routing
+
+Use observed values. Each check must distinguish the current state from the
+next one. The labels in these examples refer to panel contents that disappear
+on switching, not labels in a persistent tab strip.
+
+```json
+{"op":"short","hwnd":12345,"code":"Home panel|ctrl+tab|Details panel|ctrl+shift+tab|Home panel"}
+```
+
+Checks alternate with actions. Bare labels or u:label use UIA, w:text matches
+a title, @x,y,#RRGGBB[,tolerance] checks a pixel. Use a navigation chord,
+tab:ExactName for UIA selection, click or scroll:-120. Click and scroll take
+the immediately preceding pixel coordinates. For literal pipes, combined
+checks or significant outer spaces use run with JSON. All forms compile to
+the same guarded sequence, up to eight actions. No scripting or arbitrary keys.
+
+```json
+{"op":"route","hwnd":12345,"options":["Home panel|ctrl+tab|Details panel","Home panel|tab:Details|Details panel"]}
+```
+
+Supply two to four equivalent, already authorized one-step alternatives as
+short strings or run step objects with identical precond and expect. A tab
+step uses `{"do":"select","name":"Details"}` with those checks and resolves a
+unique visible enabled TabItem through SelectionItemPattern. Verify that
+every option reaches the same target. Only one is submitted per request.
+Unmeasured candidates are sampled in order on separate requests. Thereafter
+the lowest moving mean sequence time plus a failure penalty wins. Never
+repeat a failed request without checking the actual state. Routing is limited
+to supported navigation, with no external application plug-ins or shell calls.
+
+### Persistent templates
+
+Two consistent verified uses create a template of the steps. Use adaptive
+library to list IDs, then library with template to read the slot numbers.
+For instance, slot 0 and slot 1 could represent two panel labels.
+
+```json
+{"op":"bind","hwnd":54321,"template":"REPLACE_ID","values":["Home panel","Details panel"]}
+```
+
+Bind checks process/class fingerprint and window dimensions, translates
+coordinates to the current origin and returns a preview and session skill ID.
+It sends no input. Inspect the entire preview and current layout, then use
+replay only for the intended navigation. A matching process name and window
+class do not establish application identity. No cross-session prediction trust
+is imported. Forget clears session memory. Purge with template ID removes
+that template and resets session skills. Purge with template "all" also clears
+route history. Purge does not remove logs or backups.
+
+SQLite lives beside the metrics file (default adaptive.sqlite3). It holds up
+to 128 templates and 512 route summaries. Templates store relative pixels,
+colors, key chords, scroll amounts, window size, label slot numbers and a
+digest of process/class. Route fingerprints include digests of the checks.
+Hashes can reveal predictable labels by guessing. Treat the DB as private.
+AHK_PERSIST=0 disables new template learning and route selection. Existing
+templates can still be inspected, bound or purged.
+
+### Capture and pacing
+
+Local Windows scan requests immutable shared BGRX memory through the existing
+authenticated screenshot API. A fresh random mapping is kept for up to
+1.5 seconds or four slots. NumPy views the pixels directly. Feature extraction
+and ONNX preprocessing still allocate buffers. This is zero-copy for local
+pixel transport only. Explicit AHK_API_URL, AHK_SHARED_FRAME=0 or older servers
+use PNG. A missing or expired mapping triggers one fresh read-only PNG capture.
+A changed foreground aborts the scan. Custom screen layouts and occlusion
+still need visual review.
+
+Use autoPace:false for fixed-rate comparisons. By default sustained processing
+pressure or stable boxes slow a burst up to 3x, bounded by 200 ms for rates
+above 5 Hz. Motion with headroom restores the requested cadence. Shadow
+watches separately use AHK_WATCH_ADAPTIVE. AHK_WATCH_REGIONS=1 lets a single
+synchronous edge shadow without follow skip untouched regions for up to
+100 ms. Dirty rectangles and both ends of moves count as changes. Uncertain
+metadata forces scoring. This skip never applies to acting watches.
+
+### Guarded follow
+
+Start with the no-input shadow recipe. Review fires, calibrate and arm under
+the normal lifecycle. Never enable real follow merely to benchmark. Require
+explicit authority for the live mouse task and an idle watch list. For a
+dry observation of the separate cadence use this request body with a
+calibrated color detector, substituting the actual ID.
+
+```json
+{"action":"watch","add":true,"intervalMs":10,"watches":[{"id":"preview","det":"REPLACE_ID","shadow":true,"edge":true,"trackMs":0,"ttlMs":5000,"releaseHeld":false,"saveFrames":false,"decisionMs":8,"inputMs":12,"follow":{"maxDecisionMs":32,"confirmFrames":3,"maxStepPx":4}}]}
+```
+
+For an authorized acting task only, verify the new server supports lanes,
+wait for the preview to end, set shadow=false and dxgiLive=true, supply
+requireHwnd and set follow.input to an explicitly calibrated gain and
+maxCounts. Do not reuse an example gain. Use one anchored target, no then,
+releaseHeld=false, TTL 1–60000 ms. Requires armed state, three reviewed real
+fires, zero false fires and matching foreground. Live DXGI uses FreshGuard
+and GDI cross-probes with GDI fallback. Acquisition interval has a 4 ms
+minimum in this exclusive mode. Actual cadence depends on the machine.
+decisionMs (1–100) sets minimum decision spacing except loss resets. inputMs
+(4–100) limits dispatch through the existing scheduler. Newer observations
+supersede unsent corrections. Stale observations expire after maxDecisionMs
+(default lane limit 32 ms). STOP, lease, lock, foreground and detector gates
+still apply. Omit the three new watch fields for legacy scheduling.
+
+### Reading daily results
+
+- Compare tools/list schemaBytes and toolCount across host restarts, shortBytes
+  and expandedBytes for the same steps, and route successes, learned choices
+  and routeMs (sum of sequence round trips). These byte counts exclude host
+  framing and subsequent describe calls. They do not measure billed tokens.
+- For scans compare transport, sharedFrames, pngB64Bytes, pacedFrames, lost
+  and medianBurstFrameP95ms at equal region, model, workers and requested Hz.
+  Pacing can increase elapsed time while reducing work per second.
+- For live follow inspect vision status during the watch. cleanRegions is
+  cumulative. lanes gives DXGI frames, GDI fallbacks, replacements, late and
+  rate-limited corrections, sends and frameToMoveP95ms. That histogram starts
+  at DXGI present or the start of a fallback capture attempt, ends at mouse
+  dispatch, and rounds up to milliseconds (101 means over 100). It excludes
+  application response and display latency. A follow-stats summary is written
+  to the server's daily agent-YYYYMMDD.log under status.logDir on removal.
+  A status sample in the MCP log reflects that instant. Do not add snapshots.

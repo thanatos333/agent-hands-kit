@@ -930,6 +930,8 @@ internal static class Server
             {
                 EnsureUnlocked(action);
                 var (x, y, w, h, scope) = ResolveShotRegion(req);
+                if (OptBool(req, "sharedFrame", false))
+                    return SharedFrame.Capture(x, y, w, h, req["hwnd"]?.GetValue<long>() ?? 0);
                 // 1.7.1: inline=true returns the image as Base64 in data.image
                 // (no file unless save=true), so a remote caller needs no second fetch.
                 bool inline = OptBool(req, "inline", false);
@@ -1089,7 +1091,7 @@ internal static class Server
                 }
                 // A narrowed search scans more of the tree by default: the answer stays small anyway.
                 if (querySpec != null && !req.ContainsKey("max")) max = 1000;
-                var snap = UiaOps.Snapshot(hwnd, depth, max, region, wantDiff);
+                var snap = UiaOps.Snapshot(hwnd, depth, max, region, wantDiff, OptBool(req, "batchProperties", false));
                 var elements = snap.Elements;
                 var changedEls = snap.Changed;
                 int matched = 0;
@@ -1249,6 +1251,8 @@ internal static class Server
                 EnsureUnlocked(action);
                 string button = Opt(req, "button") ?? "left";
                 int count = OptInt(req, "count", 1);
+                if (Opt(req, "selectTab") is string tabName)
+                    return UiaOps.SelectTab(req["tabHwnd"]?.GetValue<long>() ?? 0, tabName);
                 if (Opt(req, "element") is string eid)
                 {
                     var r = UiaOps.ClickElement(eid, button, count);

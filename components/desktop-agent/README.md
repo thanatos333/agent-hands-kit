@@ -332,6 +332,14 @@ From the repository root on Windows with .NET 10, run
 `dotnet run --project tests/reflex-tick -c Release`. This offline test uses synthetic bitmaps,
 never sends input, and reports managed allocations and p50/p95/p99 for color scoring alone.
 
+#### Optional Windows speed profile
+
+The [speed guide](../../desktop-agent-macos/mcp/ADAPTIVE.md#speed-profile)
+covers sharedFrame screenshots, batchProperties snapshots and bounded
+single-target follow. For explicit dxgiLive follow, watch-status reports
+lanes and dxgiLive. Ordinary acting watches keep their existing route.
+An eligible shadow watch can also use cleanRegions with AHK_WATCH_REGIONS=1.
+
 #### Experimental DXGI capture for shadow watches (Windows x64)
 
 Build locally with the Visual Studio C++ x64 tools and Windows SDK including
@@ -357,7 +365,7 @@ To try the backend, place `ahk_dxgi.dll` beside the matching server executable
 (`dotnet publish` builds it into the publish output automatically when the Visual
 C++ tools are installed; without them, run `dxgi\build.cmd <out dir>` by hand) and
 set `AHK_WATCH_DXGI_SHADOW=1` in the server environment before startup. With `AHK_WATCH_PERIODIC=1` also set, an all-shadow list accepts intervals
-down to 4 ms. Adding any non-shadow watch restores GDI and the 10 ms minimum.
+down to 4 ms. Mixing in an ordinary non-shadow watch restores GDI and the 10 ms minimum. An exclusive dxgiLive follow has its own guarded route.
 Unset the DXGI variable and restart to disable. Ordinary shadow review and image
 retention still apply to real watches. Validate detector scores against GDI before
 relying on reviews, especially with HDR or overlays.
@@ -841,7 +849,7 @@ new sample. Compare plan IDs before attributing a sample to a fire.
 For a desktop-safe approximation, run `& "$out\ReflexTickTests.exe" --dispatch`.
 The marker probe uses DXGI, the worker and process-local runtime gates. Instead of
 pressing keys it queues a callback on its own UI thread. This does not measure
-SendInput. Real acting watches still use GDI.
+SendInput. Ordinary acting watches use GDI. Explicit dxgiLive follow tries guarded DXGI first.
 
 #### Live F24 input probe (explicit opt-in only)
 

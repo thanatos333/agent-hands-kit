@@ -1,6 +1,6 @@
 # Upgrade a standard, idle Windows AHK 0.23 installation. Run from a trusted checkout.
 [CmdletBinding()]
-param([switch]$Codex, [switch]$CpuOnly, [string]$Model)
+param([switch]$Codex, [switch]$Compact, [switch]$CpuOnly, [string]$Model)
 $ErrorActionPreference = 'Stop'
 $base = Join-Path $env:USERPROFILE 'tools\desktop-agent'
 $exe = Join-Path $base 'desktop-agent.exe'
@@ -50,25 +50,50 @@ if ($actions.Count -ne 1 -or $actions[0].Execute.Trim('"') -ne $exe -or $actions
     throw 'Nonstandard task. See ADAPTIVE.md.'
 }
 if ($Model) { $Model = (Resolve-Path -LiteralPath $Model).Path }
+$existing = $null
+$modules = @('ahk_adaptive.py','ahk_library.py','ahk_vision.py','ahk_mcp.py','test_speed.py','test_vision.py','test_adaptive.py','ADAPTIVE.md','AGENTS.md','ahk-manifest.json')
 if ($Codex) {
     $configured = (& codex mcp list --json | Out-String) | ConvertFrom-Json
     Assert-Success 'Codex MCP list'
-    if ($configured | Where-Object { $_.name -eq 'ahk-vision' }) { throw 'ahk-vision already registered. Update that entry manually.' }
+    $registered = $configured | Where-Object { $_.name -eq 'ahk-vision' }
+    if ($registered) {
+        $transport = $registered.transport
+        if ($transport.type -ne 'stdio' -or $transport.args.Count -ne 1 -or $Model) {
+            throw 'Custom registration or model change. Use manual setup in ADAPTIVE.md.'
+        }
+        $existing = Split-Path -Parent $transport.args[0]
+        $expectedRoot = Join-Path $env:USERPROFILE 'tools\ahk-vision'
+        if ((Split-Path -Parent $existing) -ne $expectedRoot -or (Split-Path -Leaf $existing) -notmatch '^[a-f0-9]{32}$' -or
+            $transport.command -ne "$existing\venv\Scripts\python.exe" -or $transport.args[0] -ne "$existing\ahk_mcp.py" -or
+            -not (Test-Path -LiteralPath "$existing\ahk_vision.py")) { throw 'Unrecognized registration. See ADAPTIVE.md.' }
+        $python = $transport.command
+        $entry = $transport.args[0]
+    }
 }
 New-Item -ItemType Directory -Path $previous -Force | Out-Null
-& python -m venv (Join-Path $work 'venv')
-Assert-Success 'Python venv'
-$deps = @('Pillow>=10','numpy>=1.24')
-if ($Model) { $deps += 'onnxruntime-directml' }
-& $python -m pip install --only-binary=:all: @deps
-Assert-Success 'Python packages'
+if (-not $existing) {
+    & python -m venv (Join-Path $work 'venv')
+    Assert-Success 'Python venv'
+    $deps = @('Pillow>=10','numpy>=1.24')
+    if ($Model) { $deps += 'onnxruntime-directml' }
+    & $python -m pip install --only-binary=:all: @deps
+    Assert-Success 'Python packages'
+}
 Copy-Item "$source\*.py","$source\ADAPTIVE.md","$PSScriptRoot\AGENTS.md","$PSScriptRoot\ahk-manifest.json" -Destination $work
+if ($Compact) {
+    New-Item -ItemType File -Path "$work\compact.enabled" | Out-Null
+    $modules += 'compact.enabled'
+}
 $env:AHK_ADAPTIVE = '1'
+$env:AHK_MCP_COMPACT = '0'
+$env:AHK_PERSIST = '1'
 if ($Model) { $env:AHK_VISION_ONNX = $Model }
 & $python "$work\test_adaptive.py"
 Assert-Success 'Adaptive smoke'
 & $python "$work\test_vision.py"
 Assert-Success 'Vision smoke'
+& $python "$work\test_speed.py"
+Assert-Success 'Speed smoke'
 if ($Model) {
     Push-Location $work
     try {
@@ -89,6 +114,11 @@ $wasEnabled = Test-Path $marker
 foreach ($file in $files) {
     if (Test-Path "$base\$file") { Copy-Item "$base\$file" $previous }
 }
+if ($existing) {
+    foreach ($module in $modules) {
+        if (Test-Path -LiteralPath "$existing\$module") { Copy-Item -LiteralPath "$existing\$module" -Destination $previous }
+    }
+}
 Write-Output "Backup: $previous"
 Stop-IdleAgent
 $started = $false
@@ -106,8 +136,19 @@ try {
     }
     & powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\components\powershell-tools\doctor.ps1" -Deep
     Assert-Success 'Deep check'
+    if ($existing) {
+        foreach ($module in $modules) {
+            Copy-Item -LiteralPath "$work\$module" -Destination "$existing\$module" -Force
+        }
+    }
 } catch {
     $failure = $_
+    if ($existing) {
+        foreach ($module in $modules) {
+            if (Test-Path -LiteralPath "$previous\$module") { Copy-Item -LiteralPath "$previous\$module" -Destination "$existing\$module" -Force }
+            elseif (Test-Path -LiteralPath "$existing\$module") { Remove-Item -LiteralPath "$existing\$module" }
+        }
+    }
     if ($started) { Stop-IdleAgent }
     foreach ($file in $files) {
         if (Test-Path "$previous\$file") { Copy-Item "$previous\$file" "$base\$file" -Force }
@@ -119,11 +160,11 @@ try {
     throw $failure
 }
 Write-Output "MCP: $python $entry (AHK_ADAPTIVE=1)"
-if ($Codex) {
+if ($Codex -and -not $existing) {
     $options = @('mcp','add','ahk-vision','--env','AHK_ADAPTIVE=1')
     if ($Model) { $options += @('--env',"AHK_VISION_ONNX=$Model") }
     $options += @('--',$python,$entry)
     & codex @options
     Assert-Success 'Codex registration'
 }
-Write-Output "VISION_INSTALLED cpuOnly=$CpuOnly codex=$Codex location=$work"
+Write-Output "VISION_INSTALLED cpuOnly=$CpuOnly codex=$Codex location=$(Split-Path -Parent $entry)"

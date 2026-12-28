@@ -1,6 +1,8 @@
 """Read-only, bounded Windows vision. No input generation or untrusted model paths."""
 import base64
 import io
+import mmap
+import uuid
 import os
 import secrets
 import time
@@ -19,7 +21,14 @@ else:
 
 def guide():
     return {
+        "tools": "If compact, describe {} lists names, describe {name:'snapshot'} fetches a schema, call {name:'windows',args:{}} runs it. vision and adaptive stay direct.",
         "start": "windows -> foreground hwnd. screenshot(full=true,scale=1) for physical coordinates.",
+        "compact": "adaptive short: {op:short,hwnd:12345,code:'Home|ctrl+f|Find panel|esc|Home'}. Labels are UIA checks.",
+        "route": {"op":"route", "hwnd":12345, "options":["Home panel|ctrl+tab|Details panel",
+                                                         "Home panel|tab:Details|Details panel"]},
+        "rules": "Use only equivalent approved options, one will run. Checks: UIA label, w:title or @x,y,#RRGGBB. click/scroll:-120 need @. tab:Name selects a UIA tab.",
+        "reuse": "adaptive library -> bind template on foreground hwnd with ordered values -> inspect -> replay. Bind never acts.",
+        "native": "For authorized follow only: request watch with decisionMs,inputMs,ttlMs,releaseHeld=false. dxgiLive requires armed + reviewed anchor and requireHwnd. Read ADAPTIVE.md first.",
         "navigation": "adaptive run with hwnd + steps[{do,chord or x/y,precond,expect}]. "
                       "Inspect returned chain/skill, replay by ID on the same target. No consequential actions.",
         "visual": "Named views use origin + displayed * pixelScale. Request full for missing detail.",
@@ -124,6 +133,72 @@ def detect(session, frame, category):
     return [x0, y0, x1-x0, y1-y0, round(score, 3)] if x1 > x0 and y1 > y0 else None
 
 
+def shared_features(shot, w, h, need_image):
+    # The reader never writes the mapping. A mapping created on a wrong
+    # session or after eviction is empty, so it fails the 16-byte ID check.
+    uid = uuid.UUID(hex=shot["sharedFrame"])
+    with mmap.mmap(-1, 16 + 4*w*h, tagname="Local\\AHK-"+uid.hex, access=mmap.ACCESS_READ) as mem:
+        if mem[:16] != uid.bytes_le:
+            raise OSError("expired mapping")
+        pixels = np.ndarray((h, w, 4), np.uint8, mem, offset=16)
+        try:
+            labels = bins(pixels[:, :, 2::-1])
+            image = None
+            if need_image:
+                with memoryview(mem)[16:] as payload:
+                    image = Image.frombytes("RGB", (w, h), payload, "raw", "BGRX", 0, 1)
+            return labels, image
+        finally:
+            del pixels
+
+
+def capture(agent, win, rect, shared, need_image, m):
+    hwnd, w, h = win["hwnd"], rect[2], rect[3]
+    body = dict(action="screenshot", rect=rect, format="png", scale=1, inline=True, save=False)
+    if shared:
+        body.update(sharedFrame=True, hwnd=hwnd)
+    shot = agent.checked(body, m)
+    fg = shot.get("fg", {})
+    require(fg.get("hwnd") == hwnd and fg.get("process") == win["process"]
+            and [shot[k] for k in ("x", "y", "srcWidth", "srcHeight")] == rect,
+            "scope changed, discard frame")
+    if shared and "sharedFrame" in shot:
+        try:
+            labels, image = shared_features(shot, w, h, need_image)
+            m["sharedFrames"] += 1
+            return labels, image, True
+        except (OSError, BufferError, ValueError):
+            # One read-only fallback, with a fresh scope check.
+            m["mappingMiss"] = True
+            return capture(agent, win, rect, False, need_image, m)
+    m["pngB64Bytes"] += len(shot["image"])
+    with Image.open(io.BytesIO(base64.b64decode(shot["image"], validate=True))) as src:
+        require(src.size == (w, h), "capture size changed")
+        frame = src.convert("RGB")
+    return bins(frame), frame, False
+
+
+class Pace:
+    def __init__(self, hz):
+        self.base = self.period = 1/hz
+        self.still = self.fast = self.busy = 0
+        self.previous = None
+
+    def update(self, boxes, seconds):
+        positions = tuple(tuple(b[:4]) if b else None for b in boxes)
+        self.still = self.still + 1 if positions == self.previous and all(positions) else 0
+        self.previous = positions
+        self.busy = self.busy + 1 if seconds > 0.8*self.period else 0
+        self.fast = self.fast + 1 if seconds < 0.5*self.period else 0
+        if self.busy >= 2 or self.still >= 4:
+            self.period = min(max(self.base, 0.2), self.base*3, self.period*1.5)
+            self.still = self.busy = self.fast = 0
+        elif self.fast >= 2 and not self.still:
+            self.period = self.base
+            self.fast = 0
+        return self.period
+
+
 def scan(agent, args, m):
     hwnd = args.get("hwnd")
     count, hz, workers = (args.get(k, v) for k, v in (("frames", 1), ("hz", 15), ("workers", 2)))
@@ -146,24 +221,21 @@ def scan(agent, args, m):
     patches, times, follower = [], [], None
     m.update(workers=lanes, frames=0, lost=0, modelRuns=0, wideScans=0,
              provider=session.get_providers()[0] if session else "histogram")
+    shared = os.name == "nt" and not os.getenv("AHK_API_URL") and os.getenv("AHK_SHARED_FRAME") != "0"
+    auto = args.get("autoPace", True)
+    require(type(auto) is bool, "autoPace is boolean")
+    pace = Pace(hz)
+    m.update(autoPace=auto, pacedFrames=0, sharedFrames=0, pngB64Bytes=0)
     start = next_wide = time.monotonic()
     with ThreadPoolExecutor(max_workers=lanes) as pool:
         for i in range(count):
             if i:
-                time.sleep(max(0, tick + 1/hz - time.monotonic()))
+                time.sleep(max(0, tick + pace.period - time.monotonic()))
             tick = time.monotonic()
             if i and tick-start >= 4:
                 break
-            shot = agent.checked({"action": "screenshot", "rect": rect, "format": "png",
-                                  "scale": 1, "inline": True, "save": False}, m)
-            fg = shot.get("fg", {})
-            require(fg.get("hwnd") == hwnd and fg.get("process") == win["process"]
-                    and [shot[k] for k in ("x", "y", "srcWidth", "srcHeight")] == rect,
-                    "scope changed, discard frame")
-            with Image.open(io.BytesIO(base64.b64decode(shot["image"], validate=True))) as src:
-                require(src.size == (width, height), "capture size changed")
-                frame = src.convert("RGB")
             wide = tick >= next_wide
+            labels, frame, shared = capture(agent, win, rect, shared, bool(session and wide), m)
             if wide:
                 next_wide = tick + 1/15
                 m["wideScans"] += 1
@@ -172,7 +244,6 @@ def scan(agent, args, m):
                 jobs.append((0, detect, (session, frame, category)))
                 m["modelRuns"] += 1
             if seeds or session:
-                labels = bins(frame)
                 labels.flags.writeable = False
                 if not i and seeds:
                     total = np.bincount(labels.ravel(), minlength=4096)
@@ -200,11 +271,15 @@ def scan(agent, args, m):
                 follower = None
             m["lost"] += results.count(None)
             m["frames"] += 1
-            times.append((time.monotonic()-tick)*1000)
+            elapsed = time.monotonic()-tick
+            times.append(elapsed*1000)
+            if auto and i+1 < count:
+                m["pacedFrames"] += int(pace.update(results, elapsed) > pace.base)
     m.update(frameP95ms=round(float(np.percentile(times, 95)), 2),
-             capturePx=width*height*m["frames"], hz=hz)
+             capturePx=width*height*m["frames"], hz=hz,
+             transport="shared" if m["sharedFrames"] == m["frames"] else "mixed" if m["sharedFrames"] else "png")
     return reply({"ok": True, "origin": [left, top], "boxes": results, "modelSampled": bool(session and wide),
-                  **{k: m[k] for k in ("provider", "frames", "workers", "lost", "frameP95ms", "modelRuns")},
+                  **{k: m[k] for k in ("provider", "frames", "workers", "lost", "frameP95ms", "modelRuns", "transport", "pacedFrames")},
                   "next": "boxes are relative xywh+score. Null means missing or unsampled. Verify before input."})
 
 
@@ -223,7 +298,9 @@ def vision(agent, args):
                 stats = state.get("autoColor") or {}
                 for k in ("gpuScores", "checks", "momentHits", "momentFallbacks", "gpuTimeouts"):
                     m[k] = stats.get(k, 0)
-                return reply({k: state.get(k) for k in ("vision", "dxgiShadow", "autoColor", "tracks", "intervalMs", "dxgiErrors", "dxgiLastError")})
+                m["cleanRegions"] = state.get("cleanRegions", 0)
+                m["lanes"] = list((state.get("lanes") or {}).values())
+                return reply({k: state.get(k) for k in ("vision", "cleanRegions", "dxgiLive", "lanes", "backoffMs", "dxgiShadow", "autoColor", "tracks", "intervalMs", "dxgiErrors", "dxgiLastError")})
             require(state.get("watches") == [], "existing watch active, inspect status instead")
             det = args.get("detector")
             require(isinstance(det, str) and det.strip(), "supply a calibrated color detector ID")
