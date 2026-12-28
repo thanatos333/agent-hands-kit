@@ -13,6 +13,8 @@ internal static class UiaOps
 {
     private static readonly object Gate = new();
     private static readonly SnapshotDelta Deltas = new();
+    /// <summary>Last answer hash per snapshot scope, for skipIfUnchanged polling.</summary>
+    internal static readonly UnchangedTracker Unchanged = new();
     private static Dictionary<string, AutomationElement> _cache = new();
     private static Dictionary<string, AutomationElement> _linkCache = new();
     private static long _cacheHwnd;

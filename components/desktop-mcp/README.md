@@ -18,7 +18,7 @@ Status: experimental (0.1). See "Benchmark" for what was measured; results apply
 
 | Tool | What it does |
 |---|---|
-| `observe [window] [ocr]` | The screen as text with numbered items. |
+| `observe [window] [ocr] [query] [skip_if_unchanged]` | The screen as text with numbered items. `query` lists only items whose name/value contains every word (the other-windows line is left out); `skip_if_unchanged` answers just `unchanged` when the observation equals your last one of that window, and the last item numbers stay valid. |
 | `click item [double] [right]` | Click item `[n]` (UI Automation element, or the OCR text found again on screen). |
 | `type_text text [item] [clear] [enter]` | Type, optionally into item `[n]` (its content replaced) and press Enter. |
 | `press_key keys` | A key or chord (`enter`, `ctrl+s`, `alt+tab` …). |

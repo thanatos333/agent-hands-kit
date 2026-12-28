@@ -150,6 +150,12 @@ def tool_snapshot(args):
     body = {"action": "snapshot"}
     if args.get("window"):
         body["window"] = args["window"]
+    # Narrowed search and skip-if-unchanged polling (Windows desktop-agent).
+    for key, field in (("query", "query"), ("role", "role"), ("limit", "limit"), ("if_hash", "ifHash")):
+        if args.get(key) not in (None, ""):
+            body[field] = args[key]
+    if args.get("skip_if_unchanged"):
+        body["skipIfUnchanged"] = True
     try:
         res = api(body, timeout=60)
     except Exception as e:  # noqa: BLE001
@@ -270,7 +276,10 @@ if IS_WINDOWS or SCREEN_SIZE:
 else:
     _SHOT_DESC = "Take a screenshot of the screen (JPEG). Coordinates in later tools are full screen pixels (the size is in the reply); the image is scaled, so multiply displayed coordinates by 1/scale."
 if IS_WINDOWS:
-    _SNAP_DESC = "UI Automation snapshot of a window (default: foreground). Returns elements with ids, types, names and rectangles."
+    _SNAP_DESC = ("UI Automation snapshot of a window (default: foreground). Returns elements with ids, types, names and rectangles. "
+                  "To find something, pass query (words that must all occur in name/automation id/value) and/or role (control type, "
+                  "e.g. Button or Button,MenuItem): only the matches come back (limit, default 20), with ids that click accepts. "
+                  "To poll a window cheaply, pass skip_if_unchanged=true: an answer identical to your last one becomes {unchanged:true, hash}.")
     _KEY_DESC = "Send a key chord, e.g. 'enter', 'esc', 'ctrl+v', 'alt+tab', 'f5'."
     _LAUNCH_DESC = "Launch a program or open a URI (e.g. steam://rungameid/541210) on the PC."
 else:
@@ -294,7 +303,14 @@ TOOLS = [
     {
         "name": "snapshot",
         "description": _SNAP_DESC,
-        "inputSchema": {"type": "object", "properties": {"window": {"type": "string"}}},
+        "inputSchema": {"type": "object", "properties": {
+            "window": {"type": "string"},
+            "query": {"type": "string", "description": "only elements whose name/automationId/value contain every word (case-insensitive)"},
+            "role": {"type": "string", "description": "only these control types, comma-separated, e.g. Button,MenuItem"},
+            "limit": {"type": "integer", "description": "most matches returned with query/role, 1..300, default 20"},
+            "skip_if_unchanged": {"type": "boolean", "description": "answer {unchanged:true, hash} when identical to your last snapshot of this window with the same arguments"},
+            "if_hash": {"type": "string", "description": "hash from an earlier answer; unchanged if the new answer has the same hash"},
+        }},
         "handler": tool_snapshot,
     },
     {

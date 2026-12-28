@@ -404,7 +404,7 @@ internal static class Server
                     }
                 }
                 sw.Stop();
-                if (data is JsonObject dobj && !(action == "snapshot" && req.ContainsKey("deltaSession")))
+                if (data is JsonObject dobj && !(action == "snapshot" && (req.ContainsKey("deltaSession") || dobj.ContainsKey("unchanged"))))
                 {
                     if (!dobj.ContainsKey("elapsedMs")) dobj["elapsedMs"] = sw.ElapsedMilliseconds;
                     // Observation digest: every response says what is in front now,
@@ -999,9 +999,35 @@ internal static class Server
                     region = regArr.Select(v => v!.GetValue<int>()).ToArray();
                 }
                 bool wantDiff = OptBool(req, "diff", false);
+                // Speed-adopt item 3: narrowed search and skip-if-unchanged polling.
+                string? query = req["query"] is JsonValue qv && qv.TryGetValue<string>(out var qs) ? qs : null;
+                string? role = req["role"] is JsonValue rv && rv.TryGetValue<string>(out var rs) ? rs : null;
+                int? limit = null;
+                if (req.ContainsKey("limit"))
+                {
+                    if (req["limit"] is not JsonValue lv || !lv.TryGetValue<int>(out int li))
+                        throw new AgentError("BAD_ARGUMENT", "limit must be an integer");
+                    limit = li;
+                }
+                if ((req.ContainsKey("query") && query == null) || (req.ContainsKey("role") && role == null))
+                    throw new AgentError("BAD_ARGUMENT", "query and role must be strings");
+                SnapshotQuery.Spec? querySpec;
+                try { querySpec = SnapshotQuery.Parse(query, role, limit); }
+                catch (ArgumentException ex) { throw new AgentError("BAD_ARGUMENT", ex.Message); }
+                bool skipUnchanged = OptBool(req, "skipIfUnchanged", false);
+                string? ifHash = null;
+                if (req.ContainsKey("ifHash"))
+                {
+                    if (req["ifHash"] is not JsonValue hv || !hv.TryGetValue<string>(out ifHash) ||
+                        ifHash.Length is < 1 or > 64)
+                        throw new AgentError("BAD_ARGUMENT", "ifHash must be the hash string of an earlier snapshot answer");
+                    skipUnchanged = true;
+                }
                 if (req.ContainsKey("deltaSession") || req.ContainsKey("resetDelta") ||
                     req.ContainsKey("since") || req.ContainsKey("waitChangeMs"))
                 {
+                    if (querySpec != null || skipUnchanged)
+                        throw new AgentError("BAD_ARGUMENT", "query/role/limit/skipIfUnchanged/ifHash are for plain snapshots; deltaSession already answers only changes");
                     if (req["deltaSession"] is not JsonValue key || !key.TryGetValue<string>(out var session) ||
                         string.IsNullOrWhiteSpace(session) || session.Length > 128 || wantDiff ||
                         depth < 0 || max < 1 || (req.ContainsKey("region") && region == null) ||
@@ -1022,14 +1048,50 @@ internal static class Server
                     if (snapshotWait != null) snapshotWait.Window = hwnd;
                     return UiaOps.Delta(hwnd, depth, max, region, session, force, since, snapshotWait);
                 }
+                // A narrowed search scans more of the tree by default: the answer stays small anyway.
+                if (querySpec != null && !req.ContainsKey("max")) max = 1000;
                 var snap = UiaOps.Snapshot(hwnd, depth, max, region, wantDiff);
+                var elements = snap.Elements;
+                var changedEls = snap.Changed;
+                int matched = 0;
+                if (querySpec != null)
+                {
+                    var hits = elements.Where(e => SnapshotQuery.Matches(querySpec, e)).ToList();
+                    matched = hits.Count;
+                    elements = hits.Take(querySpec.Limit).Select(SnapshotQuery.Compact).ToList();
+                    changedEls = changedEls?.Where(e => SnapshotQuery.Matches(querySpec, e)).Select(SnapshotQuery.Compact).ToList();
+                }
+                string? hash = null;
+                if (skipUnchanged)
+                {
+                    string scopeKey = string.Join("|", hwnd.ToInt64(), depth, max, region == null ? "" : string.Join(",", region),
+                        query ?? "", role ?? "", querySpec?.Limit ?? 0, wantDiff ? 1 : 0);
+                    var all = elements.Concat(changedEls ?? []).Concat(snap.Removed ?? [])
+                        .Select(d => (IReadOnlyDictionary<string, object>)d);
+                    hash = SnapshotQuery.Hash(all, (snap.Truncated ? "T" : "") + "|" + matched);
+                    if (UiaOps.Unchanged.Check(scopeKey, hash, ifHash))
+                        return new JsonObject { ["unchanged"] = true, ["hash"] = hash, ["hwnd"] = hwnd.ToInt64() };
+                }
+                JsonNode window = querySpec == null
+                    ? JsonNode.Parse(JsonSerializer.Serialize(snap.Window))!
+                    : new JsonObject
+                    {
+                        ["hwnd"] = hwnd.ToInt64(), ["name"] = snap.Window["name"]?.ToString() ?? "",
+                        ["keptElements"] = snap.Window["keptElements"] is int k ? k : 0, ["truncated"] = snap.Truncated,
+                    };
                 var data = new JsonObject
                 {
-                    ["window"] = JsonNode.Parse(JsonSerializer.Serialize(snap.Window)),
-                    ["elements"] = ToJsonArr(snap.Elements),
+                    ["window"] = window,
+                    ["elements"] = ToJsonArr(elements),
                 };
-                if (snap.Changed != null) data["changed"] = ToJsonArr(snap.Changed);
+                if (querySpec != null)
+                {
+                    data["matched"] = matched;
+                    if (matched > elements.Count) data["more"] = matched - elements.Count;
+                }
+                if (changedEls != null) data["changed"] = ToJsonArr(changedEls);
                 if (snap.Removed != null) data["removed"] = ToJsonArr(snap.Removed);
+                if (hash != null) data["hash"] = hash;
                 return data;
             }
             case "links":

@@ -266,7 +266,16 @@ internal static class Program
                 if (p.Flag("window") is string w) req["window"] = w;
                 else if (true) { try { req["window"] = p.Pos(0); } catch { /* foreground default */ } }
                 req["depth"] = p.FlagInt("depth", p.Switch("full") ? 14 : 10);
-                req["max"] = p.FlagInt("max", p.Switch("full") ? 1000 : 300);
+                // --query/--role: a narrowed search (server default scan max 1000 unless --max is given).
+                if (p.Flag("query") is string q) req["query"] = q;
+                if (p.Flag("role") is string role) req["role"] = role;
+                if (p.Flag("limit") is string lim) req["limit"] = int.Parse(lim);
+                if (p.Flag("skip-unchanged") != null)
+                    throw new AgentError("BAD_ARGUMENT", "--skip-unchanged takes no value; put the window first: snapshot <window> --skip-unchanged");
+                if (p.Switch("skip-unchanged")) req["skipIfUnchanged"] = true;
+                if (p.Flag("if-hash") is string ifHash) req["ifHash"] = ifHash;
+                if (p.Flag("max") != null || p.Switch("full") || !(req.ContainsKey("query") || req.ContainsKey("role")))
+                    req["max"] = p.FlagInt("max", p.Switch("full") ? 1000 : 300);
                 req["diff"] = p.Switch("diff");
                 string? delta = p.Flag("delta"), baseline = p.Flag("baseline");
                 if (p.Switch("delta") || p.Switch("baseline") || (delta != null && baseline != null))

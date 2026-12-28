@@ -172,6 +172,11 @@ feature you do not know about is never the reason a task went slowly. Two meta-r
   a `--delta SESSION` returns only what changed since `--since REV` (a real app tree went from
   16,731 to 1,047 bytes, about 94% less), and `--wait-change MS` waits for the next change instead
   of polling. `--baseline SESSION` resets. Prefer element ids over coordinates whenever they exist.
+  **To find one control, do not read the whole tree: `snapshot <window> --query "save as"`
+  (and/or `--role Button`) returns only the matching elements with clickable ids** (Chrome:
+  12,291 → 1,016 bytes). **To poll a window that is probably static, add `--skip-unchanged`**:
+  an unchanged screen answers `{unchanged:true, hash}` (~80 bytes) and the ids you already
+  hold stay valid; with several pollers pass `--if-hash` instead.
 - `links [window] [--max n] [--contains text]`: every hyperlink in the window with its URL and an
   element id (`l1`, `l2`, ...), in one call. The server walks as deep as the links sit (page links
   live at depth 12-14, below snapshot's default depth of 10), so there is nothing to tune. This is
@@ -532,7 +537,7 @@ Generated from the code (`desktop-agent capabilities --code <CODE>` gives one en
 | `REF_TARGET_GONE` | `open-ref`: no element in the window still points at the ref's URL (the list changed); nothing was clicked. | re-run links --refs and pick the target again | dev |
 | `REF_AMBIGUOUS` | `open-ref`: several elements match the ref's URL and text; refusing to guess, nothing was clicked. | re-run links and click the element id directly | dev |
 | `DUPLICATE_OPERATION` | An action with this operationId already has a journal entry showing it may have taken effect (ok / pass / fail / unknown); it was NOT executed again. | journal --operation <id> shows the recorded result; use a new operationId only for a genuinely new operation | dev |
-| `TXN_PRECONDITION_FAILED` | `transaction`: a precondition definitively does not hold; the operation was NOT executed. `detail.preconditions` says which check failed and why. | fix the state (or the checks), then resend with the SAME operationId — nothing ran, so the retry cannot duplicate | dev |
+| `TXN_PRECONDITION_FAILED` | `transaction`: a precondition definitively does not hold; the operation was NOT executed. `detail.preconditions` says which check failed and why. | fix the state (or the checks), then resend with the SAME operationId ? nothing ran, so the retry cannot duplicate | dev |
 | `TXN_PRECONDITION_UNKNOWN` | `transaction`: a precondition could not be observed well enough to judge (incomplete scan, loading, missing source); the operation was NOT executed. | observe the target read-only (snapshot / verify), restore observability, then resend with the SAME operationId | dev |
 | `DETECTOR_NOT_FOUND` | No detector with that id. | detector list | 1.6 |
 | `DETECTOR_UNCALIBRATED` | The detector has no threshold yet (not calibrated, or calibration failed). | detector status <id> (says which samples are missing), then detector calibrate <id> | 1.6 |

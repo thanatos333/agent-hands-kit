@@ -209,7 +209,9 @@ internal sealed class Tools
                 Props(("since", "integer", "nonnegative cursor"), ("limit", "integer", "1..100, default 20"), ("wait_ms", "integer", "0..30000"))),
             Tool("observe", "Look at the screen as text: the front window, other windows (W1, W2 ...), and numbered items [1], [2] ... (buttons, fields, text) that click/type_text accept. Call it first and whenever you are unsure what is on screen.",
                 Props(("window", "string", "optional: W-number or part of a title to observe another window (does not focus it)"),
-                      ("ocr", "boolean", "optional: also read the window's text with OCR (automatic when the window has few controls)"))),
+                      ("ocr", "boolean", "optional: also read the window's text with OCR (automatic when the window has few controls)"),
+                      ("query", "string", "optional: list only items whose name/value contains every word of this (case-insensitive), e.g. \"save as\". Much shorter answer; numbers still work with click/type_text"),
+                      ("skip_if_unchanged", "boolean", "optional: if the observation is identical to your last one of the same window (and query), answer only 'unchanged' (a few tokens). The item numbers from that last observation stay valid"))),
             Tool("click", "Click a numbered item from the last observation. Returns the new observation.",
                 Props(("item", "integer", "the [number] of the item"), ("double", "boolean", "optional: double-click"), ("right", "boolean", "optional: right-click")), "item"),
             Tool("type_text", "Type text. With item: click that field first and replace its content. With enter=true, press Enter afterwards. Returns the new observation.",
@@ -261,7 +263,7 @@ internal sealed class Tools
             {
                 case "snapshot_delta":
                 case "watch_events": content.Add(Text(ReadChanges(name, args))); break;
-                case "observe": content.Add(Text(Observe(Str(args, "window"), Bool(args, "ocr")))); break;
+                case "observe": content.Add(Text(Observe(Str(args, "window"), Bool(args, "ocr"), Str(args, "query"), Bool(args, "skip_if_unchanged")))); break;
                 case "click": content.Add(Text(ClickTool(Int(args, "item") ?? throw new ToolError("item is required"), Bool(args, "double"), Bool(args, "right")))); break;
                 case "type_text": content.Add(Text(TypeTool(Str(args, "text") ?? throw new ToolError("text is required"), Int(args, "item"), args["clear"]?.GetValue<bool>(), Bool(args, "enter")))); break;
                 case "press_key": content.Add(Text(KeyTool(Str(args, "keys") ?? throw new ToolError("keys is required")))); break;
@@ -350,8 +352,24 @@ internal sealed class Tools
     private static readonly HashSet<string> SkipNames = new(StringComparer.OrdinalIgnoreCase)
         { "最小化", "最大化", "元に戻す", "Minimize", "Maximize", "Restore", "System", "システム メニュー バー", "System Menu Bar", "システム" };
 
-    private string Observe(string? window, bool forceOcr)
+    // skip_if_unchanged memory: last observation text hash per (window, query).
+    private readonly Dictionary<string, string> _lastObserve = new();
+
+    private static bool QueryHit(string[]? terms, params string[] fields)
     {
+        if (terms == null) return true;
+        string hay = string.Join("\u0001", fields);
+        return terms.All(t => hay.Contains(t, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private string Observe(string? window, bool forceOcr, string? query = null, bool skipIfUnchanged = false)
+    {
+        string[]? terms = null;
+        if (query != null)
+        {
+            terms = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (terms.Length == 0) throw new ToolError("query must contain a word");
+        }
         var look = _agent.Call(new JsonObject { ["action"] = "look", ["windows"] = 12, ["elements"] = 0 });
         var fg = look["fg"] as JsonObject ?? new JsonObject();
         long fgHwnd = fg["hwnd"]?.GetValue<long>() ?? 0;
@@ -379,7 +397,7 @@ internal sealed class Tools
                     w++;
                 }
             }
-            sb.Append("Other windows: " + string.Join(" | ", parts)).Append('\n');
+            if (terms == null) sb.Append("Other windows: " + string.Join(" | ", parts)).Append('\n');
         }
 
         long target = fgHwnd;
@@ -410,7 +428,7 @@ internal sealed class Tools
                     cands.Add(new Cand(e, t, name, aid, val, rect));
                 }
                 FoldLabels(cands);
-                foreach (var c in cands.Where(c => !c.Dropped))
+                foreach (var c in cands.Where(c => !c.Dropped && QueryHit(terms, c.Name, c.Label ?? "", c.Aid, c.Val)))
                 {
                     var e = c.E;
                     bool isInteractive = e["pat"] is JsonArray pa && pa.Count > 0 || c.T is "Edit" or "Button" or "CheckBox" or "ComboBox" or "ListItem" or "MenuItem" or "TabItem" or "Hyperlink" or "RadioButton";
@@ -443,7 +461,7 @@ internal sealed class Tools
                     lines.Add("Text read from the window (OCR), also clickable by number:");
                     foreach (var (x, y, txt, lang) in ocrLines)
                     {
-                        if (txt.Length < 2 || labels.Contains(txt)) continue;
+                        if (txt.Length < 2 || labels.Contains(txt) || !QueryHit(terms, txt)) continue;
                         lines.Add($"[{n}] text \"{Trunc(txt, 80)}\"");
                         _items[n] = new Item(n, "ocr", txt, "text", null, new[] { x, y, 0, 0 }, target, lang);
                         n++;
@@ -452,11 +470,18 @@ internal sealed class Tools
             }
             catch (AgentFailure ex) { lines.Add($"(OCR unavailable: {ex.Message})"); }
         }
-        sb.Append("Items:").Append('\n');
+        sb.Append(terms == null ? "Items:" : $"Items matching \"{query}\":").Append('\n');
         foreach (var l in lines) sb.Append(l).Append('\n');
-        if (lines.Count == 0) sb.Append("(no items found; try observe with ocr=true, or screenshot)").Append('\n');
+        if (lines.Count == 0) sb.Append(terms == null ? "(no items found; try observe with ocr=true, or screenshot)" : "(no items match; try other words or observe without query)").Append('\n');
         if (hidden > 0) sb.Append($"({hidden} more items not shown; scroll or observe a smaller window)").Append('\n');
-        return sb.ToString().TrimEnd();
+        string text = sb.ToString().TrimEnd();
+        string key = target + "|" + (query ?? "") + "|" + (forceOcr ? "o" : "");
+        string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16];
+        bool same = _lastObserve.TryGetValue(key, out var prev) && prev == hash;
+        _lastObserve[key] = hash;
+        if (_lastObserve.Count > 64) _lastObserve.Remove(_lastObserve.Keys.First());
+        if (skipIfUnchanged && same) return "unchanged (same as your last observe of this window; its item numbers still apply)";
+        return text;
     }
 
     private sealed class Cand(JsonObject e, string t, string name, string aid, string val, int[]? rect)
