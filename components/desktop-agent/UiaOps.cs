@@ -245,8 +245,16 @@ internal static class UiaOps
         return (root, rawCount, truncated);
     }
 
+    /// <summary>The stored mirror of a delta session (no UIA walk), or null.</summary>
+    internal static JsonObject? Mirror(IntPtr hwnd, int depth, int max, int[]? region, string session)
+    {
+        var scope = new SnapshotDelta.Scope(session, hwnd.ToInt64().ToString(), depth, max,
+            region == null ? "" : string.Join(",", region));
+        lock (Gate) return Deltas.Mirror(scope);
+    }
+
     internal static JsonObject Delta(IntPtr hwnd, int depth, int max, int[]? region, string session, bool reset,
-        long? since, SnapshotWait? wait)
+        long? since, SnapshotWait? wait, bool changeList = false)
     {
         var (root, _, truncated) = Collect(hwnd, depth, region, true);
         var items = new List<SnapshotDelta.Item>();
@@ -280,7 +288,7 @@ internal static class UiaOps
         lock (Gate)
         {
             var response = Deltas.Apply(scope, instance, items, truncated, reset, out var ids,
-                wait?.Base ?? since, wait != null);
+                wait?.Base ?? since, wait != null, changeList);
             if (wait != null)
             {
                 wait.Observe(response, wait.ElapsedMs);

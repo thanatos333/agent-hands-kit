@@ -204,7 +204,8 @@ internal sealed class Tools
             Tool("snapshot_delta", "Read UI changes as compact JSON. First call returns full data. Reuse session and revision. Invalidates numbered items, observe before acting.",
                 Props(("session", "string", "unique baseline name, 1..96 characters"), ("window", "string", "W-number or title, default foreground"),
                     ("since", "integer", "previous revision"), ("wait_ms", "integer", "wait for change 1..30000"),
-                    ("reset", "boolean", "force full baseline without since or wait_ms"), ("max", "integer", "1..1000 elements, default 300")), "session"),
+                    ("reset", "boolean", "force full baseline without since or wait_ms"), ("max", "integer", "1..1000 elements, default 300"),
+                    ("changes", "boolean", "answer deltas as one operation list: add (whole row, new:true), set (only changed fields; unset lists vanished ones), del. Smaller than full rows")), "session"),
             Tool("watch_events", "Read a bounded page of watch events. Pass next as since. With a positive wait and no cursor, wait for new events only.",
                 Props(("since", "integer", "nonnegative cursor"), ("limit", "integer", "1..100, default 20"), ("wait_ms", "integer", "0..30000"))),
             Tool("observe", "Look at the screen as text: the front window, other windows (W1, W2 ...), and numbered items [1], [2] ... (buttons, fields, text) that click/type_text accept. Call it first and whenever you are unsure what is on screen.",
@@ -313,6 +314,7 @@ internal sealed class Tools
             request["deltaSession"] = deltaPrefix + session;
             if (args["window"] != null) request["window"] = ResolveWindow(args["window"]!.GetValue<string>()).ToString();
             if (args["reset"] != null) request["resetDelta"] = args["reset"]!.GetValue<bool>();
+            if (args["changes"] is JsonValue cv && cv.TryGetValue<bool>(out bool changes) && changes) request["changes"] = true;
             Number("max", "max", 1, 1000);
             _items.Clear();
         }
@@ -322,7 +324,7 @@ internal sealed class Tools
             Number("limit", "limit", 1, 100);
         }
         var result = _agent.Call(request);
-        if (ui ? (int?)result["v"] != 1 || result["revision"] == null : result["dropped"] == null)
+        if (ui ? (int?)result["v"] != (request.ContainsKey("changes") ? 2 : 1) || result["revision"] == null : result["dropped"] == null)
             throw new ToolError("desktop-agent does not support this protocol");
         return result.ToJsonString(new System.Text.Json.JsonSerializerOptions
             { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
@@ -354,6 +356,8 @@ internal sealed class Tools
 
     // skip_if_unchanged memory: last observation text hash per (window, query).
     private readonly Dictionary<string, string> _lastObserve = new();
+    // [NEW] marker memory: the items (type + label) each window showed last time.
+    private readonly Dictionary<long, HashSet<string>> _seenItems = new();
 
     private static bool QueryHit(string[]? terms, params string[] fields)
     {
@@ -405,6 +409,8 @@ internal sealed class Tools
         if (target != fgHwnd) sb.Append($"(Items below are from window {window}, which is NOT in front: focus_window first to act on it.)").Append('\n');
 
         _items.Clear();
+        _seenItems.TryGetValue(target, out var prevSeen);
+        var nowSeen = new HashSet<string>(StringComparer.Ordinal);
         int n = 1, interactive = 0, hidden = 0;
         var labels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var lines = new List<string>();
@@ -428,6 +434,8 @@ internal sealed class Tools
                     cands.Add(new Cand(e, t, name, aid, val, rect));
                 }
                 FoldLabels(cands);
+                foreach (var c in cands.Where(c => !c.Dropped))
+                    nowSeen.Add(c.T + "|" + (c.Name.Length > 0 ? c.Name : c.Label ?? $"({c.Aid})"));
                 foreach (var c in cands.Where(c => !c.Dropped && QueryHit(terms, c.Name, c.Label ?? "", c.Aid, c.Val)))
                 {
                     var e = c.E;
@@ -441,6 +449,7 @@ internal sealed class Tools
                     if (e["sel"] != null) sbl.Append(" (selected)");
                     if (e["foc"] != null) sbl.Append(" (focused)");
                     if (e["en"] != null) sbl.Append(" (disabled)");
+                    if (prevSeen != null && !prevSeen.Contains(c.T + "|" + label)) sbl.Append(" [NEW]");
                     lines.Add(sbl.ToString());
                     _items[n] = new Item(n, "uia", label, c.T, e["id"]?.GetValue<string>(), c.Rect, target);
                     labels.Add(label);
@@ -461,8 +470,10 @@ internal sealed class Tools
                     lines.Add("Text read from the window (OCR), also clickable by number:");
                     foreach (var (x, y, txt, lang) in ocrLines)
                     {
-                        if (txt.Length < 2 || labels.Contains(txt) || !QueryHit(terms, txt)) continue;
-                        lines.Add($"[{n}] text \"{Trunc(txt, 80)}\"");
+                        if (txt.Length < 2 || labels.Contains(txt)) continue;
+                        nowSeen.Add("ocr|" + txt);
+                        if (!QueryHit(terms, txt)) continue;
+                        lines.Add($"[{n}] text \"{Trunc(txt, 80)}\"" + (prevSeen != null && !prevSeen.Contains("ocr|" + txt) ? " [NEW]" : ""));
                         _items[n] = new Item(n, "ocr", txt, "text", null, new[] { x, y, 0, 0 }, target, lang);
                         n++;
                     }
@@ -471,9 +482,12 @@ internal sealed class Tools
             catch (AgentFailure ex) { lines.Add($"(OCR unavailable: {ex.Message})"); }
         }
         sb.Append(terms == null ? "Items:" : $"Items matching \"{query}\":").Append('\n');
+        if (prevSeen != null && lines.Any(l => l.EndsWith(" [NEW]"))) sb.Append("([NEW] = not in your last observe of this window)").Append('\n');
         foreach (var l in lines) sb.Append(l).Append('\n');
         if (lines.Count == 0) sb.Append(terms == null ? "(no items found; try observe with ocr=true, or screenshot)" : "(no items match; try other words or observe without query)").Append('\n');
         if (hidden > 0) sb.Append($"({hidden} more items not shown; scroll or observe a smaller window)").Append('\n');
+        if (nowSeen.Count > 0 || prevSeen == null) _seenItems[target] = nowSeen;
+        if (_seenItems.Count > 64) _seenItems.Remove(_seenItems.Keys.First());
         string text = sb.ToString().TrimEnd();
         string key = target + "|" + (query ?? "") + "|" + (forceOcr ? "o" : "");
         string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16];

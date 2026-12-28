@@ -14,8 +14,11 @@ internal static class Program
         if ((string?)req["action"] != "snapshot") return null;
         if (!req.ContainsKey("deltaSession") && !req.ContainsKey("since") && !req.ContainsKey("waitChangeMs")) return null;
         var data = response?["data"] as JsonObject;
-        if (data?["v"] is JsonValue v && v.TryGetValue<int>(out int version) && version == 1 && data["revision"] != null) return null;
-        return "the server ignored the delta snapshot options (it answered without v:1 and revision)";
+        int want = req["changes"] is JsonValue c && c.TryGetValue<bool>(out bool cl) && cl ? 2 : 1;
+        if (data?["v"] is JsonValue v && v.TryGetValue<int>(out int version) && data["revision"] != null &&
+            (version == want || (version == 2 && req["mirror"] is JsonValue)))
+            return null;
+        return $"the server ignored the delta snapshot options (it answered without v:{want} and revision)";
     }
     /// <summary>Product version (from the csproj &lt;Version&gt;), reported by `version` and `status`.</summary>
     public static readonly string Version =
@@ -288,6 +291,10 @@ internal static class Program
                 if (p.Switch("since") || p.Switch("wait-change") ||
                     (delta == null && (p.Flag("since") != null || p.Flag("wait-change") != null)))
                     throw new AgentError("BAD_ARGUMENT", "use --delta SESSION [--since REVISION] [--wait-change MS]");
+                if (p.Switch("changes")) req["changes"] = true;
+                if (p.Switch("mirror")) req["mirror"] = true;
+                if ((req.ContainsKey("changes") || req.ContainsKey("mirror")) && delta == null && baseline == null)
+                    throw new AgentError("BAD_ARGUMENT", "--changes / --mirror need --delta SESSION");
                 if (p.Flag("since") is string revision) req["since"] = long.Parse(revision);
                 if (p.Flag("wait-change") is string waitMs) req["waitChangeMs"] = int.Parse(waitMs);
                 if (p.Flag("region") is string rg)

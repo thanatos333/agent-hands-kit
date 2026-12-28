@@ -467,6 +467,8 @@ internal static class Server
         var features = new JsonArray();
         features.Add(GoalRuns.FeatureId);
         features.Add(WaitCore.FeatureId);
+        features.Add(SnapshotQuery.FeatureId);
+        features.Add(SnapshotQuery.ChangesFeatureId);
         return features;
     }
 
@@ -1023,6 +1025,8 @@ internal static class Server
                         throw new AgentError("BAD_ARGUMENT", "ifHash must be the hash string of an earlier snapshot answer");
                     skipUnchanged = true;
                 }
+                if ((req.ContainsKey("changes") || req.ContainsKey("mirror")) && !req.ContainsKey("deltaSession"))
+                    throw new AgentError("BAD_ARGUMENT", "changes and mirror need deltaSession");
                 if (req.ContainsKey("deltaSession") || req.ContainsKey("resetDelta") ||
                     req.ContainsKey("since") || req.ContainsKey("waitChangeMs"))
                 {
@@ -1046,7 +1050,17 @@ internal static class Server
                     if (force && (since.HasValue || snapshotWait != null))
                         throw new AgentError("BAD_ARGUMENT", "resetDelta cannot be combined with since or waitChangeMs");
                     if (snapshotWait != null) snapshotWait.Window = hwnd;
-                    return UiaOps.Delta(hwnd, depth, max, region, session, force, since, snapshotWait);
+                    // Speed-adopt item 2: changes=true answers deltas as an operation list
+                    // (protocol v2); mirror=true returns the stored mirror without a UIA walk.
+                    bool changeList = OptBool(req, "changes", false), mirror = OptBool(req, "mirror", false);
+                    if (mirror)
+                    {
+                        if (force || since.HasValue || snapshotWait != null)
+                            throw new AgentError("BAD_ARGUMENT", "mirror cannot be combined with resetDelta, since or waitChangeMs");
+                        return UiaOps.Mirror(hwnd, depth, max, region, session)
+                            ?? throw new AgentError("BAD_ARGUMENT", "no mirror for this deltaSession/window/depth/max/region yet: take a delta snapshot first");
+                    }
+                    return UiaOps.Delta(hwnd, depth, max, region, session, force, since, snapshotWait, changeList);
                 }
                 // A narrowed search scans more of the tree by default: the answer stays small anyway.
                 if (querySpec != null && !req.ContainsKey("max")) max = 1000;

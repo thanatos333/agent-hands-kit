@@ -94,7 +94,7 @@ task needs. The tables below are generated from the same data (`check-docs.ps1` 
 | `windows [--process name] [--title text]` | list windows with hwnd, process, window rect and client rect |  | 1.0 |
 | `look [--window w] [--rect x,y,w,h] [--ocr [--lang ja]]` | text-first observation of what is on screen, before any screenshot |  | 1.5 |
 | `screenshot [--window w \| --client w \| --rect x,y,w,h] [--out p] [--format png\|jpg] [--scale s] [--changed] [--inline [--save]] [--image-out p]` | look at pixels; --changed returns only what changed; --inline returns the image as Base64 (1.7.1) |  | 1.0 |
-| `snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff] [--query "words"] [--role Type[,Type]] [--limit n] [--skip-unchanged] [--if-hash H] [--delta SESSION [--since REV] [--wait-change MS]] [--baseline SESSION]` | UIA controls with clickable IDs. To FIND something use --query (every word must occur in name/automationId/value, case-insensitive) and/or --role: only the matches come back (default 20, --limit up to 300), flat, ids still clickable -- far smaller than the whole tree. To POLL a window use --skip-unchanged: an answer identical to the last one for the same window and arguments becomes {unchanged:true, hash} (--if-hash H compares with your own earlier hash instead). Use --delta for session changes or --baseline to reset. |  | 1.0 |
+| `snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff] [--query "words"] [--role Type[,Type]] [--limit n] [--skip-unchanged] [--if-hash H] [--delta SESSION [--since REV] [--wait-change MS] [--changes] [--mirror]] [--baseline SESSION]` | UIA controls with clickable IDs. To FIND something use --query (every word must occur in name/automationId/value, case-insensitive) and/or --role: only the matches come back (default 20, --limit up to 300), flat, ids still clickable -- far smaller than the whole tree. To POLL a window use --skip-unchanged: an answer identical to the last one for the same window and arguments becomes {unchanged:true, hash} (--if-hash H compares with your own earlier hash instead). Use --delta for session changes or --baseline to reset; add --changes for the compact operation list (v2: add with new:true / set with only the changed fields / del), --mirror to read the server's copy of the session tree without walking UIA. |  | 1.0 |
 | `links [window] [--max n] [--contains text] [--refs [--ttl ms]]` | list the window's hyperlinks with their URLs and element ids (l1, l2, ...) in ONE call; the server walks as deep as the links sit, so no --depth is needed. To open an item in a web page or any dense list of links: run links, then click <id> ? the click runs the element itself (Invoke), no screenshot coordinates, so shifting rows cannot make it miss. Prefer this over coordinate clicks whenever the target is a link; verify the landing with snapshot (the new page's Document name and the item's own id must both match). |  | dev |
 | `verify --file checks.json [--window w] [--detail L0\|L1\|L2\|L3] [--timeout ms]` | verify a landing or a form state server-side in ONE call instead of reading a snapshot: checks (1-16, each with id+kind) cover element-value, element-state, document-name, document-url, link-target, related-elements (author+body inside the SAME container), count, appeared-since (baseline = an earlier verify evidenceId), persisted (optional reload element to Invoke first), file-result and no-error. Verdicts are three-valued (pass/fail/unknown): absence-based verdicts are only definite on a complete scan with no loading indicator, otherwise unknown -- never treat unknown as success. L0 returns only verdict+per-check verdicts+evidenceId; a non-pass verdict auto-includes L1 details, --detail L2/L3 adds matched-element context/tree. --timeout re-evaluates every 250 ms until all checks pass. A check may carry "ref" instead of its expected value (document-url/link-target take a link ref; element-value/related-elements/file-result take a value ref) so the expected URL, id or body never has to be re-typed. Optional "ctx" {proc, step, trial, env, terminal} labels the call in the journal so recovery can be analysed per procedure step. |  | dev |
 | `open-ref <ref>` | open a link stored earlier by links --refs: the server re-resolves the element by its stored URL inside the same window and Invokes it ? by identity, never by position, so list re-renders and row shifts cannot redirect it. Refs survive later links/snapshot calls (element ids do not). A target that vanished, a window that closed or a match that became ambiguous fails with a REF_* error and clicks nothing. | lease | dev |
@@ -1133,6 +1133,32 @@ idea behind Orbiter's `ui_map(query)` / `skip_if_unchanged`, MIT):
   The tree is still walked each time (the saving is in what is returned, not in the walk).
 - Neither option combines with `--delta`/`--baseline` (session deltas already return only
   changes); that is refused with `BAD_ARGUMENT`. Put the window before `--skip-unchanged`.
+
+### Change lists and the server mirror (Windows, protocol v2)
+
+The agent keeps, per delta session, a mirror of the tree it last answered with
+(ids, parent ids and all fields). Two options use it (clean-room design; no code
+or text from any AGPL project was consulted):
+
+- `--changes` (`"changes":true`, with `--delta SESSION`): a delta is answered as one
+  ordered operation list instead of full replacement rows, `{"v":2,"mode":"delta",
+  "base":…,"revision":…,"changes":[…],"kept":N}`:
+  - `{"op":"add","id":"d9","p":"d1",…fields…,"new":true}` — an element you have not
+    seen; `new:true` is the **[NEW] marker**.
+  - `{"op":"set","id":"d4","set":{"foc":1},"unset":["sel"],"p":"d2"}` — only the fields
+    that differ; `unset` lists fields the element no longer has; `p` appears only when
+    the parent id changed; `valChanged:true` when only the value beyond the 120-character
+    preview changed.
+  - `{"op":"del","id":"d7"}`.
+  Apply them in order to your copy. `kept` counts unchanged elements. The first answer
+  (and any baseline/reset) is `mode:"full"` with `elements`, as in v1. The matching is
+  the same pass as v1, so v1 and v2 never disagree about which element is which.
+  Measured: a focus change on one row sends one field instead of the whole row.
+- `--mirror` (`"mirror":true`, with `--delta SESSION`): returns the stored mirror
+  (`mode:"mirror"`, `elements`, `revision`) **without walking UIA** (3-4 ms instead of a
+  350-650 ms Chrome walk). Use it when you lost your copy; it is as fresh as the last
+  delta scan, so continue with `--since <revision>`.
+- `status` lists `snapshot.changes.v2` (and `snapshot.query.v1`) in `features`.
 
 ### Session snapshots (Windows, protocol v1)
 

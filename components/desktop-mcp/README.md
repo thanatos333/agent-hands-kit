@@ -18,7 +18,8 @@ Status: experimental (0.1). See "Benchmark" for what was measured; results apply
 
 | Tool | What it does |
 |---|---|
-| `observe [window] [ocr] [query] [skip_if_unchanged]` | The screen as text with numbered items. `query` lists only items whose name/value contains every word (the other-windows line is left out); `skip_if_unchanged` answers just `unchanged` when the observation equals your last one of that window, and the last item numbers stay valid. |
+| `observe [window] [ocr] [query] [skip_if_unchanged]` | The screen as text with numbered items. `query` lists only items whose name/value contains every word (the other-windows line is left out); `skip_if_unchanged` answers just `unchanged` when the observation equals your last one of that window, and the last item numbers stay valid. Items that were not in your last observe of the same window are marked `[NEW]`. |
+| `snapshot_delta session [window] [since] [wait_ms] [reset] [max] [changes]` | UI changes as compact JSON against a baseline the server keeps. `changes=true` answers as one operation list (add with `new:true`, set with only the changed fields, del) instead of full rows. |
 | `click item [double] [right]` | Click item `[n]` (UI Automation element, or the OCR text found again on screen). |
 | `type_text text [item] [clear] [enter]` | Type, optionally into item `[n]` (its content replaced) and press Enter. |
 | `press_key keys` | A key or chord (`enter`, `ctrl+s`, `alt+tab` …). |

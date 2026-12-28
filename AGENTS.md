@@ -177,6 +177,9 @@ feature you do not know about is never the reason a task went slowly. Two meta-r
   12,291 → 1,016 bytes). **To poll a window that is probably static, add `--skip-unchanged`**:
   an unchanged screen answers `{unchanged:true, hash}` (~80 bytes) and the ids you already
   hold stay valid; with several pollers pass `--if-hash` instead.
+  **With `--delta`, add `--changes`** to get one operation list (add with `new:true` =
+  [NEW], set with only the changed fields, del) instead of full rows; `--mirror` reads
+  the server's copy of the session tree back without a UIA walk if you lost yours.
 - `links [window] [--max n] [--contains text]`: every hyperlink in the window with its URL and an
   element id (`l1`, `l2`, ...), in one call. The server walks as deep as the links sit (page links
   live at depth 12-14, below snapshot's default depth of 10), so there is nothing to tune. This is

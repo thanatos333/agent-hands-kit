@@ -17,6 +17,11 @@ internal static class SnapshotQuery
     /// empty means any type. Limit: most matches returned.</summary>
     internal sealed record Spec(string[] Terms, string[] Roles, int Limit);
 
+    /// <summary>status features: query/role/limit + skipIfUnchanged/ifHash (item 3),
+    /// and the delta change list v2 + mirror (item 2).</summary>
+    internal const string FeatureId = "snapshot.query.v1";
+    internal const string ChangesFeatureId = "snapshot.changes.v2";
+
     internal const int DefaultLimit = 20;
     internal const int MaxLimit = 300;
 

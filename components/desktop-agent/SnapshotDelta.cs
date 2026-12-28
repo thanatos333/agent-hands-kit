@@ -35,8 +35,14 @@ internal sealed class SnapshotDelta
     }
 
     // IDs are opaque and never recycled across sessions or resets.
+    // changeList (speed-adopt item 2, protocol v2): the same matching, answered as
+    // one ordered list of operations against the client's mirror instead of
+    // full replacement rows: add (whole row, marked new), set (only the fields
+    // that differ, unset for fields that vanished, p when the parent id moved)
+    // and del. Built in the same pass as v1, so the two can never disagree.
     internal JsonObject Apply(Scope scope, string instance, IReadOnlyList<Item> items,
-        bool truncated, bool reset, out string[] ids, long? since = null, bool waiting = false)
+        bool truncated, bool reset, out string[] ids, long? since = null, bool waiting = false,
+        bool changeList = false)
     {
         _history.TryGetValue(scope, out var prior);
         if (prior == null || prior.Instance != instance || prior.Truncated != truncated || reset ||
@@ -61,7 +67,9 @@ internal sealed class SnapshotDelta
         // A missing row may simply have moved beyond the scan limit. A
         // complete replacement is safer than claiming the control vanished.
         if (truncated && prior != null && used.Contains(false))
-            return Apply(scope, instance, items, truncated, true, out ids);
+            return Apply(scope, instance, items, truncated, true, out ids, changeList: changeList);
+        var ops = new JsonArray();
+        int kept = 0;
 
         for (int i = 0; i < items.Count; i++)
         {
@@ -75,6 +83,7 @@ internal sealed class SnapshotDelta
                 // visible parent ID and all returned attributes are unchanged.
                 rows[i] = item.Parent == old.Item.Parent && item.Runtime == old.Item.Runtime
                     ? old : new(id, item);
+                kept++;
                 continue;
             }
             rows[i] = new(id, item);
@@ -82,9 +91,24 @@ internal sealed class SnapshotDelta
             row["id"] = id;
             if (item.Parent >= 0) row["p"] = ids[item.Parent];
             (old == null ? added : changed).Add(row);
+            if (!changeList || prior == null) continue;
+            if (old == null)
+            {
+                var add = new JsonObject { ["op"] = "add", ["id"] = id };
+                if (item.Parent >= 0) add["p"] = ids[item.Parent];
+                foreach (var (k, v) in item.Fields) add[k] = v?.DeepClone();
+                add["new"] = true;
+                ops.Add(add);
+            }
+            else ops.Add(FieldChange(id, old.Item, item, item.Parent >= 0 ? ids[item.Parent] : null,
+                old.Item.Parent >= 0 ? previous[old.Item.Parent].Id : null));
         }
         for (int i = 0; i < previous.Length; i++)
-            if (!used[i]) removed.Add(previous[i].Id);
+            if (!used[i])
+            {
+                removed.Add(previous[i].Id);
+                if (changeList) ops.Add(new JsonObject { ["op"] = "del", ["id"] = previous[i].Id });
+            }
 
         // Empty intermediate polls must not consume a revision the client
         // never saw. A final timeout is also safe to retry from the same base.
@@ -92,13 +116,19 @@ internal sealed class SnapshotDelta
         long revision = idle ? prior!.Revision : ++_clock;
         var result = new JsonObject
         {
-            ["v"] = 1, ["mode"] = prior == null ? "full" : "delta",
+            ["v"] = changeList ? 2 : 1, ["mode"] = prior == null ? "full" : "delta",
             ["window"] = scope.Window, ["revision"] = revision
         };
         if (truncated) result["truncated"] = true;
         if (prior == null)
         {
             result["elements"] = added;
+        }
+        else if (changeList)
+        {
+            result["base"] = prior.Revision;
+            result["changes"] = ops;
+            result["kept"] = kept;
         }
         else
         {
@@ -111,6 +141,47 @@ internal sealed class SnapshotDelta
         _history[scope] = new(instance, revision, truncated, rows);
         if (_history.Count > 16) _history.Remove(_history.MinBy(pair => pair.Value.Revision).Key);
         return result;
+    }
+
+    /// <summary>One "set" operation: only fields whose value differs, "unset" for
+    /// fields the element no longer carries, "p" when the parent id changed,
+    /// valChanged when only the hidden long value (beyond the preview) differs.</summary>
+    private static JsonObject FieldChange(string id, Item old, Item now, string? parentNow, string? parentOld)
+    {
+        var op = new JsonObject { ["op"] = "set", ["id"] = id };
+        if (parentNow != parentOld) op["p"] = parentNow;
+        var set = new JsonObject();
+        foreach (var (k, v) in now.Fields)
+            if (!old.Fields.TryGetPropertyValue(k, out var before) || !JsonNode.DeepEquals(v, before))
+                set[k] = v?.DeepClone();
+        var unset = new JsonArray();
+        foreach (var (k, _) in old.Fields)
+            if (!now.Fields.ContainsKey(k)) unset.Add(k);
+        if (set.Count > 0) op["set"] = set;
+        if (unset.Count > 0) op["unset"] = unset;
+        if (now.LongValue != old.LongValue) op["valChanged"] = true;
+        return op;
+    }
+
+    /// <summary>The server's mirror for a scope, as the client should now hold
+    /// it: every row with its id and parent id, at the mirror's revision. No UIA
+    /// walk: a client that lost its copy re-syncs for free (it may be as old as
+    /// the last scan; pass since=revision on the next call to continue).</summary>
+    internal JsonObject? Mirror(Scope scope)
+    {
+        if (!_history.TryGetValue(scope, out var b)) return null;
+        var elements = new JsonArray();
+        foreach (var r in b.Rows)
+        {
+            var row = r.Item.Fields.DeepClone().AsObject();
+            row["id"] = r.Id;
+            if (r.Item.Parent >= 0) row["p"] = b.Rows[r.Item.Parent].Id;
+            elements.Add(row);
+        }
+        var res = new JsonObject { ["v"] = 2, ["mode"] = "mirror", ["window"] = scope.Window,
+            ["revision"] = b.Revision, ["elements"] = elements };
+        if (b.Truncated) res["truncated"] = true;
+        return res;
     }
 
     // Work within matched parents. Reserve strong matches before attempting
