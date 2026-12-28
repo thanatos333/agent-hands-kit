@@ -18,6 +18,7 @@ behaviour on Windows is the same as before. Optional settings:
                      ~/tools/desktop-agent/token.txt elsewhere)
   AHK_LAUNCH         "local" (start the program here; default on Windows) or
                      "server" (the agent's launch action; default elsewhere, e.g. macOS)
+  AHK_ADAPTIVE       "1" or "observe" enables the Windows extension (see ADAPTIVE.md)
   AHK_SCREEN_SIZE    e.g. "2560x1440", only used in the screenshot note
                      (default 2560x1440 on Windows; elsewhere the size the agent reports)
 """
@@ -95,6 +96,16 @@ def api(body, timeout=120):
         return json.loads(resp.read().decode("utf-8"))
 
 
+ADAPTIVE = None
+if _env("AHK_ADAPTIVE") in ("1", "observe"):
+    if __package__:
+        from .ahk_adaptive import Adaptive, log_path
+    else:
+        from ahk_adaptive import Adaptive, log_path
+
+    ADAPTIVE = Adaptive(api, log_path(), "on" if _env("AHK_ADAPTIVE") == "1" else "observe")
+
+
 def text_result(text, is_error=False):
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
@@ -126,6 +137,8 @@ def tool_screenshot(args):
         "quality": 70,
         "inline": True,
     }
+    if ADAPTIVE:
+        return ADAPTIVE.visual(body, force=args.get("full", False))
     try:
         res = api(body, timeout=60)
     except Exception as e:  # noqa: BLE001
@@ -172,6 +185,8 @@ def tool_focus(args):
 
 def step_call(steps, with_shot=True):
     body = {"action": "step", "steps": steps, "inline": True, "scale": 0.5}
+    if ADAPTIVE and with_shot:
+        return ADAPTIVE.visual(body)
     try:
         res = api(body, timeout=120)
     except Exception as e:  # noqa: BLE001
@@ -393,6 +408,26 @@ TOOLS = [
     },
 ]
 
+if ADAPTIVE:
+    for tool in TOOLS:
+        if tool["name"] == "screenshot":
+            tool["inputSchema"]["properties"]["full"] = {"type": "boolean"}
+            tool["description"] = ("JPEG or unchanged. full=true resets the view at requested scale. "
+                                   "For ALL images use screen = origin + displayed pixel * pixelScale per axis.")
+    TOOLS.append({
+        "name": "adaptive",
+        "description": ("Guarded Windows navigation only. run learns 1-8 key/chord, click/x/y or scroll/x/y/delta "
+                        "steps with precond and expect (window, uiaText or pixel). Guard pointer with pixel at x,y. "
+                        "Re-use skill or chain via replay with same hwnd and skill ID. inspect by skill before replay if unsure. list or forget session skills. "
+                        "Never send, save, delete or submit. Never retry on uncertainty."),
+        "inputSchema": {"type": "object", "required": ["op"], "additionalProperties": False,
+                        "properties": {"op": {"enum": ["run", "replay", "inspect", "list", "forget"], "type": "string"},
+                                       "hwnd": {"type": "integer"}, "skill": {"type": "string"},
+                                       "steps": {"type": "array", "minItems": 1, "maxItems": 8,
+                                                 "items": {"type": "object"}}}},
+        "handler": ADAPTIVE.tool,
+    })
+
 HANDLERS = {t["name"]: t["handler"] for t in TOOLS}
 
 
@@ -423,6 +458,8 @@ def handle(msg):
         params = msg.get("params") or {}
         name = params.get("name", "")
         args = params.get("arguments") or {}
+        if ADAPTIVE and name != "adaptive":
+            ADAPTIVE.tail = None
         handler = HANDLERS.get(name)
         if handler is None:
             return {"jsonrpc": "2.0", "id": mid, "result":
