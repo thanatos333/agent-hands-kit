@@ -99,6 +99,12 @@ internal static class JournalCore
             }
             if (action == "transaction" && d["state"] is JsonValue sv && sv.TryGetValue<string>(out var st))
                 return st;
+            // Speed-adopt 1: a guarded DXGI screenshot that fell back to GDI says why (ctx comes with the entry).
+            if (action == "screenshot" && d["captureInfo"] is JsonObject ci &&
+                ci["route"] is JsonValue rv2 && rv2.TryGetValue<string>(out var route))
+                return route == "gdi-fallback"
+                    ? Truncate("dxgi-fallback: " + (ci["reason"]?.ToString() ?? "unknown"), MaxNoteChars)
+                    : "dxgi";
             return null;
         }
         catch { return null; }

@@ -469,6 +469,7 @@ internal static class Server
         features.Add(WaitCore.FeatureId);
         features.Add(SnapshotQuery.FeatureId);
         features.Add(SnapshotQuery.ChangesFeatureId);
+        features.Add("shot.dxgi-guarded.v1");
         return features;
     }
 
@@ -970,7 +971,17 @@ internal static class Server
                     }
                     return res;
                 }
-                var shot = DesktopOps.CaptureScreenshot(x, y, w, h, Opt(req, "out"), ShotsDir, format, quality, scale, save, inline);
+                // Speed-adopt item 1: backend=dxgi-guarded (or AHK_SHOT_BACKEND) takes the guarded DXGI
+                // route; any doubt falls back to GDI and captureInfo says why. Default stays gdi.
+                string backend;
+                try { backend = FreshGuard.ParseBackend(Opt(req, "backend"), Environment.GetEnvironmentVariable("AHK_SHOT_BACKEND")); }
+                catch (ArgumentException ex) { throw new AgentError("BAD_ARGUMENT", ex.Message); }
+                GuardedCapture.Outcome? guarded = backend == "dxgi-guarded"
+                    ? GuardedCapture.Capture(x, y, w, h, OptBool(req, "afterChange", false), (uint)Math.Clamp(OptInt(req, "dxgiWaitMs", 0), 0, 200))
+                    : null;
+                DesktopOps.ShotResult shot;
+                try { shot = DesktopOps.CaptureScreenshot(x, y, w, h, Opt(req, "out"), ShotsDir, format, quality, scale, save, inline, guarded?.Image); }
+                finally { guarded?.Image.Dispose(); }
                 var sres = new JsonObject
                 {
                     ["scope"] = scope, ["x"] = x, ["y"] = y,
@@ -978,6 +989,20 @@ internal static class Server
                     ["width"] = shot.Width, ["height"] = shot.Height,
                     ["format"] = shot.Format, ["captureMs"] = shot.ElapsedMs,
                 };
+                if (guarded != null)
+                {
+                    var gi = guarded.Info;
+                    sres["captureInfo"] = new JsonObject
+                    {
+                        ["backend"] = "dxgi-guarded", ["route"] = gi.Route, ["reason"] = gi.Reason,
+                        ["requestQpc"] = gi.RequestQpc, ["presentQpc"] = gi.PresentQpc == 0 ? null : gi.PresentQpc,
+                        ["previousPresentQpc"] = gi.PreviousPresentQpc == 0 ? null : gi.PreviousPresentQpc,
+                        ["acquireReturnQpc"] = gi.AcquireReturnQpc == 0 ? null : gi.AcquireReturnQpc,
+                        ["accumulated"] = gi.Accumulated, ["probeChecked"] = gi.ProbeChecked, ["probeMismatch"] = gi.ProbeMismatch,
+                        ["dxgiMs"] = Math.Round(gi.DxgiMs, 2), ["routeMs"] = Math.Round(gi.TotalMs, 2),
+                        ["qpcFrequency"] = System.Diagnostics.Stopwatch.Frequency,
+                    };
+                }
                 AttachImage(sres, shot, inline, shot.Format);
                 return sres;
             }

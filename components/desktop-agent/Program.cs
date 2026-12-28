@@ -252,6 +252,9 @@ internal static class Program
                 if (p.Switch("inline")) req["inline"] = true;       // 1.7.1: Base64 image in data.image
                 if (p.Switch("save")) req["save"] = true;
                 if (p.Switch("changed")) req["changed"] = true;     // v1.5
+                if (p.Flag("backend") is string be) req["backend"] = be;   // speed-adopt 1: gdi | dxgi-guarded
+                if (p.Switch("after-change")) req["afterChange"] = true;
+                if (p.Flag("dxgi-wait-ms") is string dw) req["dxgiWaitMs"] = int.Parse(dw);
                 if (p.Switch("reset")) req["reset"] = true;
                 if (p.Flag("tol") is string stol) req["tol"] = int.Parse(stol);
                 if (p.Flag("min-pixels") is string smp) req["minPixels"] = int.Parse(smp);

@@ -73,6 +73,11 @@ and every image stays in your context for the rest of the session. Round trips c
 | 7 | `screenshot --rect ... --scale 0.5` | A region you have to judge visually | medium image |
 | 8 | Full-screen `screenshot` | Last resort: you are lost | large image |
 
+`screenshot --backend dxgi-guarded` is an opt-in experiment (GDI is the default and the
+reference): it returns the GPU frame only when it is a new frame and matches an independent GDI
+read; `captureInfo.route` says which one you got. Do not switch it on by default: the DXGI route
+is not yet verified on this PC.
+
 Rules:
 
 - **Do not take a screenshot "to confirm" a step that has an `expect`.** If the expectation held, the step did what you asked.

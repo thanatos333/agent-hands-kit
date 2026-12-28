@@ -16,6 +16,7 @@
     <Compile Include="..\desktop-agent\InlineImage.cs" Link="InlineImage.cs" />
     <Compile Include="..\desktop-agent\SnapshotDelta.cs" Link="SnapshotDelta.cs" />
     <Compile Include="..\desktop-agent\SnapshotQuery.cs" Link="SnapshotQuery.cs" />
+    <Compile Include="..\desktop-agent\FreshGuard.cs" Link="FreshGuard.cs" />
     <Compile Include="..\desktop-agent\LocalProgram.cs" Link="LocalProgram.cs" />
     <Compile Include="..\desktop-agent\LocalChoice.cs" Link="LocalChoice.cs" />
     <Compile Include="..\desktop-agent\ReflexEvents.cs" Link="ReflexEvents.cs" />

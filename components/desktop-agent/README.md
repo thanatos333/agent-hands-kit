@@ -93,7 +93,7 @@ task needs. The tables below are generated from the same data (`check-docs.ps1` 
 | `monitors` | screen layout and DPI |  | 1.0 |
 | `windows [--process name] [--title text]` | list windows with hwnd, process, window rect and client rect |  | 1.0 |
 | `look [--window w] [--rect x,y,w,h] [--ocr [--lang ja]]` | text-first observation of what is on screen, before any screenshot |  | 1.5 |
-| `screenshot [--window w \| --client w \| --rect x,y,w,h] [--out p] [--format png\|jpg] [--scale s] [--changed] [--inline [--save]] [--image-out p]` | look at pixels; --changed returns only what changed; --inline returns the image as Base64 (1.7.1) |  | 1.0 |
+| `screenshot [--window w \| --client w \| --rect x,y,w,h] [--out p] [--format png\|jpg] [--scale s] [--changed] [--inline [--save]] [--image-out p] [--backend gdi\|dxgi-guarded [--after-change] [--dxgi-wait-ms n]]` | look at pixels; --changed returns only what changed; --inline returns the image as Base64 (1.7.1). --backend dxgi-guarded (opt-in; default gdi): use the GPU duplication frame only when it is a new dirty frame whose present time advanced, not black, differs from the last image when --after-change, and matches an independent GDI read of 8 rows and 8 columns; otherwise GDI is used. captureInfo.route says dxgi or gdi-fallback and reason says why |  | 1.0 |
 | `snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff] [--query "words"] [--role Type[,Type]] [--limit n] [--skip-unchanged] [--if-hash H] [--delta SESSION [--since REV] [--wait-change MS] [--changes] [--mirror]] [--baseline SESSION]` | UIA controls with clickable IDs. To FIND something use --query (every word must occur in name/automationId/value, case-insensitive) and/or --role: only the matches come back (default 20, --limit up to 300), flat, ids still clickable -- far smaller than the whole tree. To POLL a window use --skip-unchanged: an answer identical to the last one for the same window and arguments becomes {unchanged:true, hash} (--if-hash H compares with your own earlier hash instead). Use --delta for session changes or --baseline to reset; add --changes for the compact operation list (v2: add with new:true / set with only the changed fields / del), --mirror to read the server's copy of the session tree without walking UIA. |  | 1.0 |
 | `links [window] [--max n] [--contains text] [--refs [--ttl ms]]` | list the window's hyperlinks with their URLs and element ids (l1, l2, ...) in ONE call; the server walks as deep as the links sit, so no --depth is needed. To open an item in a web page or any dense list of links: run links, then click <id> ? the click runs the element itself (Invoke), no screenshot coordinates, so shifting rows cannot make it miss. Prefer this over coordinate clicks whenever the target is a link; verify the landing with snapshot (the new page's Document name and the item's own id must both match). |  | dev |
 | `verify --file checks.json [--window w] [--detail L0\|L1\|L2\|L3] [--timeout ms]` | verify a landing or a form state server-side in ONE call instead of reading a snapshot: checks (1-16, each with id+kind) cover element-value, element-state, document-name, document-url, link-target, related-elements (author+body inside the SAME container), count, appeared-since (baseline = an earlier verify evidenceId), persisted (optional reload element to Invoke first), file-result and no-error. Verdicts are three-valued (pass/fail/unknown): absence-based verdicts are only definite on a complete scan with no loading indicator, otherwise unknown -- never treat unknown as success. L0 returns only verdict+per-check verdicts+evidenceId; a non-pass verdict auto-includes L1 details, --detail L2/L3 adds matched-element context/tree. --timeout re-evaluates every 250 ms until all checks pass. A check may carry "ref" instead of its expected value (document-url/link-target take a link ref; element-value/related-elements/file-result take a value ref) so the expected URL, id or body never has to be re-typed. Optional "ctx" {proc, step, trial, env, terminal} labels the call in the journal so recovery can be analysed per procedure step. |  | dev |
@@ -1159,6 +1159,27 @@ or text from any AGPL project was consulted):
   350-650 ms Chrome walk). Use it when you lost your copy; it is as fresh as the last
   delta scan, so continue with `--since <revision>`.
 - `status` lists `snapshot.changes.v2` (and `snapshot.query.v1`) in `features`.
+
+### Guarded DXGI screenshots (Windows, opt-in, unverified on this PC)
+
+`screenshot --backend dxgi-guarded` (`"backend":"dxgi-guarded"`; or `AHK_SHOT_BACKEND=dxgi-guarded`
+in the server environment) tries the GPU Desktop Duplication frame and returns it **only** when
+every check passes; otherwise it captures with GDI as before. GDI stays the default.
+
+- **Dirty frame only**: a new frame since this route's last acquire (`AccumulatedFrames > 0`),
+  with a present time that advanced. No new frame means GDI — the route never reuses an image.
+- **Anomaly checks**: a black DXGI frame where GDI is not black; with `--after-change`
+  (`"afterChange":true`, i.e. "I just changed the screen") an image identical to the last one
+  returned for that rect; and an **independent GDI read of 8 rows and 8 columns** of the same
+  rect that must match pixel for pixel (tolerance 3). The last check is what catches a stale
+  surface carrying a fresh present time (the SPEC-5 failure), whatever the metadata says.
+- The answer carries `captureInfo`: `route` (`dxgi` | `gdi-fallback`), `reason`, `requestQpc`,
+  `presentQpc`, `acquireReturnQpc`, `accumulated`, `probeChecked`, `probeMismatch`, `dxgiMs`,
+  `routeMs`, `qpcFrequency`. A fallback is journaled with its reason and the request's `ctx`.
+  `--dxgi-wait-ms n` (0-200, default 0) lets the route wait for a frame before giving up.
+- Status: on 2026-12-28 Desktop Duplication delivered **no frames** to a non-elevated process on
+  this PC (all captures fell back to GDI, 0 stale in 400 induced changes). The DXGI route has not
+  been exercised yet; see `tests/fresh-accept` for the 200-change acceptance to run elevated.
 
 ### Session snapshots (Windows, protocol v1)
 
