@@ -1,0 +1,62 @@
+name: Package v0.24.0 macOS asset
+on:
+  push:
+    branches: [codex/attach-macos-v024]
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.repository == 'thanatos333/agent-hands-kit'
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: f96ad874de9e0baf5ca93a8456638ca56c733825
+          persist-credentials: false
+      - name: Build and check universal app from the exact release commit
+        working-directory: desktop-agent-macos
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "f96ad874de9e0baf5ca93a8456638ca56c733825"
+          swift build -c release --arch arm64 --arch x86_64
+          BIN="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/desktop-agent"
+          lipo -verify_arch arm64 x86_64 "$BIN"
+          bash scripts/make-app.sh "$BIN" dist
+          codesign --force --sign - --identifier com.thanatos333.ahk.desktop-agent dist/DesktopAgent.app
+          codesign --verify --strict dist/DesktopAgent.app
+          dist/DesktopAgent.app/Contents/MacOS/desktop-agent version
+          cp -R scripts mcp README.md dist/
+          cd dist
+          ditto -c -k --keepParent DesktopAgent.app DesktopAgent-app.zip
+          zip -qr desktop-agent-macos.zip DesktopAgent-app.zip scripts mcp README.md
+          unzip -tq desktop-agent-macos.zip
+          shasum -a 256 desktop-agent-macos.zip > desktop-agent-macos.zip.sha256
+          cat desktop-agent-macos.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-package-v024
+          path: desktop-agent-macos/dist/desktop-agent-macos.zip*
+          if-no-files-found: error
+          retention-days: 1
+  attach:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 3
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-package-v024
+      - name: Add missing package and checksum to the existing release only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: thanatos333/agent-hands-kit
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/git/ref/tags/v0.24.0 --jq .object.sha)" = "f96ad874de9e0baf5ca93a8456638ca56c733825"
+          test "$(gh api repos/$GH_REPO/releases/tags/v0.24.0 --jq .id)" = "500912271"
+          sha256sum -c desktop-agent-macos.zip.sha256
+          gh release upload v0.24.0 desktop-agent-macos.zip desktop-agent-macos.zip.sha256
