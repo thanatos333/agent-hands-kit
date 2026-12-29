@@ -1,7 +1,7 @@
 # Verified navigation and compact views for Windows
 
 This opt-in mode runs in the Python stdio MCP wrapper against Windows desktop-agent
-1.16.0 (kit v0.23.0). The folder name is historical. Keep the agent running.
+1.16.0 (kit v0.24.0). The folder name is historical. Keep the agent running.
 Use the matching Windows build from main for the speed profile. Use a separate
 wrapper process per user and desktop.
 
@@ -170,6 +170,69 @@ Example MCP arguments for `vision`. Substitute observed numbers. This is a read-
   `modelSampled` distinguishes them. The provider reports session preference,
   not proof that every operator ran on the GPU. ONNX preprocessing is on CPU.
 
+### Fixed region states
+
+With the v0.24.0 Windows speed profile already installed, close the MCP
+wrapper, back up its directory and copy the updated `ahk_*.py` files into
+that same directory. Keep the existing interpreter, settings and agent.
+Restart the MCP host. This Python-only update needs no native build or
+additional packages. Skip Install-Vision.ps1 for this update.
+
+Use this for a fixed icon, indicator or HUD with a few familiar states.
+Prefer UI Automation for accessible text. Start with `vision {"op":"profile"}`
+to list saved IDs. Get the foreground hwnd and physical screen coordinates
+as in the scan recipe. Send these arguments to vision one call at a time,
+substituting live values and the returned ticket.
+
+```json
+{"op":"read","profile":"lamp","hwnd":12345,"rect":[120,160,28,28],"preview":true}
+{"op":"teach","profile":"lamp","ticket":"replace_me","label":"on"}
+{"op":"read","profile":"lamp","hwnd":12345,"rect":[120,160,28,28],"frames":15,"hz":15}
+{"op":"profile","profile":"lamp"}
+```
+
+- Teach only independently verified states, including other states such as
+  off. A ticket refers to the last captured frame, expires after 120 seconds
+  and is single-use. Keep at most 32 pending. Teach `?` for a negative
+  example. Treat `?` as unknown. Verify separately before sending any input.
+- A single read normally returns only a state. A burst adds the actual
+  frame count and [zero-based index, state] pairs for the first frame and
+  transitions. Only preview sends the last crop and, in manual mode, a ticket.
+  Limits are 7–512 px per side, 60 frames, 30 Hz, a 4 s acquisition
+  window. These are request limits. Capture and inference can take longer.
+- Profiles bind to process name, window class, size, relative region and
+  label source. Update the physical coordinates after moving a window.
+  Use a fresh ID after a layout, scale, theme or meaning change.
+- Each example uses 49 luminance cells and three channel means. Feature
+  matches can collide. With two or more states, the wrapper precomputes
+  a nearest-centre classifier. For two states with at least three distinct
+  examples each, it also searches single features and pair differences for
+  a separating threshold, checking the latest example per state. A passing
+  rule takes priority. Distance and ambiguity checks can reject a guess.
+  This is a bounded search with no external training service or PySR runtime.
+- Optional automatic learning uses a separate profile. Add `"classId":0`
+  (substitute the configured class) on every read to learn detected (score
+  ≥0.90) and quiet (≤0.05) from the configured YOLO11 model. Other scores
+  yield `?`. Unknowns go to the model. After 15 skips the next frame also
+  goes to the model. Observe mode compares every frame. A conflicting exact
+  match stays on the model path while retained. Teacher agreement alone
+  cannot establish accuracy.
+- Use non-sensitive ASCII letters, digits, underscores or hyphens for IDs
+  (1–32) and labels (1–16). Up to 32 profiles, 16 states plus unknown and
+  12 distinct examples per state. Features preserve rough visual content.
+  IDs, labels and features are stored locally in the adaptive SQLite file.
+  Set AHK_PERSIST=0 before startup for memory-only learning. Delete one
+  active profile with `{"op":"drop","profile":"lamp"}`. Navigation purge
+  is separate. Metrics remain in JSONL.
+- Match profileKey from profile to `vision {"op":"report"}`. Compare
+  symbol.read frames, unknown, exact, formula, linear, modelRuns, avoided,
+  audits and disagreements. For symbol.teach compare wrong against judged
+  (reviewed non-unknown predictions). Reviews can be biased. Compare
+  medianBurstLocalP95us (feature extraction and local classification only)
+  with p95ms (whole call), textBytes, imageB64Bytes and sentPx on comparable
+  tasks. Avoided counts local model calls. These metrics do not measure
+  LLM calls or billed tokens.
+
 ### Native watch recipe
 
 Use the detector lifecycle in AGENTS.md first. With no other active watch, call
@@ -213,7 +276,7 @@ Use the source installer above on an idle standard Windows setup. Close the
 wrapper first. Repeating the command recognizes a generated ahk-vision Codex
 registration and keeps its interpreter and settings. Omit -Model on upgrade.
 The backup then includes the replaced wrapper files. For manual installations
-copy all four ahk_*.py modules together, rebuild the agent and DLL, and enable
+copy all five ahk_*.py modules together, rebuild the agent and DLL, and enable
 AHK_ADAPTIVE=1. Restart the host and check that vision status contains a
 non-null lanes object, even when empty. Older builds share the same 1.16.0
 version number, so version alone cannot prove support for these flags.

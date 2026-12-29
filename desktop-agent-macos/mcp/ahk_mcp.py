@@ -426,9 +426,10 @@ if ADAPTIVE:
         "name": "vision",
         "description": ("Start here with guide. Windows read-only scan: one screen rect [x,y,w,h], "
                         "1-4 relative target boxes or local ONNX classId. Parallel, no input. "
+                        "read: fixed ROI symbol. teach: label a read ticket. profile: state counts. drop: delete profile. "
                         "shadow: calibrated color detector for 5s. status: GPU counters. report: local metrics."),
         "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
-            "op": {"type": "string", "enum": ["guide", "scan", "shadow", "status", "report"]},
+            "op": {"type": "string", "enum": ["guide", "scan", "shadow", "status", "report", "read", "teach", "profile", "drop"]},
             "hwnd": {"type": "integer"}, "rect": _BOX,
             "targets": {"type": "array", "maxItems": 4, "items": _BOX},
             "classId": {"type": "integer", "minimum": 0},
@@ -436,6 +437,10 @@ if ADAPTIVE:
             "hz": {"type": "integer", "minimum": 1, "maximum": 30},
             "workers": {"type": "integer", "enum": [1, 2]},
             "autoPace": {"type": "boolean"},
+            "profile": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,32}$"},
+            "label": {"type": "string", "pattern": "^([a-zA-Z0-9_-]{1,16}|[?])$"},
+            "ticket": {"type": "string"},
+            "preview": {"type": "boolean"},
             "detector": {"type": "string"}}}, "handler": tool_vision,
     })
     for tool in TOOLS:
@@ -499,7 +504,7 @@ if COMPACT:
                          "properties": {"name": {"type": "string"}, "args": {"type": "object"}}},
          "handler": dispatch},
     ]
-    for name, desc in (("vision", "Start with op=guide. Scan, shadow, status or report."),
+    for name, desc in (("vision", "Start with op=guide. Read or teach fixed states, scan or report."),
                        ("adaptive", "Guarded navigation only. No sends, saves, deletes or blind retries. See describe.")):
         tool = CATALOG[name]
         props = tool["inputSchema"]["properties"]

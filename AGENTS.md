@@ -26,11 +26,12 @@ If missing, see SETUP.md for the opt-in profile. Keep the existing CLI available
 | Compact MCP | `describe {}` lists names. Use `describe {"name":"snapshot"}` for the schema. | `call {"name":"windows","args":{}}` lists windows. Call vision and adaptive directly. |
 | Short navigation | `adaptive {"op":"short","hwnd":12345,"code":"Home panel\|ctrl+f\|Find box"}` | Replace all examples with observed values. Use only real state transitions. |
 | Choose a route | `adaptive route` takes 2–4 equivalent, authorized alternatives with identical guards | One action per task. Never resubmit an uncertain outcome. |
-| Reuse after restart | `adaptive library`, then library with template ID, then bind with hwnd and fresh values | Inspect preview before explicit replay. purge clears persistent entries. |
+| Reuse after restart | `adaptive library`, then library with template ID, then bind with hwnd and fresh values | Inspect preview before explicit replay. purge clears navigation entries. |
 | Fast follow | Read the [live watch rules](desktop-agent-macos/mcp/ADAPTIVE.md#guarded-follow) first | Require authorization, armed detector, matched anchor and foreground. Check lanes in vision status. |
 | Repeat navigation | `adaptive` run with numeric hwnd and precond/expect on each supported step | inspect skill/chain, then explicitly replay its ID from the same start. Never replay sends, saves, submissions or deletes. |
 | Verify with less context | Predictions skip an optional image only after two consistent outcomes. Checks remain mandatory. | On error inspect actual state, never auto-retry. Use list or forget to manage memory. |
 | See a change | Named screenshot and step tools return a crop, full view or unchanged | Map with origin + displayed × pixelScale. Request full=true, scale=1 for detail. |
+| Read a fixed indicator | `vision {"op":"profile"}` lists local IDs. Use [read](desktop-agent-macos/mcp/ADAPTIVE.md#fixed-region-states) with profile, hwnd, rect. | For training add preview=true and teach the returned ticket only with a verified label. Treat ? as unknown. Always verify before input. |
 | Find one or several targets | `vision` scan with a foreground hwnd, screen rect and tight relative target boxes, or configured classId | Up to two workers share a frame. Use workers=1 to compare. Null is not a target. |
 | Follow a calibrated colour locally | `vision` shadow with detector ID, then status within 5 s | Check momentHits, fallbacks and GPU timeouts. For real input use the normal calibration, review and armed watch steps below. |
 | Compare results | `vision` report | Compare same tasks, successes, p95 and pixels. Raw JSONL includes per-burst timing. |

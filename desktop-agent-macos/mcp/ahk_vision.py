@@ -36,6 +36,8 @@ def guide():
                         "targets": [[30, 20, 12, 12]], "frames": 10, "hz": 15},
         "boxes": "Replace example numbers. rect = screen x,y,w,h. targets = tight boxes within rect, "
                  "RELATIVE to its origin. First frame teaches each target. Use contrasting patches.",
+        "symbols": "Fixed HUD/icon: vision read with profile, hwnd, rect. For training add preview=true, then teach with same profile, ticket and independently verified label. ? means unknown. Never authorize input from a guess.",
+        "learn": "Optional classId on read learns local ONNX detected/quiet states. Keep scope fixed. Use op=profile to list IDs, add profile for counts. drop erases one profile.",
         "model": "Optional classId instead of or alongside boxes. Requires configured local YOLO11 ONNX.",
         "configured": bool(os.getenv("AHK_VISION_ONNX")),
         "fast": "For native tracking use an already calibrated color detector in the same area. "
@@ -91,10 +93,20 @@ class Patch:
         return [left+x, top+y, w, h, round(score, 3)]
 
 
-@lru_cache(maxsize=1)
-def model():
+def model_identity():
     path = os.getenv("AHK_VISION_ONNX")
     require(path and Path(path).is_file(), "set AHK_VISION_ONNX to a trusted local YOLO11 detection model")
+    info = Path(path).stat()
+    return str(Path(path).resolve()), info.st_size, info.st_mtime_ns
+
+
+def model():
+    return load_model(model_identity())
+
+
+@lru_cache(maxsize=1)
+def load_model(identity):
+    path = identity[0]
     try:
         import onnxruntime as ort
     except ImportError:
@@ -111,7 +123,7 @@ def model():
     return session
 
 
-def detect(session, frame, category):
+def predictions(session, frame, category):
     scale = min(640/frame.width, 640/frame.height)
     size = tuple(max(1, round(d*scale)) for d in frame.size)
     dx, dy = ((640-n)//2 for n in size)
@@ -121,8 +133,11 @@ def detect(session, frame, category):
     preds = session.run(None, {session.get_inputs()[0].name: arr})[0]
     require(preds.ndim == 3 and preds.shape[0] == 1 and preds.shape[2] == 8400
             and 0 <= category < preds.shape[1]-4, "expected raw [1,4+classes,8400], valid classId")
-    # One highest-scoring detection of this class. No per-box model round trips.
-    rows = preds[0]
+    return preds[0], dx, dy, scale
+
+
+def detect(session, frame, category):
+    rows, dx, dy, scale = predictions(session, frame, category)
     idx = rows[4+category].argmax()
     score = float(rows[4+category, idx])
     x, y, w, h = map(float, rows[:4, idx])
@@ -133,7 +148,17 @@ def detect(session, frame, category):
     return [x0, y0, x1-x0, y1-y0, round(score, 3)] if x1 > x0 and y1 > y0 else None
 
 
-def shared_features(shot, w, h, need_image):
+def teacher(category, frame):
+    if frame is None:
+        return model_identity()
+    rows, _, _, _ = predictions(model(), frame, category)
+    score = float(rows[4+category].max())
+    if 0.90 <= score <= 1:
+        return "detected"
+    return "quiet" if 0 <= score <= 0.05 else "?"
+
+
+def shared_features(shot, w, h, need_image, need_bins=True):
     # The reader never writes the mapping. A mapping created on a wrong
     # session or after eviction is empty, so it fails the 16-byte ID check.
     uid = uuid.UUID(hex=shot["sharedFrame"])
@@ -142,7 +167,7 @@ def shared_features(shot, w, h, need_image):
             raise OSError("expired mapping")
         pixels = np.ndarray((h, w, 4), np.uint8, mem, offset=16)
         try:
-            labels = bins(pixels[:, :, 2::-1])
+            labels = bins(pixels[:, :, 2::-1]) if need_bins else None
             image = None
             if need_image:
                 with memoryview(mem)[16:] as payload:
@@ -152,7 +177,7 @@ def shared_features(shot, w, h, need_image):
             del pixels
 
 
-def capture(agent, win, rect, shared, need_image, m):
+def capture(agent, win, rect, shared, need_image, m, need_bins=True):
     hwnd, w, h = win["hwnd"], rect[2], rect[3]
     body = dict(action="screenshot", rect=rect, format="png", scale=1, inline=True, save=False)
     if shared:
@@ -164,18 +189,18 @@ def capture(agent, win, rect, shared, need_image, m):
             "scope changed, discard frame")
     if shared and "sharedFrame" in shot:
         try:
-            labels, image = shared_features(shot, w, h, need_image)
+            labels, image = shared_features(shot, w, h, need_image, need_bins)
             m["sharedFrames"] += 1
             return labels, image, True
         except (OSError, BufferError, ValueError):
             # One read-only fallback, with a fresh scope check.
             m["mappingMiss"] = True
-            return capture(agent, win, rect, False, need_image, m)
+            return capture(agent, win, rect, False, need_image, m, need_bins)
     m["pngB64Bytes"] += len(shot["image"])
     with Image.open(io.BytesIO(base64.b64decode(shot["image"], validate=True))) as src:
         require(src.size == (w, h), "capture size changed")
         frame = src.convert("RGB")
-    return bins(frame), frame, False
+    return (bins(frame) if need_bins else None), frame, False
 
 
 class Pace:
@@ -289,6 +314,12 @@ def vision(agent, args):
         return reply(guide())
     if op == "report":
         return reply(report(agent.path))
+    if op in ("read", "teach", "profile", "drop"):
+        if __package__:
+            from .ahk_symbols import handle
+        else:
+            from ahk_symbols import handle
+        return agent.measure("symbol." + op, lambda m: handle(agent, args, m, capture, teacher))
     if op == "scan":
         return agent.measure("vision", lambda m: scan(agent, args, m))
     if op in ("shadow", "status"):

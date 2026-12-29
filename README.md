@@ -37,6 +37,7 @@ This source upgrade is separate from the tagged release.
 |---|---|
 | Reduce model context | Four MCP entries expose 18 tools on demand. Short notation expands locally into checked steps. |
 | Do less work on repeats | Learn verified navigation templates locally. Bind fresh labels after a restart. Select one authorized route using past outcomes and time. |
+| Read a fixed icon or HUD | [Teach short states](desktop-agent-macos/mcp/ADAPTIVE.md#fixed-region-states) from verified examples or a local model. Return state changes and request a preview only when needed. |
 | Reduce capture overhead | Share screen pixels with local NumPy readers, batch UI Automation properties, and slow down stable or overloaded scans. |
 | React locally | Skip clean shadow regions using DXGI dirty and move metadata. Optional guarded DXGI follow separates capture, decisions and mouse dispatch. |
 

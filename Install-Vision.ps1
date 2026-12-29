@@ -51,7 +51,8 @@ if ($actions.Count -ne 1 -or $actions[0].Execute.Trim('"') -ne $exe -or $actions
 }
 if ($Model) { $Model = (Resolve-Path -LiteralPath $Model).Path }
 $existing = $null
-$modules = @('ahk_adaptive.py','ahk_library.py','ahk_vision.py','ahk_mcp.py','test_speed.py','test_vision.py','test_adaptive.py','ADAPTIVE.md','AGENTS.md','ahk-manifest.json')
+$modules = @('ahk_adaptive.py','ahk_library.py','ahk_vision.py','ahk_symbols.py','ahk_mcp.py',
+             'test_speed.py','test_vision.py','test_symbols.py','test_adaptive.py','ADAPTIVE.md','AGENTS.md','ahk-manifest.json')
 if ($Codex) {
     $configured = (& codex mcp list --json | Out-String) | ConvertFrom-Json
     Assert-Success 'Codex MCP list'
@@ -92,6 +93,8 @@ if ($Model) { $env:AHK_VISION_ONNX = $Model }
 Assert-Success 'Adaptive smoke'
 & $python "$work\test_vision.py"
 Assert-Success 'Vision smoke'
+& $python "$work\test_symbols.py"
+Assert-Success 'Symbol smoke'
 & $python "$work\test_speed.py"
 Assert-Success 'Speed smoke'
 if ($Model) {

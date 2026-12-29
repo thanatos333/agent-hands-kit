@@ -454,10 +454,19 @@ def report(path):
                 continue
             key = (row["mode"], row["op"], row.get("steps", 0), row.get("workers"),
                    row.get("provider"), row.get("transport"), row.get("route"), row.get("autoPace"),
-                   row.get("toolCount"), row.get("hz"))
+                   row.get("toolCount"), row.get("hz"), row.get("profileKey"))
             group = groups.setdefault(key, dict(mode=key[0], op=key[1], steps=key[2], timings=[],
                                                 successes=0, hits=0, misses=0, skippedShots=0,
                                                 recordedCallDelta=0))
+            if key[1] in ("symbol.read", "symbol.teach"):
+                group.update(profileKey=key[10], provider=key[4], hz=key[9])
+                for field in ("frames", "unknown", "exact", "linear", "formula", "reject", "cold",
+                              "modelRuns", "avoided", "audits", "disagreements", "learned", "changes",
+                              "judged", "reviewed", "wrong", "sharedFrames", "pngB64Bytes", "capturePx"):
+                    if field in row:
+                        group[field] = group.get(field, 0) + row[field]
+                if "localP95us" in row:
+                    group.setdefault("local", []).append(row["localP95us"])
             if row.get("dbError"):
                 group["dbErrors"] = group.get("dbErrors", 0) + 1
             if row.get("saved"):
@@ -496,6 +505,9 @@ def report(path):
                 group[field] = group.get(field, 0) + row.get(field, 0)
     for group in groups.values():
         times = sorted(group.pop("timings"))
+        if "local" in group:
+            local = sorted(group.pop("local"))
+            group["medianBurstLocalP95us"] = local[(len(local)-1)//2]
         if "bursts" in group:
             bursts = sorted(group.pop("bursts"))
             group["medianBurstFrameP95ms"] = bursts[(len(bursts)-1)//2]
