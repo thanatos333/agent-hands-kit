@@ -93,16 +93,16 @@ task needs. The tables below are generated from the same data (`check-docs.ps1` 
 | `monitors` | screen layout and DPI |  | 1.0 |
 | `windows [--process name] [--title text]` | list windows with hwnd, process, window rect and client rect |  | 1.0 |
 | `look [--window w] [--rect x,y,w,h] [--ocr [--lang ja]]` | text-first observation of what is on screen, before any screenshot |  | 1.5 |
-| `screenshot [--window w \| --client w \| --rect x,y,w,h] [--out p] [--format png\|jpg] [--scale s] [--changed] [--inline [--save]] [--image-out p]` | look at pixels; --changed returns only what changed; --inline returns the image as Base64 (1.7.1) |  | 1.0 |
-| `snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff] [--delta SESSION [--since REV] [--wait-change MS]] [--baseline SESSION]` | UIA controls with clickable IDs. Use --delta for session changes or --baseline to reset. |  | 1.0 |
-| `links [window] [--max n] [--contains text] [--refs [--ttl ms]]` | list the window's hyperlinks with their URLs and element ids (l1, l2, ...) in ONE call; the server walks as deep as the links sit, so no --depth is needed. To open an item in a web page or any dense list of links: run links, then click <id> — the click runs the element itself (Invoke), no screenshot coordinates, so shifting rows cannot make it miss. Prefer this over coordinate clicks whenever the target is a link; verify the landing with snapshot (the new page's Document name and the item's own id must both match). |  | dev |
+| `screenshot [--window w \| --client w \| --rect x,y,w,h] [--out p] [--format png\|jpg] [--scale s] [--changed] [--inline [--save]] [--image-out p] [--backend gdi\|dxgi-guarded [--after-change] [--dxgi-wait-ms n]]` | look at pixels; --changed returns only what changed; --inline returns the image as Base64 (1.7.1). --backend dxgi-guarded (opt-in; default gdi): use the GPU duplication frame only when it is a new dirty frame whose present time advanced, not black, differs from the last image when --after-change, and matches an independent GDI read of 8 rows and 8 columns; otherwise GDI is used. captureInfo.route says dxgi or gdi-fallback and reason says why |  | 1.0 |
+| `snapshot [window] [--depth n] [--max n] [--region x,y,w,h] [--diff] [--query "words"] [--role Type[,Type]] [--limit n] [--skip-unchanged] [--if-hash H] [--delta SESSION [--since REV] [--wait-change MS] [--changes] [--mirror]] [--baseline SESSION]` | UIA controls with clickable IDs. To FIND something use --query (every word must occur in name/automationId/value, case-insensitive) and/or --role: only the matches come back (default 20, --limit up to 300), flat, ids still clickable -- far smaller than the whole tree. To POLL a window use --skip-unchanged: an answer identical to the last one for the same window and arguments becomes {unchanged:true, hash} (--if-hash H compares with your own earlier hash instead). Use --delta for session changes or --baseline to reset; add --changes for the compact operation list (v2: add with new:true / set with only the changed fields / del), --mirror to read the server's copy of the session tree without walking UIA. |  | 1.0 |
+| `links [window] [--max n] [--contains text] [--refs [--ttl ms]]` | list the window's hyperlinks with their URLs and element ids (l1, l2, ...) in ONE call; the server walks as deep as the links sit, so no --depth is needed. To open an item in a web page or any dense list of links: run links, then click <id> ? the click runs the element itself (Invoke), no screenshot coordinates, so shifting rows cannot make it miss. Prefer this over coordinate clicks whenever the target is a link; verify the landing with snapshot (the new page's Document name and the item's own id must both match). |  | dev |
 | `verify --file checks.json [--window w] [--detail L0\|L1\|L2\|L3] [--timeout ms]` | verify a landing or a form state server-side in ONE call instead of reading a snapshot: checks (1-16, each with id+kind) cover element-value, element-state, document-name, document-url, link-target, related-elements (author+body inside the SAME container), count, appeared-since (baseline = an earlier verify evidenceId), persisted (optional reload element to Invoke first), file-result and no-error. Verdicts are three-valued (pass/fail/unknown): absence-based verdicts are only definite on a complete scan with no loading indicator, otherwise unknown -- never treat unknown as success. L0 returns only verdict+per-check verdicts+evidenceId; a non-pass verdict auto-includes L1 details, --detail L2/L3 adds matched-element context/tree. --timeout re-evaluates every 250 ms until all checks pass. A check may carry "ref" instead of its expected value (document-url/link-target take a link ref; element-value/related-elements/file-result take a value ref) so the expected URL, id or body never has to be re-typed. Optional "ctx" {proc, step, trial, env, terminal} labels the call in the journal so recovery can be analysed per procedure step. |  | dev |
-| `open-ref <ref>` | open a link stored earlier by links --refs: the server re-resolves the element by its stored URL inside the same window and Invokes it — by identity, never by position, so list re-renders and row shifts cannot redirect it. Refs survive later links/snapshot calls (element ids do not). A target that vanished, a window that closed or a match that became ambiguous fails with a REF_* error and clicks nothing. | lease | dev |
+| `open-ref <ref>` | open a link stored earlier by links --refs: the server re-resolves the element by its stored URL inside the same window and Invokes it ? by identity, never by position, so list re-renders and row shifts cannot redirect it. Refs survive later links/snapshot calls (element ids do not). A target that vanished, a window that closed or a match that became ambiguous fails with a REF_* error and clicks nothing. | lease | dev |
 | `ref-put --file f \| --value text [--name n] [--label l] [--kind value\|url\|file] [--ttl ms]` | store a long value (a draft body, a URL, a file path) server-side under a short ref so it never has to be re-typed or re-read: paste --ref enters it, verify checks can compare against it via "ref", ref-get reads it back. Names are never reused; the default TTL is 30 minutes. |  | dev |
 | `ref-list [--all]` | list the stored refs (name, kind, label, target id, expiry) WITHOUT their payload values, so choosing a ref costs a few tokens. --all also shows expired ones. |  | dev |
 | `ref-get <ref>` | read back one stored ref's payload (a link's URL or a value's text) for the rare case it is genuinely needed outside the server. |  | dev |
-| `journal [--since seq] [--for-action a] [--operation id] [--limit n] [--recovery]` | the server's own structured record of operations and their results (ok / pass / fail / unknown / error, with the error code) — check what already ran before resuming or retrying. Entries carry phase (pre / maybe-sent / confirmed), the server-measured elapsedMs, and the caller's ctx labels (proc / step / trial / env) when sent. With "recovery": true the journal instead returns recovery episodes: every failed procedure step classified by what the journal itself shows made it recover (time-only / research-same-target / env-change / unresolved / unclassified). Actions sent with an operationId are refused as DUPLICATE_OPERATION once a prior entry shows they may have taken effect; payloads (typed text, stored values) are never recorded, only labels and lengths. |  | dev |
-| `transaction --file txn.json [--window w]` | run ONE effectful operation as a verified contract, in one call: preconditions (verify checks) are confirmed first — if they fail or cannot be observed, NOTHING runs (TXN_PRECONDITION_*, and the same operationId may be corrected and resent); then a write-ahead journal entry is written and the operation executes exactly once; then postconditions (verify checks) arbitrate the outcome: confirmed / postcondition-failed / outcome-unknown. outcome-unknown is never retried automatically — read the journal and the real state, then decide. operationId is required and journal-guarded across restarts and crashes. The operation is any single action body (click / paste / step / open-ref / setvalue ...); meta and async actions (journal, goal-run, program, transaction itself) are refused. txn.json: {operationId, window?, targetRef?, preconditions?, preTimeoutMs?, operation, postconditions?, postTimeoutMs?, receipt?: compact\|full}. | lease | dev |
+| `journal [--since seq] [--for-action a] [--operation id] [--limit n] [--recovery]` | the server's own structured record of operations and their results (ok / pass / fail / unknown / error, with the error code) ? check what already ran before resuming or retrying. Entries carry phase (pre / maybe-sent / confirmed), the server-measured elapsedMs, and the caller's ctx labels (proc / step / trial / env) when sent. With "recovery": true the journal instead returns recovery episodes: every failed procedure step classified by what the journal itself shows made it recover (time-only / research-same-target / env-change / unresolved / unclassified). Actions sent with an operationId are refused as DUPLICATE_OPERATION once a prior entry shows they may have taken effect; payloads (typed text, stored values) are never recorded, only labels and lengths. |  | dev |
+| `transaction --file txn.json [--window w]` | run ONE effectful operation as a verified contract, in one call: preconditions (verify checks) are confirmed first ? if they fail or cannot be observed, NOTHING runs (TXN_PRECONDITION_*, and the same operationId may be corrected and resent); then a write-ahead journal entry is written and the operation executes exactly once; then postconditions (verify checks) arbitrate the outcome: confirmed / postcondition-failed / outcome-unknown. outcome-unknown is never retried automatically ? read the journal and the real state, then decide. operationId is required and journal-guarded across restarts and crashes. The operation is any single action body (click / paste / step / open-ref / setvalue ...); meta and async actions (journal, goal-run, program, transaction itself) are refused. txn.json: {operationId, window?, targetRef?, preconditions?, preTimeoutMs?, operation, postconditions?, postTimeoutMs?, receipt?: compact\|full}. | lease | dev |
 | `pixel x y` | color of one screen point |  | 1.0 |
 | `histogram [--rect x,y,w,h \| --window w] [--top n]` | dominant colors of a region (state check, key color for a detector) |  | 1.4 |
 | `find-image --file t.png [--region r \| --window w] [--threshold 0.85] [--scales 1,1.25,1.5]` | locate an element by its picture (one-off; for repeated fast checks use a detector) |  | 1.0 |
@@ -332,6 +332,14 @@ From the repository root on Windows with .NET 10, run
 `dotnet run --project tests/reflex-tick -c Release`. This offline test uses synthetic bitmaps,
 never sends input, and reports managed allocations and p50/p95/p99 for color scoring alone.
 
+#### Optional Windows speed profile
+
+The [speed guide](../../desktop-agent-macos/mcp/ADAPTIVE.md#speed-profile)
+covers sharedFrame screenshots, batchProperties snapshots and bounded
+single-target follow. For explicit dxgiLive follow, watch-status reports
+lanes and dxgiLive. Ordinary acting watches keep their existing route.
+An eligible shadow watch can also use cleanRegions with AHK_WATCH_REGIONS=1.
+
 #### Experimental DXGI capture for shadow watches (Windows x64)
 
 Build locally with the Visual Studio C++ x64 tools and Windows SDK including
@@ -357,7 +365,7 @@ To try the backend, place `ahk_dxgi.dll` beside the matching server executable
 (`dotnet publish` builds it into the publish output automatically when the Visual
 C++ tools are installed; without them, run `dxgi\build.cmd <out dir>` by hand) and
 set `AHK_WATCH_DXGI_SHADOW=1` in the server environment before startup. With `AHK_WATCH_PERIODIC=1` also set, an all-shadow list accepts intervals
-down to 4 ms. Adding any non-shadow watch restores GDI and the 10 ms minimum.
+down to 4 ms. Mixing in an ordinary non-shadow watch restores GDI and the 10 ms minimum. An exclusive dxgiLive follow has its own guarded route.
 Unset the DXGI variable and restart to disable. Ordinary shadow review and image
 retention still apply to real watches. Validate detector scores against GDI before
 relying on reviews, especially with HDR or overlays.
@@ -841,7 +849,7 @@ new sample. Compare plan IDs before attributing a sample to a fire.
 For a desktop-safe approximation, run `& "$out\ReflexTickTests.exe" --dispatch`.
 The marker probe uses DXGI, the worker and process-local runtime gates. Instead of
 pressing keys it queues a callback on its own UI thread. This does not measure
-SendInput. Real acting watches still use GDI.
+SendInput. Ordinary acting watches use GDI. Explicit dxgiLive follow tries guarded DXGI first.
 
 #### Live F24 input probe (explicit opt-in only)
 
@@ -1109,6 +1117,77 @@ Learned from a browser-side accessibility snapshot that reached 277 KB:
 - `--region`: keeps only the subtrees that intersect a rectangle (useful for looking at just a dialog; measured 118 → 16 elements).
 - WinUI PopupHost subtrees (transient noise such as key tips) are pruned.
   Open menus and the like appear as separate top-level windows in `windows`; snapshot those instead.
+
+### Narrowed search and unchanged polling (Windows)
+
+Two ways to read far less than the whole tree (clean implementation of the
+idea behind Orbiter's `ui_map(query)` / `skip_if_unchanged`, MIT):
+
+- **Find**: `snapshot 12345 --query "save as"` (JSON `"query":"save as"`) returns only
+  the elements whose name, automation id or value contains every word
+  (case-insensitive), optionally `--role Button` / `"role":"Button,MenuItem"` to restrict
+  the control type. Matches come back flat (no `p`/`d`), at most `--limit` (default 20,
+  up to 300), with `matched` (total hits) and `more` (hits not returned). The ids are the
+  same stable ids a full snapshot gives, so `click <id>` works directly. A narrowed search
+  scans up to 1000 elements by default (pass `--max` to change it); `window` is reduced to
+  `{hwnd, name, keptElements, truncated}`. Measured on Chrome: full tree 12,291 bytes,
+  `--query 閉じる` 1,016 bytes with the same 6 elements as filtering the full tree.
+- **Poll**: add `--skip-unchanged` (`"skipIfUnchanged":true`). Every such answer carries
+  `hash`; when the answer would be identical to the last one for the same window and
+  arguments, the agent returns only `{"unchanged":true,"hash":"…","hwnd":…}` (about
+  80 bytes over HTTP; no foreground digest, no elapsedMs). The element ids from the last
+  full answer stay valid. With several callers polling the same window, pass your own
+  earlier hash as `--if-hash H` (`"ifHash":"…"`) instead of relying on the agent's memory.
+  The tree is still walked each time (the saving is in what is returned, not in the walk).
+- Neither option combines with `--delta`/`--baseline` (session deltas already return only
+  changes); that is refused with `BAD_ARGUMENT`. Put the window before `--skip-unchanged`.
+
+### Change lists and the server mirror (Windows, protocol v2)
+
+The agent keeps, per delta session, a mirror of the tree it last answered with
+(ids, parent ids and all fields). Two options use it (clean-room design; no code
+or text from any AGPL project was consulted):
+
+- `--changes` (`"changes":true`, with `--delta SESSION`): a delta is answered as one
+  ordered operation list instead of full replacement rows, `{"v":2,"mode":"delta",
+  "base":…,"revision":…,"changes":[…],"kept":N}`:
+  - `{"op":"add","id":"d9","p":"d1",…fields…,"new":true}` — an element you have not
+    seen; `new:true` is the **[NEW] marker**.
+  - `{"op":"set","id":"d4","set":{"foc":1},"unset":["sel"],"p":"d2"}` — only the fields
+    that differ; `unset` lists fields the element no longer has; `p` appears only when
+    the parent id changed; `valChanged:true` when only the value beyond the 120-character
+    preview changed.
+  - `{"op":"del","id":"d7"}`.
+  Apply them in order to your copy. `kept` counts unchanged elements. The first answer
+  (and any baseline/reset) is `mode:"full"` with `elements`, as in v1. The matching is
+  the same pass as v1, so v1 and v2 never disagree about which element is which.
+  Measured: a focus change on one row sends one field instead of the whole row.
+- `--mirror` (`"mirror":true`, with `--delta SESSION`): returns the stored mirror
+  (`mode:"mirror"`, `elements`, `revision`) **without walking UIA** (3-4 ms instead of a
+  350-650 ms Chrome walk). Use it when you lost your copy; it is as fresh as the last
+  delta scan, so continue with `--since <revision>`.
+- `status` lists `snapshot.changes.v2` (and `snapshot.query.v1`) in `features`.
+
+### Guarded DXGI screenshots (Windows, opt-in, unverified on this PC)
+
+`screenshot --backend dxgi-guarded` (`"backend":"dxgi-guarded"`; or `AHK_SHOT_BACKEND=dxgi-guarded`
+in the server environment) tries the GPU Desktop Duplication frame and returns it **only** when
+every check passes; otherwise it captures with GDI as before. GDI stays the default.
+
+- **Dirty frame only**: a new frame since this route's last acquire (`AccumulatedFrames > 0`),
+  with a present time that advanced. No new frame means GDI — the route never reuses an image.
+- **Anomaly checks**: a black DXGI frame where GDI is not black; with `--after-change`
+  (`"afterChange":true`, i.e. "I just changed the screen") an image identical to the last one
+  returned for that rect; and an **independent GDI read of 8 rows and 8 columns** of the same
+  rect that must match pixel for pixel (tolerance 3). The last check is what catches a stale
+  surface carrying a fresh present time (the SPEC-5 failure), whatever the metadata says.
+- The answer carries `captureInfo`: `route` (`dxgi` | `gdi-fallback`), `reason`, `requestQpc`,
+  `presentQpc`, `acquireReturnQpc`, `accumulated`, `probeChecked`, `probeMismatch`, `dxgiMs`,
+  `routeMs`, `qpcFrequency`. A fallback is journaled with its reason and the request's `ctx`.
+  `--dxgi-wait-ms n` (0-200, default 0) lets the route wait for a frame before giving up.
+- Status: on 2026-12-28 Desktop Duplication delivered **no frames** to a non-elevated process on
+  this PC (all captures fell back to GDI, 0 stale in 400 induced changes). The DXGI route has not
+  been exercised yet; see `tests/fresh-accept` for the 200-change acceptance to run elevated.
 
 ### Session snapshots (Windows, protocol v1)
 

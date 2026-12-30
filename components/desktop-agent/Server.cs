@@ -404,7 +404,7 @@ internal static class Server
                     }
                 }
                 sw.Stop();
-                if (data is JsonObject dobj && !(action == "snapshot" && req.ContainsKey("deltaSession")))
+                if (data is JsonObject dobj && !(action == "snapshot" && (req.ContainsKey("deltaSession") || dobj.ContainsKey("unchanged"))))
                 {
                     if (!dobj.ContainsKey("elapsedMs")) dobj["elapsedMs"] = sw.ElapsedMilliseconds;
                     // Observation digest: every response says what is in front now,
@@ -467,6 +467,9 @@ internal static class Server
         var features = new JsonArray();
         features.Add(GoalRuns.FeatureId);
         features.Add(WaitCore.FeatureId);
+        features.Add(SnapshotQuery.FeatureId);
+        features.Add(SnapshotQuery.ChangesFeatureId);
+        features.Add("shot.dxgi-guarded.v1");
         return features;
     }
 
@@ -927,6 +930,8 @@ internal static class Server
             {
                 EnsureUnlocked(action);
                 var (x, y, w, h, scope) = ResolveShotRegion(req);
+                if (OptBool(req, "sharedFrame", false))
+                    return SharedFrame.Capture(x, y, w, h, req["hwnd"]?.GetValue<long>() ?? 0);
                 // 1.7.1: inline=true returns the image as Base64 in data.image
                 // (no file unless save=true), so a remote caller needs no second fetch.
                 bool inline = OptBool(req, "inline", false);
@@ -968,7 +973,17 @@ internal static class Server
                     }
                     return res;
                 }
-                var shot = DesktopOps.CaptureScreenshot(x, y, w, h, Opt(req, "out"), ShotsDir, format, quality, scale, save, inline);
+                // Speed-adopt item 1: backend=dxgi-guarded (or AHK_SHOT_BACKEND) takes the guarded DXGI
+                // route; any doubt falls back to GDI and captureInfo says why. Default stays gdi.
+                string backend;
+                try { backend = FreshGuard.ParseBackend(Opt(req, "backend"), Environment.GetEnvironmentVariable("AHK_SHOT_BACKEND")); }
+                catch (ArgumentException ex) { throw new AgentError("BAD_ARGUMENT", ex.Message); }
+                GuardedCapture.Outcome? guarded = backend == "dxgi-guarded"
+                    ? GuardedCapture.Capture(x, y, w, h, OptBool(req, "afterChange", false), (uint)Math.Clamp(OptInt(req, "dxgiWaitMs", 0), 0, 200))
+                    : null;
+                DesktopOps.ShotResult shot;
+                try { shot = DesktopOps.CaptureScreenshot(x, y, w, h, Opt(req, "out"), ShotsDir, format, quality, scale, save, inline, guarded?.Image); }
+                finally { guarded?.Image.Dispose(); }
                 var sres = new JsonObject
                 {
                     ["scope"] = scope, ["x"] = x, ["y"] = y,
@@ -976,6 +991,20 @@ internal static class Server
                     ["width"] = shot.Width, ["height"] = shot.Height,
                     ["format"] = shot.Format, ["captureMs"] = shot.ElapsedMs,
                 };
+                if (guarded != null)
+                {
+                    var gi = guarded.Info;
+                    sres["captureInfo"] = new JsonObject
+                    {
+                        ["backend"] = "dxgi-guarded", ["route"] = gi.Route, ["reason"] = gi.Reason,
+                        ["requestQpc"] = gi.RequestQpc, ["presentQpc"] = gi.PresentQpc == 0 ? null : gi.PresentQpc,
+                        ["previousPresentQpc"] = gi.PreviousPresentQpc == 0 ? null : gi.PreviousPresentQpc,
+                        ["acquireReturnQpc"] = gi.AcquireReturnQpc == 0 ? null : gi.AcquireReturnQpc,
+                        ["accumulated"] = gi.Accumulated, ["probeChecked"] = gi.ProbeChecked, ["probeMismatch"] = gi.ProbeMismatch,
+                        ["dxgiMs"] = Math.Round(gi.DxgiMs, 2), ["routeMs"] = Math.Round(gi.TotalMs, 2),
+                        ["qpcFrequency"] = System.Diagnostics.Stopwatch.Frequency,
+                    };
+                }
                 AttachImage(sres, shot, inline, shot.Format);
                 return sres;
             }
@@ -999,9 +1028,37 @@ internal static class Server
                     region = regArr.Select(v => v!.GetValue<int>()).ToArray();
                 }
                 bool wantDiff = OptBool(req, "diff", false);
+                // Speed-adopt item 3: narrowed search and skip-if-unchanged polling.
+                string? query = req["query"] is JsonValue qv && qv.TryGetValue<string>(out var qs) ? qs : null;
+                string? role = req["role"] is JsonValue rv && rv.TryGetValue<string>(out var rs) ? rs : null;
+                int? limit = null;
+                if (req.ContainsKey("limit"))
+                {
+                    if (req["limit"] is not JsonValue lv || !lv.TryGetValue<int>(out int li))
+                        throw new AgentError("BAD_ARGUMENT", "limit must be an integer");
+                    limit = li;
+                }
+                if ((req.ContainsKey("query") && query == null) || (req.ContainsKey("role") && role == null))
+                    throw new AgentError("BAD_ARGUMENT", "query and role must be strings");
+                SnapshotQuery.Spec? querySpec;
+                try { querySpec = SnapshotQuery.Parse(query, role, limit); }
+                catch (ArgumentException ex) { throw new AgentError("BAD_ARGUMENT", ex.Message); }
+                bool skipUnchanged = OptBool(req, "skipIfUnchanged", false);
+                string? ifHash = null;
+                if (req.ContainsKey("ifHash"))
+                {
+                    if (req["ifHash"] is not JsonValue hv || !hv.TryGetValue<string>(out ifHash) ||
+                        ifHash.Length is < 1 or > 64)
+                        throw new AgentError("BAD_ARGUMENT", "ifHash must be the hash string of an earlier snapshot answer");
+                    skipUnchanged = true;
+                }
+                if ((req.ContainsKey("changes") || req.ContainsKey("mirror")) && !req.ContainsKey("deltaSession"))
+                    throw new AgentError("BAD_ARGUMENT", "changes and mirror need deltaSession");
                 if (req.ContainsKey("deltaSession") || req.ContainsKey("resetDelta") ||
                     req.ContainsKey("since") || req.ContainsKey("waitChangeMs"))
                 {
+                    if (querySpec != null || skipUnchanged)
+                        throw new AgentError("BAD_ARGUMENT", "query/role/limit/skipIfUnchanged/ifHash are for plain snapshots; deltaSession already answers only changes");
                     if (req["deltaSession"] is not JsonValue key || !key.TryGetValue<string>(out var session) ||
                         string.IsNullOrWhiteSpace(session) || session.Length > 128 || wantDiff ||
                         depth < 0 || max < 1 || (req.ContainsKey("region") && region == null) ||
@@ -1020,16 +1077,62 @@ internal static class Server
                     if (force && (since.HasValue || snapshotWait != null))
                         throw new AgentError("BAD_ARGUMENT", "resetDelta cannot be combined with since or waitChangeMs");
                     if (snapshotWait != null) snapshotWait.Window = hwnd;
-                    return UiaOps.Delta(hwnd, depth, max, region, session, force, since, snapshotWait);
+                    // Speed-adopt item 2: changes=true answers deltas as an operation list
+                    // (protocol v2); mirror=true returns the stored mirror without a UIA walk.
+                    bool changeList = OptBool(req, "changes", false), mirror = OptBool(req, "mirror", false);
+                    if (mirror)
+                    {
+                        if (force || since.HasValue || snapshotWait != null)
+                            throw new AgentError("BAD_ARGUMENT", "mirror cannot be combined with resetDelta, since or waitChangeMs");
+                        return UiaOps.Mirror(hwnd, depth, max, region, session)
+                            ?? throw new AgentError("BAD_ARGUMENT", "no mirror for this deltaSession/window/depth/max/region yet: take a delta snapshot first");
+                    }
+                    return UiaOps.Delta(hwnd, depth, max, region, session, force, since, snapshotWait, changeList);
                 }
-                var snap = UiaOps.Snapshot(hwnd, depth, max, region, wantDiff);
+                // A narrowed search scans more of the tree by default: the answer stays small anyway.
+                if (querySpec != null && !req.ContainsKey("max")) max = 1000;
+                var snap = UiaOps.Snapshot(hwnd, depth, max, region, wantDiff, OptBool(req, "batchProperties", false));
+                var elements = snap.Elements;
+                var changedEls = snap.Changed;
+                int matched = 0;
+                if (querySpec != null)
+                {
+                    var hits = elements.Where(e => SnapshotQuery.Matches(querySpec, e)).ToList();
+                    matched = hits.Count;
+                    elements = hits.Take(querySpec.Limit).Select(SnapshotQuery.Compact).ToList();
+                    changedEls = changedEls?.Where(e => SnapshotQuery.Matches(querySpec, e)).Select(SnapshotQuery.Compact).ToList();
+                }
+                string? hash = null;
+                if (skipUnchanged)
+                {
+                    string scopeKey = string.Join("|", hwnd.ToInt64(), depth, max, region == null ? "" : string.Join(",", region),
+                        query ?? "", role ?? "", querySpec?.Limit ?? 0, wantDiff ? 1 : 0);
+                    var all = elements.Concat(changedEls ?? []).Concat(snap.Removed ?? [])
+                        .Select(d => (IReadOnlyDictionary<string, object>)d);
+                    hash = SnapshotQuery.Hash(all, (snap.Truncated ? "T" : "") + "|" + matched);
+                    if (UiaOps.Unchanged.Check(scopeKey, hash, ifHash))
+                        return new JsonObject { ["unchanged"] = true, ["hash"] = hash, ["hwnd"] = hwnd.ToInt64() };
+                }
+                JsonNode window = querySpec == null
+                    ? JsonNode.Parse(JsonSerializer.Serialize(snap.Window))!
+                    : new JsonObject
+                    {
+                        ["hwnd"] = hwnd.ToInt64(), ["name"] = snap.Window["name"]?.ToString() ?? "",
+                        ["keptElements"] = snap.Window["keptElements"] is int k ? k : 0, ["truncated"] = snap.Truncated,
+                    };
                 var data = new JsonObject
                 {
-                    ["window"] = JsonNode.Parse(JsonSerializer.Serialize(snap.Window)),
-                    ["elements"] = ToJsonArr(snap.Elements),
+                    ["window"] = window,
+                    ["elements"] = ToJsonArr(elements),
                 };
-                if (snap.Changed != null) data["changed"] = ToJsonArr(snap.Changed);
+                if (querySpec != null)
+                {
+                    data["matched"] = matched;
+                    if (matched > elements.Count) data["more"] = matched - elements.Count;
+                }
+                if (changedEls != null) data["changed"] = ToJsonArr(changedEls);
                 if (snap.Removed != null) data["removed"] = ToJsonArr(snap.Removed);
+                if (hash != null) data["hash"] = hash;
                 return data;
             }
             case "links":
@@ -1148,6 +1251,8 @@ internal static class Server
                 EnsureUnlocked(action);
                 string button = Opt(req, "button") ?? "left";
                 int count = OptInt(req, "count", 1);
+                if (Opt(req, "selectTab") is string tabName)
+                    return UiaOps.SelectTab(req["tabHwnd"]?.GetValue<long>() ?? 0, tabName);
                 if (Opt(req, "element") is string eid)
                 {
                     var r = UiaOps.ClickElement(eid, button, count);

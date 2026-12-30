@@ -1010,6 +1010,8 @@ internal static class WatchOps
         public MultiTrack? Multi;
         public AutoColor? ColorRoute;
         public FollowProgram? Follow;
+        internal FollowLane? Lane;
+        internal bool DxgiLive;
         public PlanScheduler? Input;          // set only for a non-shadow follow (follow.input)
         public Func<string?>? InputBlocked;   // the same gates as a fire, checked before every move
         // Set (under WatchLock) when the watch leaves the armed list: cleared, replaced, expired, fired once.
@@ -1049,6 +1051,11 @@ internal static class WatchOps
         private bool _visible;
         internal void Observe(ColorTrack.Blob? blob, long captured = 0, int width = 0, int height = 0)
         {
+            if (Lane != null) Lane.Offer(blob, captured, width, height);
+            else Decide(blob, captured, width, height, 0);
+        }
+        internal void Decide(ColorTrack.Blob? blob, long captured, int width, int height, long version)
+        {
             if (Track == null) return;
             var position = Track.Update(blob, captured, width, height);
             if (Follow != null)
@@ -1062,7 +1069,9 @@ internal static class WatchOps
                 if (!Shadow && Input != null && Follow.Input is { } mouse && mouse.Next(output) is { } counts)
                     {
                         var gate = InputBlocked;
-                        Input.Move(counts.Dx, counts.Dy, () => LiveBlock() ?? (gate == null ? "NO_INPUT_GATE" : gate()), mouse.Done);
+                        Input.Move(counts.Dx, counts.Dy, () => LiveBlock() ??
+                            (gate == null ? "NO_INPUT_GATE" : gate()) ?? Lane?.Check(version, captured),
+                            reason => { mouse.Done(reason); if (reason == null) Lane?.Record(captured); });
                     }
             }
             if (_visible == position.HasValue) return;
@@ -1087,15 +1096,22 @@ internal static class WatchOps
     internal static readonly object WatchLock = new();
     private static readonly List<Watch> _watches = new();
     private static Thread? _watcher;
-    private static readonly bool Adaptive = Environment.GetEnvironmentVariable("AHK_WATCH_ADAPTIVE") == "1";
+
     private static readonly ShadowPacing Pacing = new();
     private static volatile int _intervalMs = 15;
     private static readonly bool PeriodicWatch = Environment.GetEnvironmentVariable("AHK_WATCH_PERIODIC") == "1";
-    private static readonly bool DxgiShadow = Environment.GetEnvironmentVariable("AHK_WATCH_DXGI_SHADOW") == "1";
+    // The optional installer enables only shadow recognition. Explicit
+    // environment overrides (including 0) still take precedence.
+    private static readonly bool VisionProfile = File.Exists(Path.Combine(Server.BaseDir, "vision.enabled"));
+    internal static bool VisionFlag(string name) =>
+        (Environment.GetEnvironmentVariable(name) ?? (VisionProfile ? "1" : "0")) == "1";
+    private static readonly bool Adaptive = VisionFlag("AHK_WATCH_ADAPTIVE");
+    private static readonly bool Regions = VisionFlag("AHK_WATCH_REGIONS");
+    private static readonly bool DxgiShadow = VisionFlag("AHK_WATCH_DXGI_SHADOW");
     private static readonly bool DxgiEvents = Environment.GetEnvironmentVariable("AHK_WATCH_DXGI_EVENTS") == "1";
     private static readonly bool DxgiAsync = Environment.GetEnvironmentVariable("AHK_WATCH_DXGI_ASYNC") == "1";
     private static readonly bool AutoGpuColor = Environment.GetEnvironmentVariable("AHK_WATCH_AUTO_COLOR") == "1";
-    private static readonly bool AutoGpuTrack = Environment.GetEnvironmentVariable("AHK_WATCH_AUTO_TRACK") == "1";
+    private static readonly bool AutoGpuTrack = VisionFlag("AHK_WATCH_AUTO_TRACK");
     internal static bool UseEvents(bool enabled, int interval, List<Watch> watches) =>
         interval == 4 && UseDxgi(enabled, watches) && watches.All(w => w.Edge);
     private static bool EventMode(List<Watch> watches) =>
@@ -1194,6 +1210,27 @@ internal static class WatchOps
                         ["next"] = w.ExpectDet == null ? "add \"expect\":{\"det\":\"<success detector>\",\"withinMs\":2000} so the fire is checked" : "check the outcome events after it fires",
                     });
                 }
+                w.DxgiLive = o["dxgiLive"]?.GetValue<bool>() ?? false;
+                if (w.DxgiLive || o.ContainsKey("decisionMs") || o.ContainsKey("inputMs"))
+                {
+                    int decision = o["decisionMs"]?.GetValue<int>() ?? 8;
+                    int input = o["inputMs"]?.GetValue<int>() ?? 12;
+                    int age = o["follow"]?["maxDecisionMs"]?.GetValue<int>() ?? 32;
+                    if (w.Follow == null || w.Multi != null || w.StartsPlan || decision is < 1 or > 100 ||
+                        input is < 4 or > 100 || w.Expires == null || o["ttlMs"]!.GetValue<int>() > 60000)
+                        throw new AgentError("BAD_ARGUMENT", "single follow only, releaseHeld=false, no then, ttlMs 1..60000, decisionMs 1..100, inputMs 4..100");
+                    if (w.DxgiLive && w.Shadow)
+                        throw new AgentError("BAD_ARGUMENT", "dxgiLive is for acting follow only, omit for shadow");
+                    if (!w.Shadow)
+                    {
+                        var (_, real, bad) = ShadowCounts(d);
+                        if (!d.Armed || !d.Fire || real < 3 || bad > 0 || w.AllowCalibrated || d.Anchor == null ||
+                            Anchor.Resolve(d.Anchor)?.Hwnd != w.RequireHwnd ||
+                            NativeMethods.GetForegroundWindow().ToInt64() != w.RequireHwnd)
+                            throw new AgentError("DETECTOR_NOT_ARMED", "use reviewed, armed detector with matching foreground anchor and requireHwnd");
+                    }
+                    w.Lane = new FollowLane(w, decision, input, age);
+                }
                 if (w.Follow?.Input != null)
                 {
                     w.Input = Plans;
@@ -1233,9 +1270,14 @@ internal static class WatchOps
         int? requestedInterval = req["intervalMs"]?.GetValue<int>();
         lock (WatchLock)
         {
-            if (!(req["add"]?.GetValue<bool>() ?? false)) Unregister(_ => true);
+            bool adding = req["add"]?.GetValue<bool>() ?? false;
+            if ((parsed.Any(w => w.DxgiLive) || adding && _watches.Any(w => w.DxgiLive)) &&
+                parsed.Count + (adding ? _watches.Count : 0) != 1)
+                throw new AgentError("BAD_ARGUMENT", "dxgiLive requires an exclusive watch");
+            if (!adding) Unregister(_ => true);
             foreach (var w in parsed) { Unregister(x => x.Id == w.Id); _watches.Add(w); }
-            int minimum = PeriodicWatch && UseDxgi(DxgiShadow, _watches) ? 4 : 10;
+            int minimum = (PeriodicWatch && UseDxgi(DxgiShadow, _watches)) ||
+                (_watches.Count == 1 && _watches[0].DxgiLive) ? 4 : 10;
             _intervalMs = Math.Clamp(requestedInterval ?? _intervalMs, minimum, 1000);
             if (_watches.Count > 0) Monitor.PulseAll(WatchLock);
             if (_watches.Count > 0 && _watcher == null)
@@ -1270,6 +1312,16 @@ internal static class WatchOps
                     ["expiresInMs"] = w.Expires is DateTime e ? (int)(e - now).TotalMilliseconds : null,
                 }).ToArray()),
                 ["adaptive"] = Adaptive, ["backoffMs"] = Pacing.ExtraMs, ["intervalMs"] = _intervalMs, ["ticks"] = _ticks,
+                ["vision"] = new JsonObject
+                {
+                    ["shadowConfigured"] = DxgiShadow, ["trackConfigured"] = AutoGpuTrack,
+                    ["momentsConfigured"] = VisionFlag("AHK_WATCH_GPU_MOMENTS"),
+                    ["dllPresent"] = File.Exists(Path.Combine(AppContext.BaseDirectory, "ahk_dxgi.dll"))
+                },
+                ["dxgiLive"] = _watches.Any(w => w.DxgiLive),
+                ["lanes"] = new JsonObject(_watches.Where(w => w.Lane != null)
+                    .Select(w => KeyValuePair.Create(w.Id, (JsonNode?)w.Lane!.Stats()))),
+                ["cleanRegions"] = Interlocked.Read(ref ShadowScreen.CleanRegions),
                 ["dxgiShadow"] = UseDxgi(DxgiShadow, _watches),
                 ["autoColor"] = _watches.Count == 1 && !(DxgiAsync && EventMode(_watches))
                     ? _watches[0].ColorRoute?.Status() : null,
@@ -1346,6 +1398,13 @@ internal static class WatchOps
         var storage = new WatchBuffers();
         var desktopFrame = new ReflexTick(DesktopOps.CaptureBitmap);
         var shadowFrame = new ReflexTick(ShadowScreen.Capture);
+        GuardedCapture.JsonInfo? liveInfo = null;
+        var liveFrame = new ReflexTick((x,y,w,h) =>
+        {
+            var result = GuardedCapture.Capture(x,y,w,h,false);
+            liveInfo = result.Info;
+            return result.Image;
+        });
         double previousMs = 0;
         LatencyMode.EnterReflexThread();   // opt-in MMCSS "Games" (AHK_REFLEX_MMCSS=1); otherwise stays AboveNormal
         bool lowLatency = false;
@@ -1365,7 +1424,7 @@ internal static class WatchOps
                 if (!lowLatency && LatencyMode.MmcssEnabled) { LatencyMode.Arm(true); lowLatency = true; }
                 bool paced = Adaptive && _watches.TrueForAll(w => w.Shadow);
                 if (!paced) Pacing.Update(_intervalMs, 0, false);
-                delay = ShadowScreen.Delay(_intervalMs, previousMs, PeriodicWatch, EventMode(_watches)) + Pacing.ExtraMs;
+                delay = ShadowScreen.Delay(_intervalMs, previousMs, PeriodicWatch || _watches.Count == 1 && _watches[0].DxgiLive, EventMode(_watches)) + Pacing.ExtraMs;
             }
             if (delay > 0) Thread.Sleep(delay);
             previousMs = 0;
@@ -1384,7 +1443,10 @@ internal static class WatchOps
             if (dxgi) ShadowScreen.Begin(ws.All(w => w.Edge), events, asyncRead ? ws[0] : null);
             else ShadowScreen.Dispose();
             long processing = dxgi && Adaptive ? System.Diagnostics.Stopwatch.GetTimestamp() : started;
-            using var frame = dxgi ? shadowFrame : desktopFrame;
+            bool live = ws.Count == 1 && ws[0].DxgiLive;
+            bool regions = Regions && dxgi && !asyncRead && ws.Count == 1 && ws[0].Edge && ws[0].Follow == null;
+            if (!regions) ShadowScreen.InvalidateRegion();
+            using var frame = dxgi ? shadowFrame : live ? liveFrame : desktopFrame;
             var now = DateTime.Now;
             var scores = buffers.Scores;
             var crops = buffers.Crops;
@@ -1405,6 +1467,12 @@ internal static class WatchOps
                         continue;
                     }
                     if (d.AnchorLost) { d.AnchorLost = false; AddEvent(new JsonObject { ["type"] = "anchor-found", ["det"] = det, ["anchor"] = d.Anchor }); }
+                    if (registration.Lane != null && !registration.Shadow &&
+                        (registration.LiveBlock() != null || d.Anchor == null ||
+                         Anchor.Resolve(d.Anchor)?.Hwnd != registration.RequireHwnd ||
+                         NativeMethods.GetForegroundWindow().ToInt64() != registration.RequireHwnd))
+                    { ResetTrack(det); continue; }
+                    if (regions && ShadowScreen.Clean(registration, r)) continue;
                     if (dxgi && !ShadowScreen.ShouldScore(r))
                     {
                         if (tracking)
@@ -1420,11 +1488,13 @@ internal static class WatchOps
                             out var review, out var position, ws[0].Multi == null ? null : objects, deadline);
                         if (result is not double value)
                         {
+                            ShadowScreen.InvalidateRegion();
                             // Missing data must stop correction without manufacturing a detector edge.
                             ws[0].Multi?.Update(null, ShadowScreen.AcquiredAt, r[2], r[3]);
                             ws[0].Observe(null);
                             continue;
                         }
+                        if (regions) ShadowScreen.Scored(registration, r);
                         scores[det] = value;
                         if (tracking)
                         {
@@ -1435,7 +1505,19 @@ internal static class WatchOps
                         if (review != null) crops[det] = (review, ShadowScreen.AcquiredAt);
                         continue;
                     }
+                    long beforeCapture = System.Diagnostics.Stopwatch.GetTimestamp();
                     var b = frame.Get(r, out long captured);
+                    if (live)
+                    {
+                        var lane = registration.Lane!;
+                        if (liveInfo!.Route == "dxgi")
+                        {
+                            Interlocked.Increment(ref lane.Dxgi);
+                            captured = liveInfo.PresentQpc;
+                        }
+                        else { Interlocked.Increment(ref lane.Fallback); captured = beforeCapture; }
+                    }
+                    if (regions) ShadowScreen.Scored(registration, r);
                     bool measure = false, multi = false;
                     if (tracking)
                         foreach (var w in ws)
@@ -1464,6 +1546,7 @@ internal static class WatchOps
 
                 void ResetTrack(string det)
                 {
+                    ShadowScreen.InvalidateRegion();
                     if (asyncRead) ShadowScreen.Queue.Invalidate();
                     if (tracking)
                         foreach (var w in ws)
@@ -1638,7 +1721,14 @@ internal static class WatchOps
     {
         int n = 0;
         for (int i = _watches.Count - 1; i >= 0; i--)
-            if (match(_watches[i])) { _watches[i].Removed = true; _watches.RemoveAt(i); n++; }
+            if (match(_watches[i]))
+            {
+                var w = _watches[i];
+                w.Removed = true;
+                if (w.Lane != null) Server.Log("follow-stats", w.Lane.Stats().ToJsonString(), true);
+                _watches.RemoveAt(i);
+                n++;
+            }
         return n;
     }
 
@@ -1653,6 +1743,8 @@ internal static class WatchOps
             return "WINDOW_NOT_FOREGROUND";
         var detector = armedWith.Current();
         if (detector.Removed) return "DETECTOR_REMOVED";
+        if (watch.Lane != null && (detector != armedWith || !detector.Armed || detector.Anchor == null ||
+            Anchor.Resolve(detector.Anchor)?.Hwnd != watch.RequireHwnd)) return "DETECTOR_CHANGED";
         return Blocked(watch.Owner, detector.Fire, detector.Schema == 1 || detector.Armed || watch.AllowCalibrated);
     };
 

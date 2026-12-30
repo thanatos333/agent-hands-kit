@@ -115,6 +115,13 @@ def other_checks():
     tl = m.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
     d = {t["name"]: t["description"] for t in tl}
     check("2560x1440" not in d["screenshot"] and "cmd+v" in d["key"] and "AX" in d["snapshot"], "macOS-flavoured descriptions")
+    c, r = run(m, calls, "snapshot", {"window": "Note", "query": "save as", "role": "Button", "limit": 5, "skip_if_unchanged": True})
+    check(c == [("api", {"action": "snapshot", "window": "Note", "query": "save as", "role": "Button", "limit": 5, "skipIfUnchanged": True})],
+          "snapshot passes query/role/limit/skip_if_unchanged through")
+    c, r = run(m, calls, "snapshot", {"if_hash": "ab12", "query": ""})
+    check(c == [("api", {"action": "snapshot", "ifHash": "ab12"})], "snapshot if_hash passed, empty query dropped")
+    c, r = run(m, calls, "snapshot", {"window": "Note"})
+    check(c == [("api", {"action": "snapshot", "window": "Note"})], "plain snapshot body unchanged")
 
     os.environ.update({"DESKTOP_AGENT_PORT": "9001", "DESKTOP_AGENT_DIR": "/tmp/da"})
     m = load(os.path.join(HERE, "ahk_mcp.py"), "ahk_mac_env1")

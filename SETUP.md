@@ -135,6 +135,31 @@ Notes for beginners:
 - A few tools (`delegate.ps1`, `run-scheduled.ps1`) are working examples from the author's own local-LLM setup. Treat them as templates to adapt, not turnkey features.
 - Every tool prints its verdict on the **last line**: `*_OK` means success, `*_FAILED <reason>` means failure. See `components/powershell-tools/INDEX.md` for the list.
 
+### Optional Windows vision and adaptive MCP profile
+
+For an existing standard v0.23.0 installation, skip reinstalling the base kit.
+From a trusted checkout, close active AHK jobs and use the following upgrade
+when the user requests local AI, parallel vision, GPU tracking or adaptive MCP.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Install-Vision.ps1 -Codex -Compact
+```
+
+Use the current main checkout for this upgrade. Close the MCP server before
+upgrading. A recognized ahk-vision entry from this installer keeps its venv,
+model settings and registration. Omit -Model when upgrading that entry.
+-Compact writes compact.enabled beside the wrapper. AHK_MCP_COMPACT=0
+overrides the marker. Custom registrations need the manual procedure below.
+
+Needs Python 3.10+ x64, .NET 10, Visual Studio C++ x64 tools and Windows SDK
+with fxc. Omit -Codex for other MCP hosts. -CpuOnly skips native GPU enablement.
+The default classifier learns from a box. Optional -Model takes a trusted local
+YOLO11 ONNX path. The installer stages and tests before replacing binaries,
+leaves backups and prints the MCP location. Expect DOCTOR_OK and VISION_INSTALLED.
+Restart the host, check that vision guide and status respond, and verify an
+actual shadow track before claiming GPU performance. See
+[the quick guide](desktop-agent-macos/mcp/ADAPTIVE.md) for details.
+
 ### Step 3 — App wrappers (Blender / Inkscape / GIMP / FreeCAD / KiCad / LTspice)
 
 Nothing to configure: install the apps you use (normal Windows installers), and the wrappers locate them under Program Files, `%LOCALAPPDATA%\Programs`, or the PATH.

@@ -18,6 +18,7 @@ behaviour on Windows is the same as before. Optional settings:
                      ~/tools/desktop-agent/token.txt elsewhere)
   AHK_LAUNCH         "local" (start the program here; default on Windows) or
                      "server" (the agent's launch action; default elsewhere, e.g. macOS)
+  AHK_ADAPTIVE       "1" or "observe" enables the Windows extension (see ADAPTIVE.md)
   AHK_SCREEN_SIZE    e.g. "2560x1440", only used in the screenshot note
                      (default 2560x1440 on Windows; elsewhere the size the agent reports)
 """
@@ -95,6 +96,16 @@ def api(body, timeout=120):
         return json.loads(resp.read().decode("utf-8"))
 
 
+ADAPTIVE = None
+if _env("AHK_ADAPTIVE") in ("1", "observe"):
+    if __package__:
+        from .ahk_adaptive import Adaptive, log_path
+    else:
+        from ahk_adaptive import Adaptive, log_path
+
+    ADAPTIVE = Adaptive(api, log_path(), "on" if _env("AHK_ADAPTIVE") == "1" else "observe")
+
+
 def text_result(text, is_error=False):
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
@@ -126,6 +137,8 @@ def tool_screenshot(args):
         "quality": 70,
         "inline": True,
     }
+    if ADAPTIVE:
+        return ADAPTIVE.visual(body, force=args.get("full", False))
     try:
         res = api(body, timeout=60)
     except Exception as e:  # noqa: BLE001
@@ -148,8 +161,16 @@ def tool_screenshot(args):
 
 def tool_snapshot(args):
     body = {"action": "snapshot"}
+    if ADAPTIVE and ADAPTIVE.mode == "on":
+        body["batchProperties"] = True
     if args.get("window"):
         body["window"] = args["window"]
+    # Narrowed search and skip-if-unchanged polling (Windows desktop-agent).
+    for key, field in (("query", "query"), ("role", "role"), ("limit", "limit"), ("if_hash", "ifHash")):
+        if args.get(key) not in (None, ""):
+            body[field] = args[key]
+    if args.get("skip_if_unchanged"):
+        body["skipIfUnchanged"] = True
     try:
         res = api(body, timeout=60)
     except Exception as e:  # noqa: BLE001
@@ -166,6 +187,8 @@ def tool_focus(args):
 
 def step_call(steps, with_shot=True):
     body = {"action": "step", "steps": steps, "inline": True, "scale": 0.5}
+    if ADAPTIVE and with_shot:
+        return ADAPTIVE.visual(body)
     try:
         res = api(body, timeout=120)
     except Exception as e:  # noqa: BLE001
@@ -270,7 +293,10 @@ if IS_WINDOWS or SCREEN_SIZE:
 else:
     _SHOT_DESC = "Take a screenshot of the screen (JPEG). Coordinates in later tools are full screen pixels (the size is in the reply); the image is scaled, so multiply displayed coordinates by 1/scale."
 if IS_WINDOWS:
-    _SNAP_DESC = "UI Automation snapshot of a window (default: foreground). Returns elements with ids, types, names and rectangles."
+    _SNAP_DESC = ("UI Automation snapshot of a window (default: foreground). Returns elements with ids, types, names and rectangles. "
+                  "To find something, pass query (words that must all occur in name/automation id/value) and/or role (control type, "
+                  "e.g. Button or Button,MenuItem): only the matches come back (limit, default 20), with ids that click accepts. "
+                  "To poll a window cheaply, pass skip_if_unchanged=true: an answer identical to your last one becomes {unchanged:true, hash}.")
     _KEY_DESC = "Send a key chord, e.g. 'enter', 'esc', 'ctrl+v', 'alt+tab', 'f5'."
     _LAUNCH_DESC = "Launch a program or open a URI (e.g. steam://rungameid/541210) on the PC."
 else:
@@ -294,7 +320,14 @@ TOOLS = [
     {
         "name": "snapshot",
         "description": _SNAP_DESC,
-        "inputSchema": {"type": "object", "properties": {"window": {"type": "string"}}},
+        "inputSchema": {"type": "object", "properties": {
+            "window": {"type": "string"},
+            "query": {"type": "string", "description": "only elements whose name/automationId/value contain every word (case-insensitive)"},
+            "role": {"type": "string", "description": "only these control types, comma-separated, e.g. Button,MenuItem"},
+            "limit": {"type": "integer", "description": "most matches returned with query/role, 1..300, default 20"},
+            "skip_if_unchanged": {"type": "boolean", "description": "answer {unchanged:true, hash} when identical to your last snapshot of this window with the same arguments"},
+            "if_hash": {"type": "string", "description": "hash from an earlier answer; unchanged if the new answer has the same hash"},
+        }},
         "handler": tool_snapshot,
     },
     {
@@ -377,6 +410,113 @@ TOOLS = [
     },
 ]
 
+if ADAPTIVE:
+    def tool_vision(args):
+        try:
+            if __package__:
+                from .ahk_vision import vision
+            else:
+                from ahk_vision import vision
+        except ImportError:
+            return text_result("Install numpy and Pillow in the MCP interpreter; see ADAPTIVE.md", True)
+        return vision(ADAPTIVE, args)
+
+    _BOX = {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4}
+    TOOLS.append({
+        "name": "vision",
+        "description": ("Start here with guide. Windows read-only scan: one screen rect [x,y,w,h], "
+                        "1-4 relative target boxes or local ONNX classId. Parallel, no input. "
+                        "read: fixed ROI symbol. teach: label a read ticket. profile: state counts. drop: delete profile. "
+                        "shadow: calibrated color detector for 5s. status: GPU counters. report: local metrics."),
+        "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
+            "op": {"type": "string", "enum": ["guide", "scan", "shadow", "status", "report", "read", "teach", "profile", "drop"]},
+            "hwnd": {"type": "integer"}, "rect": _BOX,
+            "targets": {"type": "array", "maxItems": 4, "items": _BOX},
+            "classId": {"type": "integer", "minimum": 0},
+            "frames": {"type": "integer", "minimum": 1, "maximum": 60},
+            "hz": {"type": "integer", "minimum": 1, "maximum": 30},
+            "workers": {"type": "integer", "enum": [1, 2]},
+            "autoPace": {"type": "boolean"},
+            "profile": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,32}$"},
+            "label": {"type": "string", "pattern": "^([a-zA-Z0-9_-]{1,16}|[?])$"},
+            "ticket": {"type": "string"},
+            "preview": {"type": "boolean"},
+            "detector": {"type": "string"}}}, "handler": tool_vision,
+    })
+    for tool in TOOLS:
+        if tool["name"] == "screenshot":
+            tool["inputSchema"]["properties"]["full"] = {"type": "boolean"}
+            tool["description"] = ("JPEG or unchanged. full=true resets the view at requested scale. "
+                                   "For ALL images use screen = origin + displayed pixel * pixelScale per axis.")
+    TOOLS.append({
+        "name": "adaptive",
+        "description": ("Guarded Windows navigation only. run learns 1-8 key/chord, click/x/y or scroll/x/y/delta "
+                        "steps with precond and expect (window, uiaText or pixel). Guard pointer with pixel at x,y. "
+                        "Re-use skill or chain via replay with same hwnd and skill ID. inspect by skill before replay if unsure. list or forget session skills. "
+                        "short uses Before|ctrl+f|After. route chooses one equivalent guarded option. "
+                        "library lists templates, bind previews with fresh values. purge deletes a template or all. "
+                        "Never send, save, delete or submit. Never retry on uncertainty."),
+        "inputSchema": {"type": "object", "required": ["op"], "additionalProperties": False,
+                        "properties": {"op": {"enum": ["run", "short", "route", "replay", "inspect", "list", "forget", "library", "bind", "purge"], "type": "string"},
+                                       "hwnd": {"type": "integer"}, "skill": {"type": "string"},
+                                       "code": {"type": "string", "maxLength": 4096},
+                                       "options": {"type": "array", "minItems": 2, "maxItems": 4,
+                                                   "items": {"anyOf": [{"type": "string"}, {"type": "object"}]}},
+                                       "template": {"type": "string"},
+                                       "values": {"type": "array", "items": {"type": "string"}},
+                                       "steps": {"type": "array", "minItems": 1, "maxItems": 8,
+                                                 "items": {"type": "object"}}}},
+        "handler": ADAPTIVE.tool,
+    })
+
+CATALOG = {t["name"]: t for t in TOOLS}
+COMPACT = ADAPTIVE is not None and (_env("AHK_MCP_COMPACT") or
+    ("1" if os.path.isfile(os.path.join(os.path.dirname(__file__), "compact.enabled")) else "0")) == "1"
+
+
+def describe(args):
+    name = args.get("name")
+    if not name:
+        return text_result(json.dumps(list(CATALOG)))
+    if name not in CATALOG:
+        return text_result("unknown tool", True)
+    return text_result(json.dumps({k: v for k, v in CATALOG[name].items() if k != "handler"},
+                                  ensure_ascii=False, separators=(",", ":")))
+
+
+def dispatch(args):
+    name = args.get("name")
+    params = args.get("args", {})
+    if name not in CATALOG or not isinstance(params, dict):
+        return text_result("Use describe for names and schemas", True)
+    return CATALOG[name]["handler"](params)
+
+
+if COMPACT:
+    # Keep the two most useful schemas directly invocable. Resolve everything
+    # else by name without advertising their full descriptions every turn.
+    TOOLS = [
+        {"name": "describe", "description": "List tools or fetch one schema by name.",
+         "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}},
+         "handler": describe},
+        {"name": "call", "description": "Invoke a tool by name, e.g. windows. May send input. Check describe first.",
+         "inputSchema": {"type": "object", "required": ["name"],
+                         "properties": {"name": {"type": "string"}, "args": {"type": "object"}}},
+         "handler": dispatch},
+    ]
+    for name, desc in (("vision", "Start with op=guide. Read or teach fixed states, scan or report."),
+                       ("adaptive", "Guarded navigation only. No sends, saves, deletes or blind retries. See describe.")):
+        tool = CATALOG[name]
+        props = tool["inputSchema"]["properties"]
+        schema = {"type": "object", "properties": {k: {"type": v["type"]} for k, v in props.items()}}
+        for key, val in props.items():
+            if "items" in val:
+                schema["properties"][key]["items"] = val["items"]
+        schema["properties"]["op"] = props["op"]
+        if name == "adaptive":
+            schema["required"] = ["op"]
+        TOOLS.append(dict(tool, description=desc, inputSchema=schema))
+
 HANDLERS = {t["name"]: t["handler"] for t in TOOLS}
 
 
@@ -389,6 +529,8 @@ def handle(msg):
         return {"jsonrpc": "2.0", "id": mid, "result": {
             "protocolVersion": version,
             "capabilities": {"tools": {}},
+            **({"instructions": "Call vision with op=guide once for adaptive navigation, vision and metrics."}
+               if ADAPTIVE else {}),
             "serverInfo": {"name": "agent-hands-kit", "version": "1.0.0"},
         }}
     if method == "ping":
@@ -402,17 +544,32 @@ def handle(msg):
     if method == "tools/list":
         tools = [{"name": t["name"], "description": t["description"],
                   "inputSchema": t["inputSchema"]} for t in TOOLS]
+        if ADAPTIVE:
+            def catalog_metrics(m):
+                m.update(toolCount=len(tools), schemaBytes=len(json.dumps(tools, ensure_ascii=False,
+                                                                          separators=(",", ":")).encode()))
+                return text_result("")
+            ADAPTIVE.measure("tools/list", catalog_metrics)
         return {"jsonrpc": "2.0", "id": mid, "result": {"tools": tools}}
     if method == "tools/call":
         params = msg.get("params") or {}
         name = params.get("name", "")
         args = params.get("arguments") or {}
+        actual = args.get("name") if name == "call" and isinstance(args, dict) else name
+        if ADAPTIVE and actual != "adaptive":
+            ADAPTIVE.tail = None
         handler = HANDLERS.get(name)
         if handler is None:
             return {"jsonrpc": "2.0", "id": mid, "result":
                     text_result(f"unknown tool: {name}", is_error=True)}
         try:
-            result = handler(args)
+            if ADAPTIVE and actual == "snapshot":
+                def snapshot(m):
+                    m.update(http=1, batchRequested=ADAPTIVE.mode == "on")
+                    return handler(args)
+                result = ADAPTIVE.measure("snapshot", snapshot)
+            else:
+                result = handler(args)
         except Exception as e:  # noqa: BLE001
             log(f"tool {name} error: {e}")
             result = text_result(f"tool error: {e}", is_error=True)

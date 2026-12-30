@@ -12,6 +12,8 @@ fxc /nologo /WX /O3 /T cs_5_0 /E main /Vn colorCode /Fh ColorCount.generated.h "
 if errorlevel 1 exit /b 1
 fxc /nologo /WX /O3 /T cs_5_0 /E main /D TRACK=1 /Vn trackCode /Fh ColorTrack.generated.h "%~dp0ColorCount.hlsl"
 if errorlevel 1 exit /b 1
+fxc /nologo /WX /O3 /T cs_5_0 /E main /D MOMENTS=1 /Vn momentCode /Fh ColorMoments.generated.h "%~dp0ColorCount.hlsl"
+if errorlevel 1 exit /b 1
 cl /nologo /W4 /WX /O2 /MT /EHsc /I. /LD "%~dp0Capture.cpp" d3d11.lib dxgi.lib /link /OUT:ahk_dxgi.dll
 if errorlevel 1 exit /b 1
 popd

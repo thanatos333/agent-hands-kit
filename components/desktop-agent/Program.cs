@@ -14,8 +14,11 @@ internal static class Program
         if ((string?)req["action"] != "snapshot") return null;
         if (!req.ContainsKey("deltaSession") && !req.ContainsKey("since") && !req.ContainsKey("waitChangeMs")) return null;
         var data = response?["data"] as JsonObject;
-        if (data?["v"] is JsonValue v && v.TryGetValue<int>(out int version) && version == 1 && data["revision"] != null) return null;
-        return "the server ignored the delta snapshot options (it answered without v:1 and revision)";
+        int want = req["changes"] is JsonValue c && c.TryGetValue<bool>(out bool cl) && cl ? 2 : 1;
+        if (data?["v"] is JsonValue v && v.TryGetValue<int>(out int version) && data["revision"] != null &&
+            (version == want || (version == 2 && req["mirror"] is JsonValue)))
+            return null;
+        return $"the server ignored the delta snapshot options (it answered without v:{want} and revision)";
     }
     /// <summary>Product version (from the csproj &lt;Version&gt;), reported by `version` and `status`.</summary>
     public static readonly string Version =
@@ -249,6 +252,9 @@ internal static class Program
                 if (p.Switch("inline")) req["inline"] = true;       // 1.7.1: Base64 image in data.image
                 if (p.Switch("save")) req["save"] = true;
                 if (p.Switch("changed")) req["changed"] = true;     // v1.5
+                if (p.Flag("backend") is string be) req["backend"] = be;   // speed-adopt 1: gdi | dxgi-guarded
+                if (p.Switch("after-change")) req["afterChange"] = true;
+                if (p.Flag("dxgi-wait-ms") is string dw) req["dxgiWaitMs"] = int.Parse(dw);
                 if (p.Switch("reset")) req["reset"] = true;
                 if (p.Flag("tol") is string stol) req["tol"] = int.Parse(stol);
                 if (p.Flag("min-pixels") is string smp) req["minPixels"] = int.Parse(smp);
@@ -266,7 +272,16 @@ internal static class Program
                 if (p.Flag("window") is string w) req["window"] = w;
                 else if (true) { try { req["window"] = p.Pos(0); } catch { /* foreground default */ } }
                 req["depth"] = p.FlagInt("depth", p.Switch("full") ? 14 : 10);
-                req["max"] = p.FlagInt("max", p.Switch("full") ? 1000 : 300);
+                // --query/--role: a narrowed search (server default scan max 1000 unless --max is given).
+                if (p.Flag("query") is string q) req["query"] = q;
+                if (p.Flag("role") is string role) req["role"] = role;
+                if (p.Flag("limit") is string lim) req["limit"] = int.Parse(lim);
+                if (p.Flag("skip-unchanged") != null)
+                    throw new AgentError("BAD_ARGUMENT", "--skip-unchanged takes no value; put the window first: snapshot <window> --skip-unchanged");
+                if (p.Switch("skip-unchanged")) req["skipIfUnchanged"] = true;
+                if (p.Flag("if-hash") is string ifHash) req["ifHash"] = ifHash;
+                if (p.Flag("max") != null || p.Switch("full") || !(req.ContainsKey("query") || req.ContainsKey("role")))
+                    req["max"] = p.FlagInt("max", p.Switch("full") ? 1000 : 300);
                 req["diff"] = p.Switch("diff");
                 string? delta = p.Flag("delta"), baseline = p.Flag("baseline");
                 if (p.Switch("delta") || p.Switch("baseline") || (delta != null && baseline != null))
@@ -279,6 +294,10 @@ internal static class Program
                 if (p.Switch("since") || p.Switch("wait-change") ||
                     (delta == null && (p.Flag("since") != null || p.Flag("wait-change") != null)))
                     throw new AgentError("BAD_ARGUMENT", "use --delta SESSION [--since REVISION] [--wait-change MS]");
+                if (p.Switch("changes")) req["changes"] = true;
+                if (p.Switch("mirror")) req["mirror"] = true;
+                if ((req.ContainsKey("changes") || req.ContainsKey("mirror")) && delta == null && baseline == null)
+                    throw new AgentError("BAD_ARGUMENT", "--changes / --mirror need --delta SESSION");
                 if (p.Flag("since") is string revision) req["since"] = long.Parse(revision);
                 if (p.Flag("wait-change") is string waitMs) req["waitChangeMs"] = int.Parse(waitMs);
                 if (p.Flag("region") is string rg)

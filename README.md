@@ -19,6 +19,27 @@ More: [Claude drawing an illustration in MediBang Paint](https://youtu.be/xSapT3
 
 Works with Claude Code, Codex, Claude Desktop and other MCP hosts, Microsoft Copilot Studio, and local LLMs. Free and open source (MIT). Numbers are from the author's PC; each comes from the [release notes](https://github.com/thanatos333/agent-hands-kit/releases) or [the benchmark](components/desktop-mcp/bench/RESULTS.md).
 
+## Windows speed profile on main
+
+For a standard v0.23.0 installation, ask the PC agent to update from this
+checkout with [Install-Vision.ps1](Install-Vision.ps1) using
+`-Codex -Compact`. See [setup](SETUP.md#optional-windows-vision-and-adaptive-mcp-profile)
+and the [examples and limits](desktop-agent-macos/mcp/ADAPTIVE.md#speed-profile).
+This source upgrade is separate from the tagged release.
+
+| Goal | How it works |
+|---|---|
+| Reduce model context | Four MCP entries expose 18 tools on demand. Short notation expands locally into checked steps. |
+| Do less work on repeats | Learn verified navigation templates locally. Bind fresh labels after a restart. Select one authorized route using past outcomes and time. |
+| Read a fixed icon or HUD | [Teach short states](desktop-agent-macos/mcp/ADAPTIVE.md#fixed-region-states) from verified examples or a local model. Return state changes and request a preview only when needed. |
+| Reduce capture overhead | Share screen pixels with local NumPy readers, batch UI Automation properties, and slow down stable or overloaded scans. |
+| React locally | Skip clean shadow regions using DXGI dirty and move metadata. Optional guarded DXGI follow separates capture, decisions and mouse dispatch. |
+
+Start with `vision` using `{"op":"guide"}`. Use `{"op":"report"}` to compare
+calls, success rates, p95 latency, image pixels, schema bytes and actual
+transport. Live mouse tracking requires a separate explicit watch. Installing
+this profile sends no follow input. No speculative actions are scheduled.
+
 ## Quick start
 
 There is exactly one way to install this kit: **let an AI agent do it.** Paste this one line to an AI agent that can run commands on your PC (Claude Code, Codex, Antigravity, a local LLM with a shell):
@@ -68,7 +89,7 @@ Field numbers from daily use are in "What it can do" above; the design evidence 
 
 Free and open source (MIT).
 
-> Status: v0.22.0 (2026-12-21); desktop agent 1.15.0. Changelog: [Releases](https://github.com/thanatos333/agent-hands-kit/releases) · Site: https://thanatos333.github.io/agent-hands-kit/
+> Status: v0.25.0 (2026-12-29); desktop agent 1.16.0. Changelog: [Releases](https://github.com/thanatos333/agent-hands-kit/releases) · Site: https://thanatos333.github.io/agent-hands-kit/
 > Everything here is a sanitized copy of tools in daily use; personal paths, names and secrets have been removed.
 
 ## Safety

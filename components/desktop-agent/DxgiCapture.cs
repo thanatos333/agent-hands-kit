@@ -10,6 +10,12 @@ internal sealed class DxgiCapture : IDesktopFrame, IReadback, IDeadlineTracker
     private const string Library = "ahk_dxgi.dll";
     private nint _session;
     private uint[]? _points;
+    private bool _useMoments = WatchOps.VisionFlag("AHK_WATCH_GPU_MOMENTS");
+    internal long MomentHits, MomentFallbacks;
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
+    [DllImport(Library)] private static extern unsafe int ahkMoments(nint session, int x, int y, int w, int h,
+        int rgb, int tolerance, uint* output, int length, long deadline);
     public Rectangle Bounds { get; } = System.Windows.Forms.Screen.PrimaryScreen?.Bounds ?? Rectangle.Empty;
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
@@ -52,6 +58,16 @@ internal sealed class DxgiCapture : IDesktopFrame, IReadback, IDeadlineTracker
     [DllImport(Library)] private static extern int ahkCopy(nint session, int x, int y, int w, int h, nint data, int stride);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     [DllImport(Library)] private static extern int ahkPrefetch(nint session, int x, int y, int w, int h);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
+    [DllImport(Library)] private static extern int ahkUnchanged(nint session, int x, int y, int w, int h);
+    private bool _legacyMetadata;
+    internal bool Unchanged(int[] r)
+    {
+        if (_session == 0 || _legacyMetadata) return false;
+        try { return ahkUnchanged(_session, r[0], r[1], r[2], r[3]) == 0; }
+        catch (EntryPointNotFoundException) { _legacyMetadata = true; return false; }
+    }
 
     private bool _legacyCopy;
     public void Prefetch(int[] rect)
@@ -115,6 +131,30 @@ internal sealed class DxgiCapture : IDesktopFrame, IReadback, IDeadlineTracker
         blob = null;
         objects?.Clear();
         int rgb = (red << 16) | (green << 8) | blue;
+        if (_useMoments && objects == null)
+        {
+            uint* m = stackalloc uint[4];
+            try
+            {
+                int hr = ahkMoments(_session, r[0], r[1], r[2], r[3], rgb, tolerance, m, 4, deadline);
+                Marshal.ThrowExceptionForHR(hr);
+                if (hr != 0) return false;
+                long n = m[0];
+                if (n > (long)r[2] * r[3]) throw new InvalidOperationException("Invalid GPU area");
+                // No disconnected mask can have a single root. Ambiguous
+                // shapes and possible uint wraps require the exact old route.
+                if (n < 4 || (m[3] == 1 && n * (Math.Max(r[2], r[3]) - 1) <= uint.MaxValue &&
+                    m[1] <= n * (r[2] - 1) && m[2] <= n * (r[3] - 1)))
+                {
+                    if (n >= 4) blob = new ColorTrack.Blob((double)m[1] / n, (double)m[2] / n, (int)n);
+                    score = n / ((double)r[2] * r[3]);
+                    MomentHits++;
+                    return true;
+                }
+            }
+            catch (EntryPointNotFoundException) { _useMoments = false; }
+            MomentFallbacks++;
+        }
         fixed (uint* ptr = output)
         {
             int hr = deadline == 0

@@ -14,6 +14,28 @@ A user may only say something like "Set yourself up to operate this PC. Apply <t
    on `DOCTOR_FAILED`, act on its `next:` and run it again.
 4. Tell the user in two or three lines what was installed and where (the home folder, the Desktop Agent path, the task name).
 
+## Windows MCP quick routing
+
+If the MCP host exposes `vision`, first call it with `{"op":"guide"}`.
+The Python wrapper is shared by both platforms. This extension needs the Windows
+1.16.0 server. [Setup and recipes](desktop-agent-macos/mcp/ADAPTIVE.md).
+If missing, see SETUP.md for the opt-in profile. Keep the existing CLI available.
+
+| Goal | Use | Next |
+|---|---|---|
+| Compact MCP | `describe {}` lists names. Use `describe {"name":"snapshot"}` for the schema. | `call {"name":"windows","args":{}}` lists windows. Call vision and adaptive directly. |
+| Short navigation | `adaptive {"op":"short","hwnd":12345,"code":"Home panel\|ctrl+f\|Find box"}` | Replace all examples with observed values. Use only real state transitions. |
+| Choose a route | `adaptive route` takes 2–4 equivalent, authorized alternatives with identical guards | One action per task. Never resubmit an uncertain outcome. |
+| Reuse after restart | `adaptive library`, then library with template ID, then bind with hwnd and fresh values | Inspect preview before explicit replay. purge clears navigation entries. |
+| Fast follow | Read the [live watch rules](desktop-agent-macos/mcp/ADAPTIVE.md#guarded-follow) first | Require authorization, armed detector, matched anchor and foreground. Check lanes in vision status. |
+| Repeat navigation | `adaptive` run with numeric hwnd and precond/expect on each supported step | inspect skill/chain, then explicitly replay its ID from the same start. Never replay sends, saves, submissions or deletes. |
+| Verify with less context | Predictions skip an optional image only after two consistent outcomes. Checks remain mandatory. | On error inspect actual state, never auto-retry. Use list or forget to manage memory. |
+| See a change | Named screenshot and step tools return a crop, full view or unchanged | Map with origin + displayed × pixelScale. Request full=true, scale=1 for detail. |
+| Read a fixed indicator | `vision {"op":"profile"}` lists local IDs. Use [read](desktop-agent-macos/mcp/ADAPTIVE.md#fixed-region-states) with profile, hwnd, rect. | For training add preview=true and teach the returned ticket only with a verified label. Treat ? as unknown. Always verify before input. |
+| Find one or several targets | `vision` scan with a foreground hwnd, screen rect and tight relative target boxes, or configured classId | Up to two workers share a frame. Use workers=1 to compare. Null is not a target. |
+| Follow a calibrated colour locally | `vision` shadow with detector ID, then status within 5 s | Check momentHits, fallbacks and GPU timeouts. For real input use the normal calibration, review and armed watch steps below. |
+| Compare results | `vision` report | Compare same tasks, successes, p95 and pixels. Raw JSONL includes per-burst timing. |
+
 ## 1. First five minutes
 
 1. **Read the manifest, not the folder names.** `ahk-manifest.json` (repository root, or `<home>\tools\` after install)
@@ -72,6 +94,11 @@ and every image stays in your context for the rest of the session. Round trips c
 | 6 | `screenshot --changed` | You need to *see* the effect: returns only the box that changed, or no image at all | small image |
 | 7 | `screenshot --rect ... --scale 0.5` | A region you have to judge visually | medium image |
 | 8 | Full-screen `screenshot` | Last resort: you are lost | large image |
+
+`screenshot --backend dxgi-guarded` is an opt-in experiment (GDI is the default and the
+reference): it returns the GPU frame only when it is a new frame and matches an independent GDI
+read; `captureInfo.route` says which one you got. Do not switch it on by default: the DXGI route
+is not yet verified on this PC.
 
 Rules:
 
@@ -172,6 +199,14 @@ feature you do not know about is never the reason a task went slowly. Two meta-r
   a `--delta SESSION` returns only what changed since `--since REV` (a real app tree went from
   16,731 to 1,047 bytes, about 94% less), and `--wait-change MS` waits for the next change instead
   of polling. `--baseline SESSION` resets. Prefer element ids over coordinates whenever they exist.
+  **To find one control, do not read the whole tree: `snapshot <window> --query "save as"`
+  (and/or `--role Button`) returns only the matching elements with clickable ids** (Chrome:
+  12,291 → 1,016 bytes). **To poll a window that is probably static, add `--skip-unchanged`**:
+  an unchanged screen answers `{unchanged:true, hash}` (~80 bytes) and the ids you already
+  hold stay valid; with several pollers pass `--if-hash` instead.
+  **With `--delta`, add `--changes`** to get one operation list (add with `new:true` =
+  [NEW], set with only the changed fields, del) instead of full rows; `--mirror` reads
+  the server's copy of the session tree back without a UIA walk if you lost yours.
 - `links [window] [--max n] [--contains text]`: every hyperlink in the window with its URL and an
   element id (`l1`, `l2`, ...), in one call. The server walks as deep as the links sit (page links
   live at depth 12-14, below snapshot's default depth of 10), so there is nothing to tune. This is
@@ -532,7 +567,7 @@ Generated from the code (`desktop-agent capabilities --code <CODE>` gives one en
 | `REF_TARGET_GONE` | `open-ref`: no element in the window still points at the ref's URL (the list changed); nothing was clicked. | re-run links --refs and pick the target again | dev |
 | `REF_AMBIGUOUS` | `open-ref`: several elements match the ref's URL and text; refusing to guess, nothing was clicked. | re-run links and click the element id directly | dev |
 | `DUPLICATE_OPERATION` | An action with this operationId already has a journal entry showing it may have taken effect (ok / pass / fail / unknown); it was NOT executed again. | journal --operation <id> shows the recorded result; use a new operationId only for a genuinely new operation | dev |
-| `TXN_PRECONDITION_FAILED` | `transaction`: a precondition definitively does not hold; the operation was NOT executed. `detail.preconditions` says which check failed and why. | fix the state (or the checks), then resend with the SAME operationId — nothing ran, so the retry cannot duplicate | dev |
+| `TXN_PRECONDITION_FAILED` | `transaction`: a precondition definitively does not hold; the operation was NOT executed. `detail.preconditions` says which check failed and why. | fix the state (or the checks), then resend with the SAME operationId ? nothing ran, so the retry cannot duplicate | dev |
 | `TXN_PRECONDITION_UNKNOWN` | `transaction`: a precondition could not be observed well enough to judge (incomplete scan, loading, missing source); the operation was NOT executed. | observe the target read-only (snapshot / verify), restore observability, then resend with the SAME operationId | dev |
 | `DETECTOR_NOT_FOUND` | No detector with that id. | detector list | 1.6 |
 | `DETECTOR_UNCALIBRATED` | The detector has no threshold yet (not calibrated, or calibration failed). | detector status <id> (says which samples are missing), then detector calibrate <id> | 1.6 |

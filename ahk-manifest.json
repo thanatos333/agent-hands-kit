@@ -1,7 +1,7 @@
 {
   "manifestVersion": 1,
   "kit": "agent-hands-kit",
-  "kitVersion": "0.10.0",
+  "kitVersion": "0.25.0",
   "about": "Machine-readable capability list for AI agents. Read this instead of guessing from folder names. Human docs: README.md, SETUP.md, AGENTS.md.",
   "whereToFindThisFile": [
     "<repository root>/ahk-manifest.json",
@@ -20,6 +20,22 @@
     "completion": "A task is done when its output files exist and check out, not when an agent says so. See AGENTS.md."
   },
   "components": [
+    {
+      "id": "adaptive-vision",
+      "kind": "mcp-stdio",
+      "optional": true,
+      "source": "desktop-agent-macos/mcp/",
+      "summary": "Windows desktop-agent 1.16.0. Verified navigation skills, prediction checks, adaptive images, fixed-region symbols with supervised learning, lightweight local recognition, two-worker scans and GPU-assisted shadow tracking. Shared frames, cached UIA properties, adaptive pacing, guarded DXGI follow and separate decision/input rates on current main.",
+      "install": "Install-Vision.ps1 -Codex -Compact",
+      "entry": "ahk_mcp.py",
+      "environment": {"AHK_ADAPTIVE":"1 or observe", "AHK_VISION_ONNX":"optional local YOLO11 detection model", "AHK_MCP_COMPACT":"1 for four tools, 0 for full", "AHK_SHARED_FRAME":"0 forces PNG", "AHK_PERSIST":"0 keeps symbols in memory and disables template learning and route selection"},
+      "toolsByOperation": {"adaptive":["run","short","route","inspect","replay","list","forget","library","bind","purge"], "vision":["guide","scan","shadow","status","report","read","teach","profile","drop"]},
+      "compactTools": ["describe","call","vision","adaptive"],
+      "firstCall": {"name":"vision","arguments":{"op":"guide"}},
+      "verify": ["VISION_INSTALLED", "vision status for configuration, momentHits for actual use"],
+      "logs": "%USERPROFILE%/.agent-hands-kit/adaptive.jsonl",
+      "docs": "desktop-agent-macos/mcp/ADAPTIVE.md"
+    },
     {
       "id": "desktop-agent",
       "kind": "resident-exe",

@@ -192,7 +192,7 @@ internal static class DesktopOps
     /// <summary>Capture a screen region. format: "png" | "jpg"; scale 0.1–1.0 shrinks the output.</summary>
     public static ShotResult CaptureScreenshot(int x, int y, int w, int h, string? outPath, string shotsDir,
                                                string format = "png", int jpgQuality = 85, double scale = 1.0,
-                                               bool save = true, bool wantData = false)
+                                               bool save = true, bool wantData = false, Bitmap? source = null)
     {
         if (w <= 0 || h <= 0) throw new InvalidOperationException($"invalid capture size {w}x{h}");
         var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -209,11 +209,14 @@ internal static class DesktopOps
             if (dir != null) Directory.CreateDirectory(dir);
         }
 
-        using var full = new Bitmap(w, h, PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(full))
-        {
-            g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
-        }
+        // source: pixels already captured by another route (speed-adopt 1: guarded DXGI); owned by the caller.
+        using var captured = source == null ? new Bitmap(w, h, PixelFormat.Format32bppArgb) : null;
+        var full = source ?? captured!;
+        if (source == null)
+            using (var g = Graphics.FromImage(full))
+            {
+                g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
+            }
         int ow = Math.Max(1, (int)Math.Round(w * scale));
         int oh = Math.Max(1, (int)Math.Round(h * scale));
         Bitmap toSave = full;
